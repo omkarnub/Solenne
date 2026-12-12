@@ -1,12 +1,14 @@
 package com.solenne.app
 
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,11 +41,36 @@ class MainActivity : ComponentActivity() {
                     if (!ui.isPaired) {
                         PairingScreen(ui = ui, onPair = { host, code -> client.pair(host, code) })
                     } else {
-                        NowPlayingTestScreen(ui = ui, onUnpair = { client.unpair() })
+                        NowPlayingControlScreen(
+                            ui = ui,
+                            onPlayPause = { client.playPause() },
+                            onNext = { client.nextTrack() },
+                            onPrev = { client.prevTrack() },
+                            onSeek = { client.seekTo(it) },
+                            onVolume = { client.setVolume(it) },
+                            onToggleMute = { client.toggleMute() },
+                            onUnpair = { client.unpair() },
+                        )
                     }
                 }
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (client.state.value.isConnected) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    client.stepVolume(+4)
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    client.stepVolume(-4)
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onDestroy() {
@@ -58,9 +85,7 @@ fun PairingScreen(ui: SolenneUiState, onPair: (String, String) -> Unit) {
     var code by remember { mutableStateOf("") }
 
     LaunchedEffect(ui.discoveredHost) {
-        if (host.isEmpty() && ui.discoveredHost.isNotEmpty()) {
-            host = ui.discoveredHost
-        }
+        if (host.isEmpty() && ui.discoveredHost.isNotEmpty()) host = ui.discoveredHost
     }
 
     Column(
@@ -70,11 +95,7 @@ fun PairingScreen(ui: SolenneUiState, onPair: (String, String) -> Unit) {
     ) {
         Text("Solenne", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        Text(
-            "PC terminal mein 'pair' type kar aur 6-digit code yahan daal.",
-            color = Color(0xFF9A9A9A),
-            fontSize = 14.sp,
-        )
+        Text("PC terminal mein 'pair' type kar aur 6-digit code daal.", color = Color(0xFF9A9A9A), fontSize = 14.sp)
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
             value = host,
@@ -92,10 +113,7 @@ fun PairingScreen(ui: SolenneUiState, onPair: (String, String) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = { onPair(host, code) },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-        ) {
+        Button(onClick = { onPair(host, code) }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
             Text("Pair with PC")
         }
         if (ui.errorText != null) {
@@ -108,25 +126,42 @@ fun PairingScreen(ui: SolenneUiState, onPair: (String, String) -> Unit) {
 }
 
 @Composable
-fun NowPlayingTestScreen(ui: SolenneUiState, onUnpair: () -> Unit) {
+fun NowPlayingControlScreen(
+    ui: SolenneUiState,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onVolume: (Int) -> Unit,
+    onToggleMute: () -> Unit,
+    onUnpair: () -> Unit,
+) {
     var livePosMs by remember { mutableLongStateOf(0L) }
+    var isDraggingSeek by remember { mutableStateOf(false) }
+    var dragSeekFraction by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(ui.playback, ui.clockOffsetMs) {
         while (true) {
             val pb = ui.playback
-            livePosMs = if (pb.state == "playing") {
-                val serverNow = System.currentTimeMillis() + ui.clockOffsetMs
-                val elapsed = (serverNow - pb.updatedAtMs).coerceAtLeast(0)
-                (pb.positionMs + (elapsed * pb.rate).toLong()).coerceAtLeast(0)
-            } else {
-                pb.positionMs
+            if (!isDraggingSeek) {
+                livePosMs = if (pb.state == "playing") {
+                    val serverNow = System.currentTimeMillis() + ui.clockOffsetMs
+                    val elapsed = (serverNow - pb.updatedAtMs).coerceAtLeast(0)
+                    (pb.positionMs + (elapsed * pb.rate).toLong()).coerceAtLeast(0)
+                } else {
+                    pb.positionMs
+                }
             }
             delay(250)
         }
     }
 
+    val dur = (ui.track?.durationMs ?: 0L).coerceAtLeast(1L)
+    val sliderVal = if (isDraggingSeek) dragSeekFraction else (livePosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    val shownPosMs = if (isDraggingSeek) (dragSeekFraction * dur).toLong() else livePosMs
+
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -152,57 +187,101 @@ fun NowPlayingTestScreen(ui: SolenneUiState, onUnpair: () -> Unit) {
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "Album Art",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(240.dp).clip(RoundedCornerShape(20.dp)),
+                    modifier = Modifier.size(210.dp).clip(RoundedCornerShape(20.dp)),
                 )
             } else {
                 Box(
-                    modifier = Modifier
-                        .size(240.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0xFF1A1A1A)),
+                    modifier = Modifier.size(210.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF1A1A1A)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("No Art", color = Color(0xFF555555))
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(18.dp))
             Text(
                 ui.track?.title?.ifEmpty { "Waiting for music..." } ?: "Waiting for music...",
                 color = Color.White,
-                fontSize = 22.sp,
+                fontSize = 21.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 ui.track?.artist ?: "",
                 color = Color(0xFFB3B3B3),
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (!ui.track?.album.isNullOrEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(ui.track?.album ?: "", color = Color(0xFF777777), fontSize = 13.sp, maxLines = 1)
-            }
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            val dur = (ui.track?.durationMs ?: 0L).coerceAtLeast(1L)
-            val progress = (livePosMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = Color.White,
-                trackColor = Color(0xFF2A2A2A),
+            Slider(
+                value = sliderVal,
+                onValueChange = {
+                    isDraggingSeek = true
+                    dragSeekFraction = it
+                },
+                onValueChangeFinished = {
+                    onSeek((dragSeekFraction * dur).toLong())
+                    isDraggingSeek = false
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color.White,
+                    inactiveTrackColor = Color(0xFF2E2E2E),
+                ),
             )
-            Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatMs(livePosMs), color = Color(0xFF9A9A9A), fontSize = 12.sp)
-                Text(ui.playback.state.uppercase(), color = Color(0xFF666666), fontSize = 11.sp)
+                Text(formatMs(shownPosMs), color = Color(0xFF9A9A9A), fontSize = 12.sp)
                 Text(formatMs(ui.track?.durationMs ?: 0L), color = Color(0xFF9A9A9A), fontSize = 12.sp)
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilledTonalButton(onClick = onPrev, shape = CircleShape) {
+                    Text("⏮", fontSize = 20.sp)
+                }
+                Button(
+                    onClick = onPlayPause,
+                    shape = CircleShape,
+                    modifier = Modifier.size(64.dp),
+                    contentPadding = PaddingValues(0.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                ) {
+                    Text(if (ui.playback.state == "playing") "⏸" else "▶", fontSize = 24.sp)
+                }
+                FilledTonalButton(onClick = onNext, shape = CircleShape) {
+                    Text("⏭", fontSize = 20.sp)
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onToggleMute, contentPadding = PaddingValues(4.dp)) {
+                    Text(if (ui.isMuted) "🔇" else "🔊", fontSize = 18.sp)
+                }
+                Slider(
+                    value = ui.volume.toFloat(),
+                    valueRange = 0f..100f,
+                    onValueChange = { onVolume(it.toInt()) },
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFFD4D4D4),
+                        activeTrackColor = Color(0xFFD4D4D4),
+                        inactiveTrackColor = Color(0xFF2A2A2A),
+                    ),
+                )
+                Text("${ui.volume}%", color = Color(0xFF9A9A9A), fontSize = 12.sp, modifier = Modifier.width(38.dp))
             }
         }
     }

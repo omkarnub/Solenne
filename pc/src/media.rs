@@ -20,11 +20,20 @@ pub enum MediaEvent {
     TimelineChanged,
 }
 
+#[derive(Debug)]
+pub enum MediaCommand {
+    PlayPause,
+    Next,
+    Prev,
+    Seek(u64),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MediaSnapshot {
     pub track: Option<ServerMessage>,
     pub playback: Option<ServerMessage>,
     pub thumb: Option<ServerMessage>,
+    pub volume: Option<ServerMessage>,
 }
 
 struct ActiveSession {
@@ -218,6 +227,7 @@ fn read_track_and_thumb(session: &MediaSession) -> Option<(ServerMessage, Option
 pub async fn run_media_loop(
     out_tx: mpsc::UnboundedSender<ServerMessage>,
     shared_state: std::sync::Arc<tokio::sync::RwLock<MediaSnapshot>>,
+    mut cmd_rx: mpsc::UnboundedReceiver<MediaCommand>,
 ) -> windows::core::Result<()> {
     let manager = SessionManager::RequestAsync()?.join()?;
     let (tx, mut rx) = mpsc::unbounded_channel::<MediaEvent>();
@@ -254,67 +264,88 @@ pub async fn run_media_loop(
         active = ActiveSession::attach(session, &tx).ok();
     }
 
-    while let Some(evt) = rx.recv().await {
-        match evt {
-            MediaEvent::SessionsChanged => {
-                let next = pick_best_session(&manager);
-                let changed = match (&active, &next) {
-                    (Some(cur), Some(n)) => cur.session != *n,
-                    (None, None) => false,
-                    _ => true,
-                };
-                if changed {
-                    if let Some(old) = active.take() {
-                        old.detach();
+    loop {
+        tokio::select! {
+            Some(evt) = rx.recv() => {
+                match evt {
+                    MediaEvent::SessionsChanged => {
+                        let next = pick_best_session(&manager);
+                        let changed = match (&active, &next) {
+                            (Some(cur), Some(n)) => cur.session != *n,
+                            (None, None) => false,
+                            _ => true,
+                        };
+                        if changed {
+                            if let Some(old) = active.take() {
+                                old.detach();
+                            }
+                            if let Some(session) = next {
+                                if let Some((track, thumb)) = read_track_and_thumb(&session) {
+                                    let pb = build_playback_msg(&session);
+                                    let mut st = shared_state.write().await;
+                                    if st.track.as_ref() != Some(&track) {
+                                        st.track = Some(track.clone());
+                                        st.thumb = thumb.clone();
+                                        let _ = out_tx.send(track);
+                                        if let Some(t) = thumb {
+                                            let _ = out_tx.send(t);
+                                        }
+                                    }
+                                    if let Some(p) = pb {
+                                        st.playback = Some(p.clone());
+                                        let _ = out_tx.send(p);
+                                    }
+                                }
+                                active = ActiveSession::attach(session, &tx).ok();
+                            }
+                        }
                     }
-                    if let Some(session) = next {
-                        if let Some((track, thumb)) = read_track_and_thumb(&session) {
-                            let pb = build_playback_msg(&session);
-                            let mut st = shared_state.write().await;
-                            if st.track.as_ref() != Some(&track) {
-                                st.track = Some(track.clone());
-                                st.thumb = thumb.clone();
-                                let _ = out_tx.send(track);
-                                if let Some(t) = thumb {
-                                    let _ = out_tx.send(t);
+                    MediaEvent::MediaChanged => {
+                        if let Some(ref cur) = active {
+                            if let Some((track, thumb)) = read_track_and_thumb(&cur.session) {
+                                let mut st = shared_state.write().await;
+                                if st.track.as_ref() != Some(&track) {
+                                    println!("[Media] Track -> {:?}", track);
+                                    st.track = Some(track.clone());
+                                    st.thumb = thumb.clone();
+                                    let _ = out_tx.send(track);
+                                    if let Some(t) = thumb {
+                                        let _ = out_tx.send(t);
+                                    }
                                 }
                             }
-                            if let Some(p) = pb {
-                                st.playback = Some(p.clone());
-                                let _ = out_tx.send(p);
-                            }
                         }
-                        active = ActiveSession::attach(session, &tx).ok();
                     }
-                }
-            }
-            MediaEvent::MediaChanged => {
-                if let Some(ref cur) = active {
-                    if let Some((track, thumb)) = read_track_and_thumb(&cur.session) {
-                        let mut st = shared_state.write().await;
-                        if st.track.as_ref() != Some(&track) {
-                            println!("[Media] Track -> {:?}", track);
-                            st.track = Some(track.clone());
-                            st.thumb = thumb.clone();
-                            let _ = out_tx.send(track);
-                            if let Some(t) = thumb {
-                                let _ = out_tx.send(t);
+                    MediaEvent::PlaybackChanged | MediaEvent::TimelineChanged => {
+                        if let Some(ref cur) = active {
+                            if let Some(pb) = build_playback_msg(&cur.session) {
+                                let mut st = shared_state.write().await;
+                                st.playback = Some(pb.clone());
+                                let _ = out_tx.send(pb);
                             }
                         }
                     }
                 }
             }
-            MediaEvent::PlaybackChanged | MediaEvent::TimelineChanged => {
+            Some(cmd) = cmd_rx.recv() => {
                 if let Some(ref cur) = active {
-                    if let Some(pb) = build_playback_msg(&cur.session) {
-                        let mut st = shared_state.write().await;
-                        st.playback = Some(pb.clone());
-                        let _ = out_tx.send(pb);
+                    match cmd {
+                        MediaCommand::PlayPause => {
+                            let _ = cur.session.TryTogglePlayPauseAsync().and_then(|op| op.join());
+                        }
+                        MediaCommand::Next => {
+                            let _ = cur.session.TrySkipNextAsync().and_then(|op| op.join());
+                        }
+                        MediaCommand::Prev => {
+                            let _ = cur.session.TrySkipPreviousAsync().and_then(|op| op.join());
+                        }
+                        MediaCommand::Seek(pos_ms) => {
+                            let ticks = (pos_ms as i64) * 10_000;
+                            let _ = cur.session.TryChangePlaybackPositionAsync(ticks).and_then(|op| op.join());
+                        }
                     }
                 }
             }
         }
     }
-
-    Ok(())
 }

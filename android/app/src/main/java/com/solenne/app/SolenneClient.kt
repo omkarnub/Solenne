@@ -47,6 +47,8 @@ data class SolenneUiState(
     val track: TrackInfo? = null,
     val playback: PlaybackInfo = PlaybackInfo(),
     val thumb: Bitmap? = null,
+    val volume: Int = 50,
+    val isMuted: Boolean = false,
     val clockOffsetMs: Long = 0L,
 )
 
@@ -105,6 +107,21 @@ class SolenneClient(private val context: Context) {
             )
         }
     }
+
+    fun sendCommand(id: String, value: Any? = null) {
+        val socket = ws ?: return
+        val obj = JSONObject().put("type", "command").put("id", id)
+        if (value != null) obj.put("value", value)
+        socket.send(obj.toString())
+    }
+
+    fun playPause() = sendCommand("media_play_pause")
+    fun nextTrack() = sendCommand("media_next")
+    fun prevTrack() = sendCommand("media_prev")
+    fun seekTo(ms: Long) = sendCommand("media_seek", ms.coerceAtLeast(0L))
+    fun setVolume(pct: Int) = sendCommand("volume_set", pct.coerceIn(0, 100))
+    fun stepVolume(delta: Int) = sendCommand("volume_step", delta)
+    fun toggleMute() = sendCommand("volume_toggle_mute")
 
     fun stop() {
         reconnectJob?.cancel()
@@ -226,9 +243,7 @@ class SolenneClient(private val context: Context) {
                 val code = obj.optString("code")
                 val msg = obj.optString("message", "Error")
                 _state.update { it.copy(errorText = msg) }
-                if (code == "unauthorized") {
-                    unpair()
-                }
+                if (code == "unauthorized") unpair()
             }
             "track" -> {
                 val track = TrackInfo(
@@ -249,6 +264,11 @@ class SolenneClient(private val context: Context) {
                     updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
                 )
                 _state.update { it.copy(playback = pb) }
+            }
+            "volume" -> {
+                val master = obj.optInt("master", 50).coerceIn(0, 100)
+                val muted = obj.optBoolean("muted", false)
+                _state.update { it.copy(volume = master, isMuted = muted) }
             }
             "artwork_thumb" -> {
                 val b64 = obj.optString("data_b64")

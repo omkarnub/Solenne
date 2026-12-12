@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -39,6 +40,10 @@ pub enum ServerMessage {
         mime: String,
         data_b64: String,
     },
+    Volume {
+        master: u8,
+        muted: bool,
+    },
     Pong {
         client_ts_ms: i64,
         server_ts_ms: i64,
@@ -57,6 +62,11 @@ pub enum ClientMessage {
     },
     Ping {
         client_ts_ms: i64,
+    },
+    Command {
+        id: String,
+        #[serde(default)]
+        value: Option<Value>,
     },
 }
 
@@ -80,14 +90,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_client_pair_verify() {
-        let raw = r#"{"type":"pair_verify","code":"482910","device_name":"Redmi 8"}"#;
+    fn parse_client_command() {
+        let raw = r#"{"type":"command","id":"media_seek","value":45000}"#;
         let parsed: ClientMessage = serde_json::from_str(raw).unwrap();
         assert_eq!(
             parsed,
-            ClientMessage::PairVerify {
-                code: "482910".into(),
-                device_name: "Redmi 8".into(),
+            ClientMessage::Command {
+                id: "media_seek".into(),
+                value: Some(serde_json::json!(45000)),
             }
         );
     }

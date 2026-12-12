@@ -1,13 +1,14 @@
-use crate::media::MediaSnapshot;
+use crate::audio::AudioCommand;
+use crate::media::{MediaCommand, MediaSnapshot};
 use crate::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use crate::security::{is_private_or_loopback, SecurityState};
 use futures_util::{SinkExt, StreamExt};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{mpsc as std_mpsc, Arc};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -48,6 +49,8 @@ pub async fn run_ws_server(
     security: Arc<Mutex<SecurityState>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
+    media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
+    audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
 ) -> std::io::Result<()> {
     let addr = format!("0.0.0.0:{WS_PORT}");
     let listener = TcpListener::bind(&addr).await?;
@@ -73,15 +76,29 @@ pub async fn run_ws_server(
         let security = security.clone();
         let snapshot = snapshot.clone();
         let rx = broadcast_tx.subscribe();
+        let media_cmd_tx = media_cmd_tx.clone();
+        let audio_cmd_tx = audio_cmd_tx.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = handle_client(stream, peer, acceptor, security, snapshot, rx).await {
+            if let Err(e) = handle_client(
+                stream,
+                peer,
+                acceptor,
+                security,
+                snapshot,
+                rx,
+                media_cmd_tx,
+                audio_cmd_tx,
+            )
+            .await
+            {
                 eprintln!("[Client {peer}] disconnected: {e}");
             }
         });
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_client(
     stream: TcpStream,
     peer: SocketAddr,
@@ -89,6 +106,8 @@ async fn handle_client(
     security: Arc<Mutex<SecurityState>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     mut broadcast_rx: broadcast::Receiver<ServerMessage>,
+    media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
+    audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let tls_stream = acceptor.accept(stream).await?;
     let mut ws = tokio_tungstenite::accept_async(tls_stream).await?;
@@ -163,6 +182,40 @@ async fn handle_client(
                                 ws.send(Message::Text(pong.into())).await?;
                             }
                         }
+                        Ok(ClientMessage::Command { id, value }) => {
+                            if !authed {
+                                continue;
+                            }
+                            let handled = match id.as_str() {
+                                "media_play_pause" => media_cmd_tx.send(MediaCommand::PlayPause).is_ok(),
+                                "media_next" => media_cmd_tx.send(MediaCommand::Next).is_ok(),
+                                "media_prev" => media_cmd_tx.send(MediaCommand::Prev).is_ok(),
+                                "media_seek" => value
+                                    .and_then(|v| v.as_u64())
+                                    .map(|ms| media_cmd_tx.send(MediaCommand::Seek(ms)).is_ok())
+                                    .unwrap_or(false),
+                                "volume_set" => value
+                                    .and_then(|v| v.as_u64())
+                                    .map(|p| audio_cmd_tx.send(AudioCommand::SetMaster(p.min(100) as u8)).is_ok())
+                                    .unwrap_or(false),
+                                "volume_step" => value
+                                    .and_then(|v| v.as_i64())
+                                    .map(|d| audio_cmd_tx.send(AudioCommand::StepMaster(d.clamp(-50, 50) as i8)).is_ok())
+                                    .unwrap_or(false),
+                                "volume_toggle_mute" => audio_cmd_tx.send(AudioCommand::ToggleMute).is_ok(),
+                                _ => false,
+                            };
+
+                            let reply = if handled {
+                                ServerMessage::Ack { ref_type: id }
+                            } else {
+                                ServerMessage::Error {
+                                    code: "unknown_command".into(),
+                                    message: format!("Unknown or invalid command: {id}"),
+                                }
+                            };
+                            ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
+                        }
                         Err(_) => {}
                     }
                 } else if matches!(msg, Message::Close(_)) {
@@ -197,6 +250,9 @@ where
     }
     if let Some(pb) = snap.playback {
         ws.send(Message::Text(serde_json::to_string(&pb)?.into())).await?;
+    }
+    if let Some(vol) = snap.volume {
+        ws.send(Message::Text(serde_json::to_string(&vol)?.into())).await?;
     }
     Ok(())
 }
