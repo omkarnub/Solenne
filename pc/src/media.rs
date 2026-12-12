@@ -1,9 +1,10 @@
 use crate::protocol::ServerMessage;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use sha2::{Digest, Sha256};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use windows::Foundation::TypedEventHandler;
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as MediaSession,
     GlobalSystemMediaTransportControlsSessionManager as SessionManager,
@@ -11,6 +12,8 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
 };
 use windows::Storage::Streams::{Buffer, DataReader, InputStreamOptions};
+
+const TAB_CLOSE_GRACE: Duration = Duration::from_millis(1800);
 
 #[derive(Debug)]
 pub enum MediaEvent {
@@ -26,6 +29,8 @@ pub enum MediaCommand {
     Next,
     Prev,
     Seek(u64),
+    ToggleShuffle,
+    CycleRepeat,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -44,7 +49,10 @@ struct ActiveSession {
 }
 
 impl ActiveSession {
-    fn attach(session: MediaSession, tx: &mpsc::UnboundedSender<MediaEvent>) -> windows::core::Result<Self> {
+    fn attach(
+        session: MediaSession,
+        tx: &mpsc::UnboundedSender<MediaEvent>,
+    ) -> windows::core::Result<Self> {
         let tx_m = tx.clone();
         let media_token = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
             let _ = tx_m.send(MediaEvent::MediaChanged);
@@ -52,16 +60,18 @@ impl ActiveSession {
         }))?;
 
         let tx_p = tx.clone();
-        let playback_token = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx_p.send(MediaEvent::PlaybackChanged);
-            Ok(())
-        }))?;
+        let playback_token =
+            session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx_p.send(MediaEvent::PlaybackChanged);
+                Ok(())
+            }))?;
 
         let tx_t = tx.clone();
-        let timeline_token = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx_t.send(MediaEvent::TimelineChanged);
-            Ok(())
-        }))?;
+        let timeline_token =
+            session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = tx_t.send(MediaEvent::TimelineChanged);
+                Ok(())
+            }))?;
 
         Ok(Self {
             session,
@@ -85,10 +95,130 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn session_status(session: &MediaSession) -> Option<PlaybackStatus> {
+    session
+        .GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .ok()
+}
+
+/// True if session is currently Playing, Paused, or Changing (not Closed/Stopped/Errored).
+fn is_session_alive(session: &MediaSession) -> bool {
+    let Some(status) = session_status(session) else {
+        return false;
+    };
+    if status == PlaybackStatus::Closed || status == PlaybackStatus::Stopped {
+        return false;
+    }
+    if status == PlaybackStatus::Changing {
+        return true;
+    }
+    match session.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
+        Ok(props) => {
+            let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
+            let artist = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
+            !title.is_empty() || !artist.is_empty()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Checks if a given session handle is still listed in Windows GSMTC GetSessions().
+fn session_still_registered(manager: &SessionManager, target: &MediaSession) -> bool {
+    let Ok(sessions) = manager.GetSessions() else {
+        return false;
+    };
+    let Ok(count) = sessions.Size() else {
+        return false;
+    };
+    for i in 0..count {
+        if let Ok(s) = sessions.GetAt(i) {
+            if s == *target {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Scores a Windows GSMTC app ID across all popular music apps, browsers, and local media players.
+/// Higher score wins when multiple sessions exist; an actively Playing session always beats a Paused one.
+fn app_priority_score(app_id_lower: &str) -> i32 {
+    const DEDICATED_MUSIC: &[&str] = &[
+        "spotify",
+        "applemusic",
+        "appleinc.applemusic",
+        "itunes",
+        "cider",
+        "youtubemusic",
+        "ytmusic",
+        "youtube_music",
+        "tidal",
+        "amazonmusic",
+        "amazon.music",
+        "deezer",
+        "qobuz",
+        "soundcloud",
+        "musicbee",
+        "foobar2000",
+        "aimp",
+        "winamp",
+        "dopamine",
+        "mediamonkey",
+        "plexamp",
+        "jellyfin",
+        "roon",
+        "zunemusic",
+        "microsoft.zunemusic",
+        "windowsmediaplayer",
+        "microsoft.windowsmediaplayer",
+    ];
+    if DEDICATED_MUSIC.iter().any(|k| app_id_lower.contains(k)) {
+        return 30;
+    }
+
+    const BROWSERS: &[&str] = &[
+        "brave",
+        "chrome",
+        "msedge",
+        "firefox",
+        "opera",
+        "vivaldi",
+        "arc",
+        "zen",
+        "chromium",
+        "waterfox",
+    ];
+    if BROWSERS.iter().any(|k| app_id_lower.contains(k)) {
+        return 22;
+    }
+
+    const LOCAL_MEDIA: &[&str] = &[
+        "vlc",
+        "mpv",
+        "potplayer",
+        "mpc-hc",
+        "mpc-be",
+        "kodi",
+        "wmplayer",
+        "media.player",
+        "zunevideo",
+        "microsoft.zunevideo",
+    ];
+    if LOCAL_MEDIA.iter().any(|k| app_id_lower.contains(k)) {
+        return 16;
+    }
+
+    10
+}
+
 fn pick_best_session(manager: &SessionManager) -> Option<MediaSession> {
     let sessions = manager.GetSessions().ok()?;
     let count = sessions.Size().ok()?;
-    let mut brave_fallback: Option<MediaSession> = None;
+    let mut best_alive: Option<MediaSession> = None;
+    let mut best_alive_score = i32::MIN;
+    let mut best_any: Option<MediaSession> = None;
+    let mut best_any_score = i32::MIN;
 
     for i in 0..count {
         if let Ok(s) = sessions.GetAt(i) {
@@ -96,23 +226,35 @@ fn pick_best_session(manager: &SessionManager) -> Option<MediaSession> {
                 .SourceAppUserModelId()
                 .map(|id| id.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
+            let base_score = app_priority_score(&app_id);
 
-            if app_id.contains("brave") {
-                let is_playing = s
-                    .GetPlaybackInfo()
-                    .and_then(|info| info.PlaybackStatus())
-                    .map(|st| st == PlaybackStatus::Playing)
-                    .unwrap_or(false);
-                if is_playing {
-                    return Some(s);
-                }
-                if brave_fallback.is_none() {
-                    brave_fallback = Some(s);
+            if session_status(&s) != Some(PlaybackStatus::Closed) && base_score > best_any_score {
+                best_any_score = base_score;
+                best_any = Some(s.clone());
+            }
+
+            if is_session_alive(&s) {
+                let is_playing = session_status(&s) == Some(PlaybackStatus::Playing);
+                let score = (if is_playing { 100 } else { 0 }) + base_score;
+                if score > best_alive_score {
+                    best_alive_score = score;
+                    best_alive = Some(s);
                 }
             }
         }
     }
-    brave_fallback.or_else(|| manager.GetCurrentSession().ok())
+
+    if best_alive.is_some() {
+        return best_alive;
+    }
+
+    if let Ok(cur) = manager.GetCurrentSession() {
+        if is_session_alive(&cur) {
+            return Some(cur);
+        }
+    }
+
+    best_any
 }
 
 fn make_track_id(title: &str, artist: &str, album: &str) -> String {
@@ -125,17 +267,18 @@ fn make_track_id(title: &str, artist: &str, album: &str) -> String {
     hex::encode(&hasher.finalize()[..8])
 }
 
-fn build_playback_msg(session: &MediaSession) -> Option<ServerMessage> {
+/// Returns (ServerMessage::Playback, is_playing, is_terminal_closed_or_stopped)
+fn build_playback_msg(session: &MediaSession) -> Option<(ServerMessage, bool, bool)> {
     let info = session.GetPlaybackInfo().ok()?;
     let status = info.PlaybackStatus().ok()?;
+
     let is_playing = status == PlaybackStatus::Playing;
-    let state = match status {
-        PlaybackStatus::Playing => "playing",
-        PlaybackStatus::Paused => "paused",
-        PlaybackStatus::Stopped => "stopped",
-        _ => "paused",
-    }
-    .to_string();
+    let is_stopped_or_closed =
+        status == PlaybackStatus::Closed || status == PlaybackStatus::Stopped;
+
+    // During track skip or seek, Brave briefly reports Stopped/Changing;
+    // send "paused" so the seekbar holds steady without flashing "Nothing playing".
+    let state = if is_playing { "playing" } else { "paused" }.to_string();
 
     let rate = info
         .PlaybackRate()
@@ -148,12 +291,34 @@ fn build_playback_msg(session: &MediaSession) -> Option<ServerMessage> {
         .map(|d| (d.Duration / 10_000).max(0) as u64)
         .unwrap_or(0);
 
-    Some(ServerMessage::Playback {
-        state,
-        position_ms,
-        rate: if is_playing { rate } else { 0.0 },
-        updated_at_ms: now_ms(),
-    })
+    let shuffle = info
+        .IsShuffleActive()
+        .and_then(|v| v.Value())
+        .unwrap_or(false);
+
+    let repeat = info
+        .AutoRepeatMode()
+        .and_then(|v| v.Value())
+        .map(|m| match m {
+            MediaPlaybackAutoRepeatMode::Track => "one",
+            MediaPlaybackAutoRepeatMode::List => "all",
+            _ => "none",
+        })
+        .unwrap_or("none")
+        .to_string();
+
+    Some((
+        ServerMessage::Playback {
+            state,
+            position_ms,
+            rate: if is_playing { rate } else { 0.0 },
+            updated_at_ms: now_ms(),
+            shuffle,
+            repeat,
+        },
+        is_playing,
+        is_stopped_or_closed,
+    ))
 }
 
 fn read_thumbnail_b64(props: &MediaProperties) -> Option<(String, String)> {
@@ -186,7 +351,10 @@ fn read_track_and_thumb(session: &MediaSession) -> Option<(ServerMessage, Option
     let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
     let artist = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
-    let album = props.AlbumTitle().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let album = props
+        .AlbumTitle()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
 
     if title.is_empty() && artist.is_empty() {
         return None;
@@ -213,15 +381,100 @@ fn read_track_and_thumb(session: &MediaSession) -> Option<(ServerMessage, Option
         source,
     };
 
-    let thumb_msg = read_thumbnail_b64(&props).map(|(mime, data_b64)| {
-        ServerMessage::ArtworkThumb {
-            track_id: id,
-            mime,
-            data_b64,
-        }
+    let thumb_msg = read_thumbnail_b64(&props).map(|(mime, data_b64)| ServerMessage::ArtworkThumb {
+        track_id: id,
+        mime,
+        data_b64,
     });
 
     Some((track_msg, thumb_msg))
+}
+
+async fn broadcast_stopped(
+    out_tx: &mpsc::UnboundedSender<ServerMessage>,
+    shared_state: &std::sync::Arc<tokio::sync::RwLock<MediaSnapshot>>,
+    stopped_sent: &mut bool,
+    is_playing: &mut bool,
+    closing_since: &mut Option<Instant>,
+) {
+    *is_playing = false;
+    *closing_since = None;
+    if *stopped_sent {
+        return;
+    }
+    *stopped_sent = true;
+
+    let empty_track = ServerMessage::Track {
+        id: String::new(),
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        duration_ms: 0,
+        source: String::new(),
+    };
+    let stopped_pb = ServerMessage::Playback {
+        state: "stopped".into(),
+        position_ms: 0,
+        rate: 0.0,
+        updated_at_ms: now_ms(),
+        shuffle: false,
+        repeat: "none".into(),
+    };
+    let mut st = shared_state.write().await;
+    st.track = Some(empty_track.clone());
+    st.thumb = None;
+    st.playback = Some(stopped_pb.clone());
+    let _ = out_tx.send(empty_track);
+    let _ = out_tx.send(stopped_pb);
+    println!("[Media] Session closed -> stopped");
+}
+
+async fn publish_session_state(
+    session: &MediaSession,
+    out_tx: &mpsc::UnboundedSender<ServerMessage>,
+    shared_state: &std::sync::Arc<tokio::sync::RwLock<MediaSnapshot>>,
+    stopped_sent: &mut bool,
+    is_playing: &mut bool,
+    closing_since: &mut Option<Instant>,
+) -> bool {
+    let track_opt = read_track_and_thumb(session);
+    let pb_opt = build_playback_msg(session);
+
+    match (track_opt, pb_opt) {
+        (Some((track, thumb)), Some((pb, playing, is_closed))) => {
+            if is_closed {
+                // Hold steady during grace period (could be track switch or seek)
+                *is_playing = false;
+                closing_since.get_or_insert_with(Instant::now);
+                let mut st = shared_state.write().await;
+                st.playback = Some(pb.clone());
+                let _ = out_tx.send(pb);
+                return false;
+            }
+            *stopped_sent = false;
+            *is_playing = playing;
+            *closing_since = None;
+
+            let mut st = shared_state.write().await;
+            if st.track.as_ref() != Some(&track) {
+                println!("[Media] Track -> {:?}", track);
+                st.track = Some(track.clone());
+                st.thumb = thumb.clone();
+                let _ = out_tx.send(track);
+                if let Some(t) = thumb {
+                    let _ = out_tx.send(t);
+                }
+            }
+            st.playback = Some(pb.clone());
+            let _ = out_tx.send(pb);
+            true
+        }
+        _ => {
+            *is_playing = false;
+            closing_since.get_or_insert_with(Instant::now);
+            false
+        }
+    }
 }
 
 pub async fn run_media_loop(
@@ -245,89 +498,214 @@ pub async fn run_media_loop(
     }))?;
 
     let mut active: Option<ActiveSession> = None;
+    let mut is_playing = false;
+    let mut stopped_sent = true;
+    let mut closing_since: Option<Instant> = None;
 
     if let Some(session) = pick_best_session(&manager) {
-        if let Some((track, thumb)) = read_track_and_thumb(&session) {
-            let pb = build_playback_msg(&session);
-            let mut st = shared_state.write().await;
-            st.track = Some(track.clone());
-            st.thumb = thumb.clone();
-            st.playback = pb.clone();
-            let _ = out_tx.send(track);
-            if let Some(t) = thumb {
-                let _ = out_tx.send(t);
-            }
-            if let Some(p) = pb {
-                let _ = out_tx.send(p);
-            }
-        }
+        let _ = publish_session_state(
+            &session,
+            &out_tx,
+            &shared_state,
+            &mut stopped_sent,
+            &mut is_playing,
+            &mut closing_since,
+        )
+        .await;
         active = ActiveSession::attach(session, &tx).ok();
     }
 
     loop {
+        // Lightweight watchdog: runs ONLY while actively playing OR confirming a tab close.
+        // Zero wakeups (0% CPU) when paused or stopped.
+        let need_tick = is_playing || closing_since.is_some();
+        let tick_ms = if closing_since.is_some() { 450 } else { 1000 };
+        let watchdog = async move {
+            if need_tick {
+                tokio::time::sleep(Duration::from_millis(tick_ms)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+
         tokio::select! {
-            Some(evt) = rx.recv() => {
-                match evt {
-                    MediaEvent::SessionsChanged => {
-                        let next = pick_best_session(&manager);
-                        let changed = match (&active, &next) {
-                            (Some(cur), Some(n)) => cur.session != *n,
-                            (None, None) => false,
-                            _ => true,
-                        };
-                        if changed {
-                            if let Some(old) = active.take() {
-                                old.detach();
-                            }
-                            if let Some(session) = next {
-                                if let Some((track, thumb)) = read_track_and_thumb(&session) {
-                                    let pb = build_playback_msg(&session);
-                                    let mut st = shared_state.write().await;
-                                    if st.track.as_ref() != Some(&track) {
-                                        st.track = Some(track.clone());
-                                        st.thumb = thumb.clone();
-                                        let _ = out_tx.send(track);
-                                        if let Some(t) = thumb {
-                                            let _ = out_tx.send(t);
-                                        }
-                                    }
-                                    if let Some(p) = pb {
-                                        st.playback = Some(p.clone());
-                                        let _ = out_tx.send(p);
-                                    }
-                                }
-                                active = ActiveSession::attach(session, &tx).ok();
-                            }
-                        }
-                    }
-                    MediaEvent::MediaChanged => {
+            _ = watchdog => {
+                // First check if active session recovered or is still alive
+                let active_registered = active
+                    .as_ref()
+                    .map(|cur| session_still_registered(&manager, &cur.session))
+                    .unwrap_or(false);
+                let active_alive = active
+                    .as_ref()
+                    .map(|cur| is_session_alive(&cur.session))
+                    .unwrap_or(false);
+
+                if active_registered && active_alive {
+                    // Session is healthy! Sync playback if it paused/resumed silently.
+                    if closing_since.is_some() {
                         if let Some(ref cur) = active {
-                            if let Some((track, thumb)) = read_track_and_thumb(&cur.session) {
-                                let mut st = shared_state.write().await;
-                                if st.track.as_ref() != Some(&track) {
-                                    println!("[Media] Track -> {:?}", track);
-                                    st.track = Some(track.clone());
-                                    st.thumb = thumb.clone();
-                                    let _ = out_tx.send(track);
-                                    if let Some(t) = thumb {
-                                        let _ = out_tx.send(t);
-                                    }
-                                }
-                            }
+                            let _ = publish_session_state(
+                                &cur.session,
+                                &out_tx,
+                                &shared_state,
+                                &mut stopped_sent,
+                                &mut is_playing,
+                                &mut closing_since,
+                            ).await;
                         }
-                    }
-                    MediaEvent::PlaybackChanged | MediaEvent::TimelineChanged => {
-                        if let Some(ref cur) = active {
-                            if let Some(pb) = build_playback_msg(&cur.session) {
+                    } else if let Some(ref cur) = active {
+                        if let Some((pb, playing, is_closed)) = build_playback_msg(&cur.session) {
+                            if is_closed {
+                                is_playing = false;
+                                closing_since.get_or_insert_with(Instant::now);
+                            } else if !playing {
+                                is_playing = false;
                                 let mut st = shared_state.write().await;
                                 st.playback = Some(pb.clone());
                                 let _ = out_tx.send(pb);
                             }
                         }
                     }
+                } else {
+                    // Session appears closed or missing -> check if another live session exists
+                    let best = pick_best_session(&manager).filter(|s| is_session_alive(s));
+                    if let Some(session) = best {
+                        let same = active.as_ref().map(|c| c.session == session).unwrap_or(false);
+                        if !same {
+                            if let Some(old) = active.take() {
+                                old.detach();
+                            }
+                            active = ActiveSession::attach(session.clone(), &tx).ok();
+                        }
+                        let _ = publish_session_state(
+                            &session,
+                            &out_tx,
+                            &shared_state,
+                            &mut stopped_sent,
+                            &mut is_playing,
+                            &mut closing_since,
+                        ).await;
+                    } else {
+                        // Debounce before declaring stopped so track skips / seeks never flash "Nothing playing"
+                        let started = closing_since.get_or_insert_with(Instant::now);
+                        if started.elapsed() >= TAB_CLOSE_GRACE {
+                            if !active_registered {
+                                if let Some(old) = active.take() {
+                                    old.detach();
+                                }
+                            }
+                            broadcast_stopped(
+                                &out_tx,
+                                &shared_state,
+                                &mut stopped_sent,
+                                &mut is_playing,
+                                &mut closing_since,
+                            ).await;
+                        }
+                    }
+                }
+            }
+            Some(evt) = rx.recv() => {
+                match evt {
+                    MediaEvent::SessionsChanged => {
+                        let next = pick_best_session(&manager);
+                        let same_session = match (&active, &next) {
+                            (Some(cur), Some(n)) => cur.session == *n,
+                            _ => false,
+                        };
+                        if same_session {
+                            if let Some(ref cur) = active {
+                                let _ = publish_session_state(
+                                    &cur.session,
+                                    &out_tx,
+                                    &shared_state,
+                                    &mut stopped_sent,
+                                    &mut is_playing,
+                                    &mut closing_since,
+                                ).await;
+                            }
+                        } else if let Some(session) = next {
+                            if let Some(old) = active.take() {
+                                old.detach();
+                            }
+                            let _ = publish_session_state(
+                                &session,
+                                &out_tx,
+                                &shared_state,
+                                &mut stopped_sent,
+                                &mut is_playing,
+                                &mut closing_since,
+                            ).await;
+                            active = ActiveSession::attach(session, &tx).ok();
+                        } else {
+                            // No session in GSMTC right now -> detach old and start grace timer
+                            if let Some(old) = active.take() {
+                                old.detach();
+                            }
+                            is_playing = false;
+                            closing_since.get_or_insert_with(Instant::now);
+                        }
+                    }
+                    MediaEvent::MediaChanged => {
+                        // NEVER detach `active` here — Brave briefly emits empty props during Next/Prev/Seek!
+                        if let Some(ref cur) = active {
+                            let _ = publish_session_state(
+                                &cur.session,
+                                &out_tx,
+                                &shared_state,
+                                &mut stopped_sent,
+                                &mut is_playing,
+                                &mut closing_since,
+                            ).await;
+                        }
+                    }
+                    MediaEvent::PlaybackChanged | MediaEvent::TimelineChanged => {
+                        // NEVER detach `active` here — Brave briefly emits Stopped during Next/Prev/Seek!
+                        if let Some(ref cur) = active {
+                            match build_playback_msg(&cur.session) {
+                                Some((pb, playing, is_closed)) => {
+                                    if is_closed {
+                                        is_playing = false;
+                                        closing_since.get_or_insert_with(Instant::now);
+                                    } else {
+                                        stopped_sent = false;
+                                        is_playing = playing;
+                                        closing_since = None;
+                                    }
+                                    // Also refresh track/duration in case MediaChanged raced with TimelineChanged
+                                    if !is_closed {
+                                        if let Some((track, thumb)) = read_track_and_thumb(&cur.session) {
+                                            let mut st = shared_state.write().await;
+                                            if st.track.as_ref() != Some(&track) {
+                                                st.track = Some(track.clone());
+                                                st.thumb = thumb.clone();
+                                                let _ = out_tx.send(track);
+                                                if let Some(t) = thumb {
+                                                    let _ = out_tx.send(t);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let mut st = shared_state.write().await;
+                                    st.playback = Some(pb.clone());
+                                    let _ = out_tx.send(pb);
+                                }
+                                None => {
+                                    is_playing = false;
+                                    closing_since.get_or_insert_with(Instant::now);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
+                // If active was dropped earlier, try re-acquiring before executing command
+                if active.is_none() {
+                    if let Some(session) = pick_best_session(&manager) {
+                        active = ActiveSession::attach(session, &tx).ok();
+                    }
+                }
                 if let Some(ref cur) = active {
                     match cmd {
                         MediaCommand::PlayPause => {
@@ -342,6 +720,27 @@ pub async fn run_media_loop(
                         MediaCommand::Seek(pos_ms) => {
                             let ticks = (pos_ms as i64) * 10_000;
                             let _ = cur.session.TryChangePlaybackPositionAsync(ticks).and_then(|op| op.join());
+                        }
+                        MediaCommand::ToggleShuffle => {
+                            let current = cur.session
+                                .GetPlaybackInfo()
+                                .and_then(|i| i.IsShuffleActive())
+                                .and_then(|v| v.Value())
+                                .unwrap_or(false);
+                            let _ = cur.session.TryChangeShuffleActiveAsync(!current).and_then(|op| op.join());
+                        }
+                        MediaCommand::CycleRepeat => {
+                            let current = cur.session
+                                .GetPlaybackInfo()
+                                .and_then(|i| i.AutoRepeatMode())
+                                .and_then(|v| v.Value())
+                                .unwrap_or(MediaPlaybackAutoRepeatMode::None);
+                            let next = match current {
+                                MediaPlaybackAutoRepeatMode::None => MediaPlaybackAutoRepeatMode::List,
+                                MediaPlaybackAutoRepeatMode::List => MediaPlaybackAutoRepeatMode::Track,
+                                _ => MediaPlaybackAutoRepeatMode::None,
+                            };
+                            let _ = cur.session.TryChangeAutoRepeatModeAsync(next).and_then(|op| op.join());
                         }
                     }
                 }

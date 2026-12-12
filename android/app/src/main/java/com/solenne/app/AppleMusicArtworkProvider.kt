@@ -1,0 +1,391 @@
+package com.solenne.app
+
+import android.content.Context
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.URI
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * Fetches Apple Music animated album covers (motion artwork) directly via Apple Music's
+ * public web-player catalog API + downloads the H.264 HLS stream into a single local MP4 file
+ * for smooth hardware-decoded looping on Android's native MediaPlayer.
+ */
+class AppleMusicArtworkProvider(context: Context) {
+
+    private val cacheDir = File(context.cacheDir, "solenne_animated_art").apply { mkdirs() }
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile private var cachedToken: String? = null
+    @Volatile private var tokenExpiresAtMs: Long = 0L
+
+    private val missCache = object : LinkedHashMap<String, Boolean>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 80
+    }
+
+    suspend fun fetchAnimatedMp4(track: TrackInfo): File? = withContext(Dispatchers.IO) {
+        val rawTitle = track.title.trim()
+        if (rawTitle.isEmpty()) return@withContext null
+
+        val key = sha1("${rawTitle.lowercase()}|${track.artist.trim().lowercase()}|${track.album.trim().lowercase()}")
+        val outFile = File(cacheDir, "$key.mp4")
+        if (outFile.exists() && outFile.length() > 16_384L) {
+            outFile.setLastModified(System.currentTimeMillis())
+            return@withContext outFile
+        }
+
+        synchronized(missCache) {
+            if (missCache[key] == true) return@withContext null
+        }
+
+        val hlsUrl = runCatching { findMotionArtworkUrl(track) }.getOrNull()
+        if (hlsUrl.isNullOrBlank()) {
+            synchronized(missCache) { missCache[key] = true }
+            return@withContext null
+        }
+
+        val downloaded = runCatching { downloadHlsToMp4(hlsUrl, outFile) }.getOrDefault(false)
+        if (downloaded && outFile.exists() && outFile.length() > 16_384L) {
+            pruneCache()
+            return@withContext outFile
+        }
+        outFile.delete()
+        null
+    }
+
+    private fun findMotionArtworkUrl(track: TrackInfo): String? {
+        val token = getDeveloperToken() ?: return null
+        val title = cleanTitle(track.title)
+        val artist = cleanArtist(track.artist)
+        val album = track.album.trim()
+
+        val deviceCountry = Locale.getDefault().country.lowercase(Locale.US).takeIf { it.length == 2 } ?: "us"
+        val storefronts = linkedSetOf(deviceCountry, "us")
+        val checkedAlbums = HashSet<String>()
+
+        for (sf in storefronts) {
+            val url = searchStorefront(token, sf, title, artist, album, checkedAlbums)
+            if (!url.isNullOrBlank()) return url
+        }
+        return null
+    }
+
+    private fun searchStorefront(
+        token: String,
+        storefront: String,
+        title: String,
+        artist: String,
+        album: String,
+        checkedAlbums: MutableSet<String>,
+    ): String? {
+        val query = listOf(title, artist).filter { it.isNotEmpty() }.joinToString(" ")
+        if (query.isEmpty()) return null
+
+        val searchUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/search" +
+            "?term=${enc(query)}&types=songs&limit=10&extend=editorialVideo&include=albums"
+        val root = fetchCatalogJson(token, searchUrl) ?: return null
+        val songs = root.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data") ?: return null
+
+        val targetTitle = norm(title)
+        val targetArtist = norm(artist)
+        val targetAlbum = norm(album)
+
+        data class Candidate(val score: Int, val attr: JSONObject, val albumId: String?)
+        val candidates = ArrayList<Candidate>()
+
+        for (i in 0 until songs.length()) {
+            val item = songs.optJSONObject(i) ?: continue
+            val attr = item.optJSONObject("attributes") ?: continue
+            val name = norm(attr.optString("name"))
+            val art = norm(attr.optString("artistName"))
+            val alb = norm(attr.optString("albumName"))
+
+            var score = 0
+            if (name == targetTitle) score += 60
+            else if (name.contains(targetTitle) || targetTitle.contains(name)) score += 35
+
+            if (targetArtist.isNotEmpty()) {
+                if (art == targetArtist) score += 40
+                else if (art.contains(targetArtist) || targetArtist.contains(art)) score += 25
+            }
+            if (targetAlbum.isNotEmpty() && (alb.contains(targetAlbum) || targetAlbum.contains(alb))) {
+                score += 15
+            }
+            if (score >= 45) {
+                val relAlbumId = item.optJSONObject("relationships")
+                    ?.optJSONObject("albums")
+                    ?.optJSONArray("data")
+                    ?.optJSONObject(0)
+                    ?.optString("id")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: extractAlbumIdFromUrl(attr.optString("url"))
+                candidates.add(Candidate(score, attr, relAlbumId))
+            }
+        }
+
+        candidates.sortByDescending { it.score }
+
+        for (c in candidates.take(4)) {
+            extractMotionUrl(c.attr.optJSONObject("editorialVideo"))?.let { return it }
+            val albId = c.albumId ?: continue
+            if (checkedAlbums.add("$storefront/$albId")) {
+                val albumUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/albums/$albId?extend=editorialVideo"
+                val albRoot = fetchCatalogJson(token, albumUrl)
+                val albAttr = albRoot?.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("attributes")
+                extractMotionUrl(albAttr?.optJSONObject("editorialVideo"))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractMotionUrl(editorialVideo: JSONObject?): String? {
+        if (editorialVideo == null) return null
+        val keys = listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailRaw", "motionDetailTall")
+        val urlKeys = listOf("video", "videoUrl", "hlsUrl", "url")
+        for (k in keys) {
+            val obj = editorialVideo.optJSONObject(k) ?: continue
+            for (uk in urlKeys) {
+                val u = obj.optString(uk).trim()
+                if (u.startsWith("http")) return u
+            }
+        }
+        return null
+    }
+
+    private fun extractAlbumIdFromUrl(url: String): String? {
+        val m = Regex("""/album/(?:[^/?]+/)?(\d+)(?:[?#]|$)""").find(url)
+        return m?.groupValues?.getOrNull(1)
+    }
+
+    private fun getDeveloperToken(): String? {
+        val now = System.currentTimeMillis()
+        val existing = cachedToken
+        if (existing != null && now + 60_000L < tokenExpiresAtMs) return existing
+
+        synchronized(this) {
+            val again = cachedToken
+            if (again != null && now + 60_000L < tokenExpiresAtMs) return again
+
+            val html = httpGetText("https://music.apple.com/us/browse") ?: return null
+            val jsMatch = Regex("""/assets/index(?:-legacy)?[~-][a-zA-Z0-9_-]+\.js""").find(html) ?: return null
+            val jsUrl = "https://music.apple.com${jsMatch.value}"
+            val js = httpGetText(jsUrl) ?: return null
+            val jwtMatch = Regex("""ey[a-zA-Z0-9_-]+\.ey[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+""").find(js) ?: return null
+            val jwt = jwtMatch.value
+            cachedToken = jwt
+            tokenExpiresAtMs = parseJwtExpiryMs(jwt) ?: (now + 3_600_000L)
+            return jwt
+        }
+    }
+
+    private fun parseJwtExpiryMs(jwt: String): Long? {
+        return runCatching {
+            val parts = jwt.split(".")
+            if (parts.size < 2) return null
+            val payload = String(Base64.decode(parts[1], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))
+            val expSec = JSONObject(payload).optLong("exp", 0L)
+            if (expSec > 0L) expSec * 1000L else null
+        }.getOrNull()
+    }
+
+    private fun fetchCatalogJson(token: String, url: String): JSONObject? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Origin", "https://music.apple.com")
+            .header("Referer", "https://music.apple.com/")
+            .header("Authorization", "Bearer $token")
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { resp ->
+                if (resp.code == 401) {
+                    cachedToken = null
+                    return@use null
+                }
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body?.string() ?: return@use null
+                JSONObject(body)
+            }
+        }.getOrNull()
+    }
+
+    private fun downloadHlsToMp4(masterUrl: String, outFile: File): Boolean {
+        val masterText = httpGetText(masterUrl) ?: return false
+        val mediaPlaylistUrl = pickBestVariantUrl(masterUrl, masterText) ?: masterUrl
+        val mediaText = if (mediaPlaylistUrl == masterUrl) masterText else (httpGetText(mediaPlaylistUrl) ?: return false)
+
+        data class Part(val url: String, val rangeHeader: String?)
+        val parts = ArrayList<Part>()
+
+        var pendingByteRange: String? = null
+        var nextByteOffset = 0L
+        var expectSegment = false
+
+        for (rawLine in mediaText.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+
+            if (line.startsWith("#EXT-X-MAP:")) {
+                val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1) ?: continue
+                val br = Regex("BYTERANGE=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
+                val range = br?.let { parseByteRangeHeader(it, 0L)?.first }
+                parts.add(Part(resolveUrl(mediaPlaylistUrl, uri), range))
+            } else if (line.startsWith("#EXT-X-BYTERANGE:")) {
+                val spec = line.removePrefix("#EXT-X-BYTERANGE:").trim()
+                val parsed = parseByteRangeHeader(spec, nextByteOffset)
+                if (parsed != null) {
+                    pendingByteRange = parsed.first
+                    nextByteOffset = parsed.second
+                }
+            } else if (line.startsWith("#EXTINF")) {
+                expectSegment = true
+            } else if (!line.startsWith("#") && expectSegment) {
+                parts.add(Part(resolveUrl(mediaPlaylistUrl, line), pendingByteRange))
+                pendingByteRange = null
+                expectSegment = false
+            }
+        }
+
+        if (parts.isEmpty()) return false
+
+        val tmpFile = File(cacheDir, "${outFile.name}.tmp")
+        var totalBytes = 0L
+        FileOutputStream(tmpFile).use { fos ->
+            for (part in parts) {
+                val reqBuilder = Request.Builder()
+                    .url(part.url)
+                    .header("User-Agent", USER_AGENT)
+                if (part.rangeHeader != null) {
+                    reqBuilder.header("Range", part.rangeHeader)
+                }
+                val ok = http.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val body = resp.body ?: return@use false
+                    val buf = ByteArray(16 * 1024)
+                    body.byteStream().use { ins ->
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            totalBytes += n
+                            if (totalBytes > MAX_FILE_BYTES) return@use false
+                            fos.write(buf, 0, n)
+                        }
+                    }
+                    true
+                }
+                if (!ok) {
+                    tmpFile.delete()
+                    return false
+                }
+            }
+        }
+        return tmpFile.renameTo(outFile)
+    }
+
+    private fun pickBestVariantUrl(masterUrl: String, masterText: String): String? {
+        if (!masterText.contains("#EXT-X-STREAM-INF")) return null
+        val lines = masterText.lines()
+        var bestUrl: String? = null
+        var bestRank = -1
+
+        for (i in lines.indices) {
+            val line = lines[i].trim()
+            if (!line.startsWith("#EXT-X-STREAM-INF")) continue
+            val nextUrlLine = lines.drop(i + 1).firstOrNull { it.trim().isNotEmpty() && !it.trim().startsWith("#") }?.trim() ?: continue
+            val height = Regex("""RESOLUTION=\d+x(\d+)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val codecs = Regex("CODECS=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1).orEmpty().lowercase(Locale.US)
+            val isH264 = codecs.contains("avc1")
+            // Strongly prefer H.264 <= 1080p for Snapdragon 439 hardware decoder
+            val cappedHeight = if (height in 1..1080) height else if (height > 1080) 720 else 480
+            val rank = (if (isH264) 2000 else 0) + cappedHeight
+            if (rank > bestRank) {
+                bestRank = rank
+                bestUrl = resolveUrl(masterUrl, nextUrlLine)
+            }
+        }
+        return bestUrl
+    }
+
+    private fun parseByteRangeHeader(spec: String, defaultOffset: Long): Pair<String, Long>? {
+        val parts = spec.split("@")
+        val length = parts[0].toLongOrNull() ?: return null
+        val offset = parts.getOrNull(1)?.toLongOrNull() ?: defaultOffset
+        val end = offset + length - 1L
+        return "bytes=$offset-$end" to (offset + length)
+    }
+
+    private fun resolveUrl(baseUrl: String, relative: String): String {
+        if (relative.startsWith("http://") || relative.startsWith("https://")) return relative
+        return runCatching { URI(baseUrl).resolve(relative).toString() }.getOrDefault(relative)
+    }
+
+    private fun httpGetText(url: String): String? {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull()
+    }
+
+    private fun pruneCache() {
+        val files = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".mp4") }
+            ?.sortedByDescending { it.lastModified() } ?: return
+        var total = 0L
+        for ((idx, f) in files.withIndex()) {
+            total += f.length()
+            if (idx >= 30 || total > MAX_CACHE_BYTES) {
+                f.delete()
+            }
+        }
+    }
+
+    private fun cleanTitle(raw: String): String = raw
+        .replace(Regex("""\s*[\(\[](official|lyric|lyrics|audio|music\s*video|video|hd|4k|hq|visualizer|full\s*song|from\s*"[^"]*")[^\)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\s*[\(\[](feat\.?|ft\.?|featuring)\s+[^\)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\s+(feat\.?|ft\.?)\s+.*$""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\s*\|.*$"""), "")
+        .trim()
+
+    private fun cleanArtist(raw: String): String = raw
+        .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""VEVO$""", RegexOption.IGNORE_CASE), "")
+        .split(",", "&", " x ", " X ", "·", "•")
+        .firstOrNull()?.trim().orEmpty()
+
+    private fun norm(s: String): String {
+        val nfkd = Normalizer.normalize(s, Normalizer.Form.NFKD)
+        return nfkd.replace(Regex("""\p{Mn}+"""), "")
+            .lowercase(Locale.US)
+            .replace(Regex("""[^a-z0-9]+"""), " ")
+            .trim()
+    }
+
+    private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+
+    private fun sha1(s: String): String =
+        MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    companion object {
+        private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+        private const val MAX_FILE_BYTES = 24L * 1024 * 1024
+        private const val MAX_CACHE_BYTES = 48L * 1024 * 1024
+    }
+}

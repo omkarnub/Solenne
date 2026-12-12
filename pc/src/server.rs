@@ -190,6 +190,8 @@ async fn handle_client(
                                 "media_play_pause" => media_cmd_tx.send(MediaCommand::PlayPause).is_ok(),
                                 "media_next" => media_cmd_tx.send(MediaCommand::Next).is_ok(),
                                 "media_prev" => media_cmd_tx.send(MediaCommand::Prev).is_ok(),
+                                "media_toggle_shuffle" => media_cmd_tx.send(MediaCommand::ToggleShuffle).is_ok(),
+                                "media_cycle_repeat" => media_cmd_tx.send(MediaCommand::CycleRepeat).is_ok(),
                                 "media_seek" => value
                                     .and_then(|v| v.as_u64())
                                     .map(|ms| media_cmd_tx.send(MediaCommand::Seek(ms)).is_ok())

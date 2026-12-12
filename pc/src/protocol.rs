@@ -34,6 +34,10 @@ pub enum ServerMessage {
         position_ms: u64,
         rate: f64,
         updated_at_ms: i64,
+        #[serde(default)]
+        shuffle: bool,
+        #[serde(default)]
+        repeat: String,
     },
     ArtworkThumb {
         track_id: String,
