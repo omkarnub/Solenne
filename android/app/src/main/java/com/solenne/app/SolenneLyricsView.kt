@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -64,6 +66,8 @@ fun SyncedLyricsPanel(
     bottomFadeHeight: Dp = 40.dp,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val customFontVer = SolenneCustomFontManager.versionState.intValue
     val curOnTap by rememberUpdatedState(onTapPanel)
     val curOnSeek by rememberUpdatedState(onSeekToLine)
     val listState = rememberLazyListState()
@@ -241,6 +245,24 @@ fun SyncedLyricsPanel(
                                 minOf(rawGap, naturalSingMs).coerceAtLeast(650L)
                             }
 
+                            val lineFontFamily = remember(line.text, index, settings.lyricsFontMode, settings.lyricsCustomFont, customFontVer) {
+                                resolveLyricsFontFamilyForLine(
+                                    context = context,
+                                    text = line.text,
+                                    lineIndex = index,
+                                    fontMode = settings.lyricsFontMode,
+                                    singleFontId = settings.lyricsCustomFont,
+                                )
+                            }
+                            val lineInkColor = remember(index, settings.lyricsColorMode, settings.lyricsSingleColorHex, settings.lyricsCustomColorHex) {
+                                resolveLyricsInkColor(
+                                    colorMode = settings.lyricsColorMode,
+                                    singleColorHex = settings.lyricsSingleColorHex,
+                                    customColorHex = settings.lyricsCustomColorHex,
+                                    seed = index * 11 + 3,
+                                    defaultColor = Color.White,
+                                )
+                            }
                             MorpheLyricLineRow(
                                 text = line.text,
                                 romanized = line.romanized,
@@ -266,6 +288,8 @@ fun SyncedLyricsPanel(
                                 textAlign = textAlign,
                                 pivotX = pivotX,
                                 accentColor = accentColor,
+                                lineFontFamily = lineFontFamily,
+                                lineInkColor = lineInkColor,
                                 onSeek = curOnSeek,
                             )
                         }
@@ -279,16 +303,23 @@ fun SyncedLyricsPanel(
                     horizontalAlignment = colAlign,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    itemsIndexed(plainLines) { _, line ->
+                    itemsIndexed(plainLines) { pIdx, line ->
                         val rom = remember(line, settings.lyricsRomanizedMode) {
                             if (settings.lyricsRomanizedMode == "off") null
                             else LyricsTransliterator.romanizeIfNeeded(line)
                         }
                         val shownMain = if (settings.lyricsRomanizedMode == "replace" && !rom.isNullOrBlank()) rom else line
+                        val plainFont = remember(shownMain, pIdx, settings.lyricsFontMode, settings.lyricsCustomFont, customFontVer) {
+                            resolveLyricsFontFamilyForLine(context, shownMain, pIdx, settings.lyricsFontMode, settings.lyricsCustomFont)
+                        }
+                        val plainInk = remember(pIdx, settings.lyricsColorMode, settings.lyricsSingleColorHex, settings.lyricsCustomColorHex) {
+                            resolveLyricsInkColor(settings.lyricsColorMode, settings.lyricsSingleColorHex, settings.lyricsCustomColorHex, pIdx * 11 + 3, Color.White)
+                        }
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = shownMain,
-                                color = Color.White.copy(alpha = 0.78f),
+                                color = plainInk.copy(alpha = 0.82f),
+                                fontFamily = plainFont,
                                 fontSize = (baseSp - 1).coerceAtLeast(14).sp,
                                 lineHeight = ((baseSp - 1).coerceAtLeast(14) * 1.35f).toInt().sp,
                                 fontWeight = FontWeight.Normal,
@@ -350,6 +381,8 @@ private fun MorpheLyricLineRow(
     textAlign: TextAlign,
     pivotX: Float,
     accentColor: Color,
+    lineFontFamily: FontFamily = FontFamily.SansSerif,
+    lineInkColor: Color = Color.White,
     onSeek: (Long) -> Unit,
 ) {
     val targetAlpha = when {
@@ -420,9 +453,13 @@ private fun MorpheLyricLineRow(
             } else Modifier,
         )
 
-    val useReplace = romanizedMode == "replace" && !romanized.isNullOrBlank()
-    val showBelow = romanizedMode == "below" && !romanized.isNullOrBlank()
-    val displayText = if (useReplace) romanized!! else text
+    val resolvedRomanized = remember(text, romanized, romanizedMode) {
+        if (romanizedMode == "off") null
+        else romanized?.takeIf { it.isNotBlank() } ?: LyricsTransliterator.romanizeIfNeeded(text)
+    }
+    val useReplace = romanizedMode == "replace" && !resolvedRomanized.isNullOrBlank()
+    val showBelow = romanizedMode == "below" && !resolvedRomanized.isNullOrBlank()
+    val displayText = if (useReplace) resolvedRomanized!! else text
     val displayWords = if (useReplace) emptyList() else words
     val subSp = (baseSp * 0.68f).toInt().coerceIn(11, 20)
 
@@ -432,19 +469,20 @@ private fun MorpheLyricLineRow(
         }
         var textLayout by remember(displayText, baseSp, textAlign) { mutableStateOf<TextLayoutResult?>(null) }
 
-        val brightColor = if (animMode == "karaoke") luminousAccent else Color.White
-        val brightShadow = if (animMode == "karaoke") {
-            Shadow(color = luminousAccent.copy(alpha = 0.65f), offset = Offset.Zero, blurRadius = 14f)
-        } else {
-            Shadow(color = Color.White.copy(alpha = 0.52f), offset = Offset.Zero, blurRadius = 12f)
-        }
+        val brightColor = if (animMode == "karaoke" && lineInkColor == Color.White) luminousAccent else lineInkColor
+        val brightShadow = Shadow(
+            color = brightColor.copy(alpha = if (animMode == "karaoke") 0.65f else 0.52f),
+            offset = Offset.Zero,
+            blurRadius = if (animMode == "karaoke") 14f else 12f,
+        )
 
         Column(modifier = containerModifier) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = displayText,
                     style = TextStyle(
-                        color = Color.White.copy(alpha = 0.24f),
+                        color = lineInkColor.copy(alpha = 0.24f),
+                        fontFamily = lineFontFamily,
                         fontSize = baseSp.sp,
                         lineHeight = lineHeightSp.sp,
                         fontWeight = FontWeight.Normal,
@@ -457,6 +495,7 @@ private fun MorpheLyricLineRow(
                     text = displayText,
                 style = TextStyle(
                     color = brightColor,
+                    fontFamily = lineFontFamily,
                     fontSize = baseSp.sp,
                     lineHeight = lineHeightSp.sp,
                     fontWeight = FontWeight.Normal,
@@ -573,7 +612,7 @@ private fun MorpheLyricLineRow(
             }
             if (showBelow) {
                 Text(
-                    text = romanized!!,
+                    text = resolvedRomanized!!,
                     color = Color.White.copy(alpha = 0.66f),
                     fontSize = subSp.sp,
                     lineHeight = (subSp * 1.30f).toInt().sp,
@@ -588,13 +627,14 @@ private fun MorpheLyricLineRow(
             Text(
                 text = displayText,
                 style = TextStyle(
-                    color = Color.White,
+                    color = lineInkColor,
+                    fontFamily = lineFontFamily,
                     fontSize = baseSp.sp,
                     lineHeight = lineHeightSp.sp,
                     fontWeight = FontWeight.Normal,
                     shadow = if (isActive) {
                         Shadow(
-                            color = Color.White.copy(alpha = 0.40f),
+                            color = lineInkColor.copy(alpha = 0.40f),
                             offset = Offset.Zero,
                             blurRadius = 11f,
                         )
@@ -605,7 +645,7 @@ private fun MorpheLyricLineRow(
             )
             if (showBelow) {
                 Text(
-                    text = romanized!!,
+                    text = resolvedRomanized!!,
                     color = Color.White.copy(alpha = if (isActive) 0.66f else 0.42f),
                     fontSize = subSp.sp,
                     lineHeight = (subSp * 1.30f).toInt().sp,

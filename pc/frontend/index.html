@@ -1,0 +1,1224 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="blurred_glass">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Solenne</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Frameless Top Titlebar -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="tb-left" data-tauri-drag-region>
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <rect x="2" y="2" width="12" height="12" rx="3.5" stroke="currentColor" stroke-width="1.45" opacity="0.9"/>
+            <circle cx="8" cy="8" r="2.2" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-title" data-tauri-drag-region>Solenne</span>
+        <span id="tbConnPill" class="tb-pill">
+          <span id="tbConnText">Disconnected</span>
+        </span>
+      </div>
+      <div class="win-controls">
+        <button id="btnMinimize" class="win-btn" type="button" title="Minimize" aria-label="Minimize">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+            <path d="M2.2 6H9.8" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button id="btnMaximize" class="win-btn" type="button" title="Maximize" aria-label="Maximize">
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
+            <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" stroke="currentColor" stroke-width="1.3"/>
+          </svg>
+        </button>
+        <button id="btnClose" class="win-btn win-btn-close" type="button" title="Close" aria-label="Close">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+            <path d="M2.7 2.7L9.3 9.3M9.3 2.7L2.7 9.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Sidebar (8 Sections) -->
+      <aside class="sidebar">
+        <nav class="nav-list" aria-label="Main navigation">
+          <button class="nav-item active" data-nav="home" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/>
+            </svg>
+            <span>Home</span>
+          </button>
+          <button class="nav-item" data-nav="devices" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/>
+            </svg>
+            <span>Devices</span>
+          </button>
+          <button class="nav-item" data-nav="music" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+            </svg>
+            <span>Music</span>
+          </button>
+          <button class="nav-item" data-nav="deck" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/>
+              <rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/>
+            </svg>
+            <span>Deck</span>
+          </button>
+          <button class="nav-item" data-nav="clock" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
+            </svg>
+            <span>Clock &amp; Weather</span>
+          </button>
+          <button class="nav-item" data-nav="appearance" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" opacity="0.22"/>
+            </svg>
+            <span>Appearance</span>
+          </button>
+          <button class="nav-item" data-nav="shortcuts" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14.5h8"/>
+            </svg>
+            <span>Shortcuts</span>
+          </button>
+          <button class="nav-item" data-nav="settings" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            <span>Settings</span>
+          </button>
+          <button class="nav-item" data-nav="logs" type="button">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>
+            </svg>
+            <span>Logs &amp; About</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-ver mono-num">Solenne · v6.3</div>
+        </div>
+      </aside>
+
+      <!-- Main Content Views -->
+      <main class="main-pane">
+        <!-- 1. HOME VIEW -->
+        <section id="view-home" class="view active">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Home</h1>
+              <p class="view-sub">Live desk overview and quick controls</p>
+            </div>
+            <button id="btnCopyIp" class="ip-pill mono-num" type="button" title="Click to copy PC LAN address">
+              <span id="pcAddress">127.0.0.1:9443</span>
+            </button>
+          </div>
+
+          <!-- Phone Status & Quick Actions -->
+          <div class="card hero-phone-card">
+            <div class="hero-phone-left">
+              <div class="phone-icon-box">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/>
+                </svg>
+              </div>
+              <div class="hero-phone-meta">
+                <div class="hero-phone-name-row">
+                  <span id="homePhoneName" class="card-title-lg">No phone connected</span>
+                  <span id="homeConnBadge" class="badge">Disconnected</span>
+                </div>
+                <div class="hero-phone-sub">
+                  <span id="homePhoneIp">Open Solenne on your phone or pair below</span>
+                  <span class="dot-sep">·</span>
+                  <span id="homePhoneBattery" class="mono-num">Battery —</span>
+                </div>
+              </div>
+            </div>
+            <div class="hero-actions">
+              <button id="btnHomePause" class="secondary-btn" type="button">Pause Sharing</button>
+              <button id="btnHomePair" class="primary-btn" type="button">Pair Device</button>
+            </div>
+          </div>
+
+          <!-- Now Playing Card -->
+          <div class="card np-card">
+            <div class="card-head">
+              <span class="section-label">NOW PLAYING</span>
+              <span id="homePlayState" class="micro-pill">Idle</span>
+            </div>
+            <div class="np-body">
+              <div class="art-frame">
+                <img id="albumArt" class="album-art hidden" alt="Album cover" />
+                <div id="artPlaceholder" class="art-placeholder" aria-hidden="true">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+                    <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.3" opacity="0.4"/>
+                    <circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.3" opacity="0.8"/>
+                  </svg>
+                </div>
+              </div>
+              <div class="np-info">
+                <div id="trackSource" class="track-source">IDLE</div>
+                <div id="trackTitle" class="track-title">Nothing playing</div>
+                <div id="trackArtist" class="track-artist">Start playback on your PC to sync</div>
+
+                <div class="scrubber-wrap">
+                  <div id="scrubTrack" class="scrub-track" role="slider" aria-label="Playback position" tabindex="0">
+                    <div id="scrubFill" class="scrub-fill"></div>
+                    <div id="scrubThumb" class="scrub-thumb"></div>
+                  </div>
+                  <div class="time-row mono-num">
+                    <span id="timePos">0:00</span>
+                    <span id="timeDur">0:00</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="np-controls">
+              <div class="transport">
+                <button id="btnShuffle" class="icon-btn" type="button" title="Toggle Shuffle" aria-label="Shuffle">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+                    <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
+                    <line x1="4" y1="4" x2="9" y2="9"/>
+                  </svg>
+                </button>
+                <button id="btnPrev" class="icon-btn" type="button" title="Previous">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z"/></svg>
+                </button>
+                <button id="btnPlayPause" class="play-btn" type="button" title="Play / Pause">
+                  <svg id="iconPlay" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
+                  <svg id="iconPause" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M6.5 5h4v14h-4V5zm7 0h4v14h-4V5z"/></svg>
+                </button>
+                <button id="btnNext" class="icon-btn" type="button" title="Next">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z"/></svg>
+                </button>
+                <button id="btnRepeat" class="icon-btn repeat-btn" type="button" title="Cycle Repeat (Off / All / One)" aria-label="Repeat">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+                    <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+                  </svg>
+                  <span id="repeatOneTag" class="repeat-one-tag hidden">1</span>
+                </button>
+              </div>
+              <div class="bar-divider"></div>
+              <div class="volume-wrap">
+                <button id="btnMute" class="icon-btn" type="button" title="Mute / Unmute">
+                  <svg id="iconVolOn" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/>
+                    <path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>
+                  </svg>
+                  <svg id="iconVolMuted" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/>
+                    <line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>
+                  </svg>
+                </button>
+                <input id="volSlider" class="vol-slider" type="range" min="0" max="100" value="50" aria-label="Master Volume" />
+                <span id="volPct" class="vol-pct mono-num">50%</span>
+              </div>
+              <div class="bar-divider"></div>
+              <button id="btnMicMute" class="icon-btn" type="button" title="Mute / Unmute Microphone" aria-label="Toggle Microphone Mute" aria-pressed="false">
+                <svg id="iconMicOn" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="2.5" width="6" height="11" rx="3"/>
+                  <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0"/>
+                  <line x1="12" y1="17" x2="12" y2="21.5"/>
+                  <line x1="8.5" y1="21.5" x2="15.5" y2="21.5"/>
+                </svg>
+                <svg id="iconMicMuted" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="3" y1="3" x2="21" y2="21"/>
+                  <path d="M9 9v1.5a3 3 0 0 0 5.12 2.12M15 9.34V5.5a3 3 0 0 0-5.94-.6"/>
+                  <path d="M17.5 13.5a6.5 6.5 0 0 1-11.2 1.2"/>
+                  <path d="M5.5 10.5a6.5 6.5 0 0 0 6.5 6.5"/>
+                  <line x1="12" y1="17" x2="12" y2="21.5"/>
+                  <line x1="8.5" y1="21.5" x2="15.5" y2="21.5"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Compact 3-Pill Live Status Strip -->
+          <div class="status-strip">
+            <button id="btnHomeDiscord" class="status-pill" type="button" title="Click to toggle Discord Rich Presence">
+              <span class="pill-k">Discord</span>
+              <span id="homeDiscordVal" class="pill-v">Off</span>
+            </button>
+            <button id="btnHomeLyrics" class="status-pill" type="button" title="Open Offline Local Lyrics settings">
+              <span class="pill-k">Lyrics</span>
+              <span id="homeLyricsVal" class="pill-v">Idle</span>
+            </button>
+            <button id="btnHomeSleep" class="status-pill" type="button" title="Click to cycle Sleep Timer (Off / 15m / 30m / 60m)">
+              <span class="pill-k">Sleep timer</span>
+              <span id="homeSleepVal" class="pill-v mono-num">Off</span>
+            </button>
+          </div>
+
+          <!-- Active Profile Card -->
+          <div class="card profile-card">
+            <div class="profile-row">
+              <div>
+                <div class="section-label">ACTIVE PROFILE</div>
+                <div class="row-sub">Synced with system tray &amp; Deck layout</div>
+              </div>
+              <div id="homeProfileSegmented" class="segmented" role="group" aria-label="Active profile">
+                <button class="seg-btn active" data-profile-btn="Music" type="button">Music</button>
+                <button class="seg-btn" data-profile-btn="Study" type="button">Study</button>
+                <button class="seg-btn" data-profile-btn="Gaming" type="button">Gaming</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- App Resource Usage Live Animated Graph -->
+          <div class="card resource-card">
+            <div class="card-head">
+              <div>
+                <div class="section-label">APP RESOURCE USAGE</div>
+                <div class="row-sub">Live Solenne PC footprint</div>
+              </div>
+              <div class="resource-stats mono-num">
+                <span class="res-stat"><span class="res-key">CPU</span> <strong id="resCpuVal">0.0%</strong></span>
+                <span class="res-stat"><span class="res-key">RAM</span> <strong id="resRamVal">0.0 MB</strong></span>
+              </div>
+            </div>
+            <div class="resource-chart-wrap">
+              <canvas id="resourceCanvas" class="resource-canvas" aria-label="App CPU and RAM usage graph"></canvas>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. DEVICES VIEW -->
+        <section id="view-devices" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Devices</h1>
+              <p class="view-sub">Pair phones via QR or 6-digit code, manage trusted devices and dock actions</p>
+            </div>
+            <button id="btnDevicesPair" class="primary-btn" type="button">Generate Code</button>
+          </div>
+
+          <!-- Pairing Card (Code + QR) -->
+          <div class="card pair-card">
+            <div class="pair-grid">
+              <div class="pair-left">
+                <div class="section-label">PAIR NEW DEVICE</div>
+                <p id="pairInstructions" class="row-sub">Click Generate Code to show a 6-digit code and scannable QR code (valid for 2 minutes).</p>
+                <div id="pairActiveBox" class="pair-active-box hidden">
+                  <div class="pair-code-row">
+                    <span id="pairCodeText" class="pair-code mono-num">000 000</span>
+                    <span id="pairCountdown" class="pair-ttl mono-num">02:00</span>
+                  </div>
+                  <div class="pair-bar-bg">
+                    <div id="pairBarFill" class="pair-bar-fill"></div>
+                  </div>
+                </div>
+                <div class="pair-meta-line mono-num">
+                  PC Address: <span id="devicesPcAddr">127.0.0.1:9443</span>
+                </div>
+              </div>
+              <div class="pair-qr-box">
+                <div id="pairQrContainer" class="qr-frame hidden"></div>
+                <div id="pairQrPlaceholder" class="qr-placeholder">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.45">
+                    <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
+                    <rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/>
+                  </svg>
+                  <span>QR ready on Pair</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Paired Phones -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">PAIRED PHONES</span>
+              <span id="pairedCountPill" class="micro-pill mono-num">0</span>
+            </div>
+            <div id="pairedEmpty" class="empty-note">No paired phones yet.</div>
+            <div id="pairedList" class="device-list"></div>
+          </div>
+
+          <!-- USB Bridge & Dock Actions -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">USB BRIDGE &amp; DOCK ACTIONS</span>
+              <span id="usbStatusPill" class="micro-pill">Idle</span>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Auto-bridge USB (ADB Reverse)</div>
+                <div class="row-sub">Automatically tunnel tcp:9443 when phone connects via USB</div>
+              </div>
+              <div class="inline-actions">
+                <button id="btnBridgeUsb" class="secondary-btn sm" type="button">Bridge Now</button>
+                <label class="switch">
+                  <input id="toggleUsbBridge" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="hairline-sep"></div>
+
+            <div class="setting-row">
+              <div>
+                <div class="row-title">On phone connect</div>
+                <div class="row-sub">Automatic action when your phone docks</div>
+              </div>
+              <select id="selectOnConnect" class="glass-select">
+                <option value="none">Do nothing</option>
+                <option value="profile_music">Switch to Music profile</option>
+                <option value="vol_50">Set PC volume to 50%</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="row-title">On phone disconnect</div>
+                <div class="row-sub">Automatic action when your phone unplugs</div>
+              </div>
+              <select id="selectOnDisconnect" class="glass-select">
+                <option value="none">Do nothing</option>
+                <option value="pause_media">Pause PC media</option>
+                <option value="mute_audio">Mute PC audio</option>
+                <option value="lock_pc">Lock PC</option>
+              </select>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. MUSIC VIEW (Full Phase 2) -->
+        <section id="view-music" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Music</h1>
+              <p class="view-sub">Per-app volume mixer, media source picker, Discord Rich Presence and offline local lyrics</p>
+            </div>
+          </div>
+
+          <!-- Per-App Windows Volume Mixer (v5.0) -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">APP VOLUME MIXER</span>
+              <span id="mixerCountPill" class="micro-pill mono-num">0 apps</span>
+            </div>
+            <p class="row-sub">Control individual Windows app volumes live — automatically synced with your phone's Mixer tab.</p>
+            <div id="mixerEmpty" class="empty-note">No active app audio streams right now. Play audio in any app to see it here.</div>
+            <div id="mixerList" class="mixer-list"></div>
+          </div>
+
+          <!-- Detected Media Sessions & Source Picker -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">DETECTED MEDIA SESSIONS</span>
+              <div class="inline-actions">
+                <span id="mediaModePill" class="micro-pill">Auto</span>
+                <button id="btnSessionAuto" class="secondary-btn sm" type="button">Follow Auto</button>
+              </div>
+            </div>
+            <p class="row-sub">Pin a specific player so YouTube or browser tabs don't hijack your Now Playing screen, or ignore apps you never want synced.</p>
+            <div id="sessionsEmpty" class="empty-note">No active Windows media sessions detected right now.</div>
+            <div id="sessionsList" class="device-list"></div>
+
+            <div class="hairline-sep"></div>
+
+            <div class="section-label">IGNORED APPS</div>
+            <div id="ignoredChips" class="chip-list"></div>
+            <div class="input-row">
+              <input id="inputIgnoreApp" class="glass-input" type="text" placeholder="Ignore app by name (e.g. discord, teams, whatsapp)" autocomplete="off" spellcheck="false" />
+              <button id="btnAddIgnoreApp" class="secondary-btn sm" type="button">Ignore</button>
+            </div>
+          </div>
+
+          <!-- Sharing Privacy -->
+          <div class="card">
+            <div class="section-label">SYNC PRIVACY</div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Share song information &amp; artwork</div>
+                <div class="row-sub">When off, hides track title, artist and cover art from phone &amp; Discord while keeping volume and playback buttons active</div>
+              </div>
+              <label class="switch">
+                <input id="toggleShareSongInfo" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Discord Rich Presence -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">DISCORD RICH PRESENCE</span>
+              <span id="discordStatusPill" class="micro-pill">Off</span>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Show playing track on Discord</div>
+                <div class="row-sub">Uses native Discord IPC + 600px artwork + live timestamps</div>
+              </div>
+              <label class="switch">
+                <input id="toggleDiscord" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div id="discordPreviewBox" class="preview-strip">
+              <span class="preview-label">PREVIEW</span>
+              <span id="discordPreviewText" class="preview-text">Idle · waiting for playback</span>
+            </div>
+            <div class="input-row">
+              <input id="inputDiscordId" class="glass-input mono-num" type="text" placeholder="Discord Application ID (from discord.com/developers)" autocomplete="off" spellcheck="false" />
+              <button id="btnSaveDiscordId" class="secondary-btn sm" type="button">Save</button>
+            </div>
+          </div>
+
+          <!-- Offline Local Lyrics Manager -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">OFFLINE LOCAL LYRICS</span>
+              <div class="inline-actions">
+                <span id="lyricsSourcePill" class="micro-pill">Idle</span>
+                <span id="localLyricsCountPill" class="micro-pill mono-num">0 files</span>
+                <button id="btnRescanLyrics" class="secondary-btn sm" type="button">Re-scan</button>
+              </div>
+            </div>
+            <p class="row-sub">Reads embedded tags (MP3 / FLAC / M4A) and sidecar .lrc files over LAN before falling back to online lyrics.</p>
+            <div id="musicFoldersEmpty" class="empty-note">No local music folders added yet.</div>
+            <div id="musicFoldersList" class="device-list"></div>
+            <div class="input-row">
+              <input id="inputAddFolder" class="glass-input" type="text" placeholder="Add folder path (e.g. D:\Music or C:\Users\You\Music)" autocomplete="off" spellcheck="false" />
+              <button id="btnAddFolder" class="secondary-btn sm" type="button">Add Folder</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. DECK VIEW (Full Phase 3) -->
+        <section id="view-deck" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Deck</h1>
+              <p class="view-sub">Custom macro buttons, multi-page layouts and synced profiles</p>
+            </div>
+            <div class="inline-actions">
+              <span id="deckFeedback" class="micro-pill hidden">Triggered</span>
+              <button id="btnDeckAddBtn" class="primary-btn" type="button">+ Add Button</button>
+            </div>
+          </div>
+
+          <!-- Profiles Bar -->
+          <div class="card deck-profiles-card">
+            <div class="card-head">
+              <span class="section-label">PROFILES</span>
+              <div class="inline-actions">
+                <button id="btnDeckNewProfile" class="secondary-btn sm" type="button">+ New</button>
+                <button id="btnDeckRenameProfile" class="ghost-btn" type="button">Rename</button>
+                <button id="btnDeckDeleteProfile" class="ghost-btn danger" type="button">Delete</button>
+              </div>
+            </div>
+            <div id="deckProfileTabs" class="deck-tabs" role="tablist" aria-label="Deck profiles"></div>
+          </div>
+
+          <!-- Inline Button Editor (hidden until Add / Edit) -->
+          <div id="deckEditorCard" class="card deck-editor-card hidden">
+            <div class="card-head">
+              <span id="deckEditorTitle" class="section-label">EDIT BUTTON</span>
+              <button id="btnDeckEditorClose" class="ghost-btn" type="button">Close</button>
+            </div>
+
+            <div class="editor-grid">
+              <div class="field-group">
+                <label class="field-label" for="deckEditName">Name</label>
+                <input id="deckEditName" class="glass-input" type="text" placeholder="e.g. Mic Mute, VS Code, Focus 40%" autocomplete="off" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="deckEditAction">Action</label>
+                <select id="deckEditAction" class="glass-select full-w">
+                  <option value="open_app">Open App</option>
+                  <option value="open_website">Open Website</option>
+                  <option value="open_folder">Open Folder</option>
+                  <option value="custom_command">Custom Command (Shell / PowerShell)</option>
+                  <option value="custom_webhook">Custom Webhook (HTTP POST / GET)</option>
+                  <option value="volume_set">Set Volume %</option>
+                  <option value="volume_up">Volume +10%</option>
+                  <option value="volume_down">Volume -10%</option>
+                  <option value="mute_audio">Mute PC Audio</option>
+                  <option value="mic_mute">Toggle Mic Mute</option>
+                  <option value="lock">Lock PC</option>
+                  <option value="sleep">Sleep PC</option>
+                  <option value="shutdown">Shutdown PC</option>
+                  <option value="restart">Restart PC</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="deckEditTargetRow" class="field-group">
+              <label id="deckEditTargetLabel" class="field-label" for="deckEditTarget">Target</label>
+              <input id="deckEditTarget" class="glass-input mono-num" type="text" placeholder="e.g. wt.exe or C:\Path\App.exe" autocomplete="off" spellcheck="false" />
+            </div>
+
+            <div class="editor-pickers">
+              <div class="field-group">
+                <span class="field-label">Icon</span>
+                <div id="deckIconPicker" class="icon-picker"></div>
+              </div>
+              <div class="field-group">
+                <span class="field-label">Colour</span>
+                <div id="deckColorPicker" class="color-picker"></div>
+              </div>
+              <div class="field-group">
+                <span class="field-label">Size</span>
+                <div class="segmented" role="group" aria-label="Button size">
+                  <button class="seg-btn active" data-deck-size="1x1" type="button">1×1</button>
+                  <button class="seg-btn" data-deck-size="2x1" type="button">2×1 Wide</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="editor-footer">
+              <div class="inline-actions">
+                <button id="btnDeckDuplicate" class="secondary-btn sm hidden" type="button">Duplicate</button>
+                <button id="btnDeckDelete" class="ghost-btn danger hidden" type="button">Delete</button>
+              </div>
+              <div class="inline-actions">
+                <button id="btnDeckCancel" class="secondary-btn sm" type="button">Cancel</button>
+                <button id="btnDeckSave" class="primary-btn sm" type="button">Save Button</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pages & Drag-to-Reorder Grid -->
+          <div class="card">
+            <div class="card-head">
+              <div class="deck-pages-bar">
+                <div id="deckPageTabs" class="deck-tabs compact"></div>
+                <button id="btnDeckAddPage" class="ghost-btn" type="button">+ Page</button>
+                <button id="btnDeckDelPage" class="ghost-btn danger hidden" type="button">Remove Page</button>
+              </div>
+              <div class="segmented" role="group" aria-label="Deck interaction mode">
+                <button id="btnDeckModeRun" class="seg-btn active" type="button">Run</button>
+                <button id="btnDeckModeEdit" class="seg-btn" type="button">Edit &amp; Reorder</button>
+              </div>
+            </div>
+
+            <div id="deckEmpty" class="empty-note hidden">No buttons on this page yet. Click + Add Button to create your first macro tile.</div>
+            <div id="deckGrid" class="deck-grid"></div>
+          </div>
+
+          <!-- Safety Controls -->
+          <div class="card">
+            <div class="section-label">POWER ACTION SAFETY</div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Enable power actions</div>
+                <div class="row-sub">Allows Lock, Sleep, Shutdown and Restart buttons to run on this PC</div>
+              </div>
+              <label class="switch">
+                <input id="toggleDeckPower" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Confirm Shutdown &amp; Restart</div>
+                <div class="row-sub">Always show a confirmation prompt before shutting down or restarting</div>
+              </div>
+              <label class="switch">
+                <input id="toggleDeckConfirmPower" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4b. CLOCK & WEATHER VIEW -->
+        <section id="view-clock" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Clock &amp; Weather</h1>
+              <p class="view-sub">Desk dock clock face, live forecast, and 24/7 burn-in protection</p>
+            </div>
+            <button id="btnRefreshWeather" class="secondary-btn sm" type="button">Refresh Weather</button>
+          </div>
+
+          <!-- Live Digital Clock Card -->
+          <div class="card clock-hero-card">
+            <div class="clock-hero-left">
+              <div id="clockTimeBig" class="clock-time-big mono-num">00:00:00</div>
+              <div id="clockDateLine" class="clock-date-line">Loading date...</div>
+            </div>
+            <div class="clock-toggles">
+              <div class="setting-row compact-row">
+                <span class="row-sub">24-hour clock</span>
+                <label class="switch">
+                  <input id="toggleClock24h" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="setting-row compact-row">
+                <span class="row-sub">Show seconds</span>
+                <label class="switch">
+                  <input id="toggleClockSeconds" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Phone Clock Studio: 8 Styles + Backgrounds + Typography + Accent -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">STANDBY CLOCK STUDIO</span>
+              <span class="row-sub">Synced live to your docked phone</span>
+            </div>
+            <div class="clock-face-grid">
+              <button class="clock-face-card active" data-clock-face="matrix_dot" type="button">
+                <div class="cf-preview cf-dots"><span>16:47:22</span></div>
+                <div class="cf-title">Matrix Dot</div>
+                <div class="cf-sub">5x7 LED dot-matrix + Calendar &amp; Weather widgets</div>
+              </button>
+            </div>
+
+            <div class="hairline-sep"></div>
+
+            <div class="studio-row">
+              <div class="studio-label">BACKGROUND</div>
+              <div class="chip-row">
+                <button class="studio-chip active" data-clock-bg="weather_sky" type="button">Live Weather Sky</button>
+                <button class="studio-chip" data-clock-bg="time_of_day" type="button">Time of Day</button>
+                <button class="studio-chip" data-clock-bg="album_blur" type="button">Album Blur</button>
+                <button class="studio-chip" data-clock-bg="aura" type="button">Aura Gradient</button>
+                <button class="studio-chip" data-clock-bg="texture" type="button">Hardware Texture</button>
+                <button class="studio-chip" data-clock-bg="photo" type="button">Phone Photo</button>
+                <button class="studio-chip" data-clock-bg="black" type="button">Pure Black</button>
+              </div>
+            </div>
+
+            <div id="clockPresetRow" class="studio-row">
+              <div class="studio-label">PALETTE / TEXTURE PRESET</div>
+              <div class="chip-row">
+                <button class="studio-chip active" data-clock-preset="amber" type="button">Warm Amber</button>
+                <button class="studio-chip" data-clock-preset="ocean" type="button">Deep Ocean</button>
+                <button class="studio-chip" data-clock-preset="slate" type="button">Nordic Slate</button>
+                <button class="studio-chip" data-clock-preset="forest" type="button">Forest Mist</button>
+                <button class="studio-chip" data-clock-preset="violet" type="button">Midnight Violet</button>
+                <button class="studio-chip" data-clock-preset="paper" type="button">Warm Paper</button>
+                <button class="studio-chip" data-clock-preset="dots" type="button">Dot Matrix</button>
+                <button class="studio-chip" data-clock-preset="grid" type="button">Blueprint Grid</button>
+                <button class="studio-chip" data-clock-preset="titanium" type="button">Brushed Titanium</button>
+              </div>
+            </div>
+
+            <div class="studio-two-col">
+              <div class="studio-row">
+                <div class="studio-label">FONT STYLE</div>
+                <div class="chip-row">
+                  <button class="studio-chip active" data-clock-font="sans" type="button">Sans</button>
+                  <button class="studio-chip" data-clock-font="rounded" type="button">Rounded</button>
+                  <button class="studio-chip" data-clock-font="serif" type="button">Serif</button>
+                  <button class="studio-chip" data-clock-font="condensed" type="button">Condensed</button>
+                  <button class="studio-chip" data-clock-font="mono" type="button">Mono</button>
+                </div>
+              </div>
+              <div class="studio-row">
+                <div class="studio-label">DIGIT FINISH</div>
+                <div class="chip-row">
+                  <button class="studio-chip active" data-clock-digit="solid" type="button">Solid</button>
+                  <button class="studio-chip" data-clock-digit="glass" type="button">Frosted Glass</button>
+                  <button class="studio-chip" data-clock-digit="gradient" type="button">Tint Gradient</button>
+                  <button class="studio-chip" data-clock-digit="outline" type="button">Outline</button>
+                  <button class="studio-chip" data-clock-digit="glow" type="button">Glow</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="studio-two-col">
+              <div class="studio-row">
+                <div class="studio-label">CLOCK OPACITY (<span id="clockOpacityVal" class="mono-num">100%</span>)</div>
+                <input id="sliderClockOpacity" class="studio-slider" type="range" min="15" max="100" value="100" />
+              </div>
+              <div class="studio-row">
+                <div class="studio-label">FONT WEIGHT (<span id="clockWeightVal" class="mono-num">700</span>)</div>
+                <input id="sliderClockWeight" class="studio-slider" type="range" min="100" max="900" step="100" value="700" />
+              </div>
+            </div>
+
+            <div class="studio-two-col">
+              <div class="studio-row">
+                <div class="studio-label">ACCENT COLOR</div>
+                <div class="swatch-row">
+                  <button class="accent-swatch active" data-clock-accent="auto" title="Auto" type="button">Auto</button>
+                  <button class="accent-swatch" data-clock-accent="cream" style="--sw:#F4EFE6" title="Cream" type="button"></button>
+                  <button class="accent-swatch" data-clock-accent="orange" style="--sw:#FF6B2B" title="International Orange" type="button"></button>
+                  <button class="accent-swatch" data-clock-accent="crimson" style="--sw:#FF453A" title="Crimson" type="button"></button>
+                  <button class="accent-swatch" data-clock-accent="sky" style="--sw:#5AC8FA" title="Sky Blue" type="button"></button>
+                  <button class="accent-swatch" data-clock-accent="sage" style="--sw:#6EE7B7" title="Sage" type="button"></button>
+                  <button class="accent-swatch" data-clock-accent="gold" style="--sw:#FBBF24" title="Warm Gold" type="button"></button>
+                  <button class="accent-swatch" data-clock-accent="violet" style="--sw:#C084FC" title="Violet" type="button"></button>
+                </div>
+              </div>
+              <div class="studio-row">
+                <div class="studio-label">BACKDROP DIM (<span id="clockBgDimVal" class="mono-num">35%</span>)</div>
+                <input id="sliderClockBgDim" class="studio-slider" type="range" min="0" max="85" value="35" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Weather Card -->
+          <div class="card weather-card">
+            <div class="card-head">
+              <span class="section-label">LIVE WEATHER</span>
+              <div class="weather-head-right">
+                <span id="weatherUpdatedLabel" class="row-sub mono-num"></span>
+                <div class="segmented" role="group" aria-label="Temperature unit">
+                  <button class="seg-btn active" data-weather-unit="c" type="button">°C</button>
+                  <button class="seg-btn" data-weather-unit="f" type="button">°F</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="weather-hero">
+              <div class="weather-hero-main">
+                <div id="weatherIconWrap" class="weather-icon-wrap" aria-hidden="true"></div>
+                <div>
+                  <div id="weatherTempBig" class="weather-temp-big mono-num">--°</div>
+                  <div id="weatherCondition" class="row-title">Fetching forecast...</div>
+                  <div id="weatherCityLabel" class="row-sub">Auto-detecting location</div>
+                </div>
+              </div>
+              <div class="weather-metrics mono-num">
+                <div class="w-metric"><span class="w-k">Feels like</span><span id="weatherFeels">--°</span></div>
+                <div class="w-metric"><span class="w-k">High / Low</span><span id="weatherHiLo">--° / --°</span></div>
+                <div class="w-metric"><span class="w-k">Humidity</span><span id="weatherHumidity">--%</span></div>
+                <div class="w-metric"><span class="w-k">Wind</span><span id="weatherWind">-- km/h</span></div>
+                <div class="w-metric"><span class="w-k">Rain</span><span id="weatherRain">--%</span></div>
+                <div class="w-metric"><span class="w-k">UV Index</span><span id="weatherUv">--</span></div>
+                <div class="w-metric"><span class="w-k">Sunrise</span><span id="weatherSunrise">--:--</span></div>
+                <div class="w-metric"><span class="w-k">Sunset</span><span id="weatherSunset">--:--</span></div>
+              </div>
+            </div>
+
+            <div id="weatherHourlyStrip" class="weather-hourly-strip mono-num"></div>
+
+            <div class="hairline-sep"></div>
+
+            <div class="input-row">
+              <input id="inputWeatherCity" class="glass-input" type="text" placeholder="City name (leave blank for auto-detect, e.g. Mumbai, Pune, Tokyo)" autocomplete="off" />
+              <button id="btnSaveWeatherCity" class="secondary-btn sm" type="button">Save City</button>
+            </div>
+          </div>
+
+          <!-- 24/7 Desk Dock Options -->
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">24/7 DESK DOCK</span>
+              <span class="row-sub">Screen protection &amp; ambient context</span>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Show 6-hour forecast strip</div>
+                <div class="row-sub">Display upcoming hourly temperatures on the phone clock screen</div>
+              </div>
+              <label class="switch">
+                <input id="toggleClockHourly" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Now Playing micro-bar</div>
+                <div class="row-sub">Show a quiet track line with tap-to-pause at the bottom of the clock</div>
+              </div>
+              <label class="switch">
+                <input id="toggleClockNowPlaying" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Gentle burn-in pixel shift</div>
+                <div class="row-sub">Nudge the clock layout every few minutes during all-day docking</div>
+              </div>
+              <label class="switch">
+                <input id="toggleClockPixelShift" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">StandBy Night Red mode</div>
+                <div class="row-sub">Switch to low-lux crimson-on-black during overnight hours</div>
+              </div>
+              <label class="switch">
+                <input id="toggleClockNightRed" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Night Dim schedule</div>
+                <div class="row-sub">Lower clock contrast and brightness overnight (tap phone to wake)</div>
+              </div>
+              <label class="switch">
+                <input id="toggleClockNightDim" type="checkbox" checked />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div id="nightDimHoursRow" class="night-dim-hours">
+              <label class="nd-field">
+                <span class="row-sub">Dim from</span>
+                <select id="selectNightStart" class="glass-select mono-num"></select>
+              </label>
+              <label class="nd-field">
+                <span class="row-sub">Until</span>
+                <select id="selectNightEnd" class="glass-select mono-num"></select>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. APPEARANCE VIEW (Live 3 Modes!) -->
+        <section id="view-appearance" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Appearance</h1>
+              <p class="view-sub">Choose your surface material and visual tone</p>
+            </div>
+          </div>
+
+          <div class="theme-cards">
+            <button class="theme-card active" data-theme-card="blurred_glass" type="button">
+              <div class="theme-preview preview-glass">
+                <span class="tp-bar"></span>
+                <span class="tp-card"></span>
+              </div>
+              <div class="theme-card-title">Blurred Glass</div>
+              <div class="theme-card-sub">Windows 11 Acrylic translucency with creamy highlights</div>
+            </button>
+
+            <button class="theme-card" data-theme-card="greyish_black" type="button">
+              <div class="theme-preview preview-dark">
+                <span class="tp-bar"></span>
+                <span class="tp-card"></span>
+              </div>
+              <div class="theme-card-title">Greyish Black</div>
+              <div class="theme-card-sub">Solid matte charcoal-slate for focused dark setups</div>
+            </button>
+
+            <button class="theme-card" data-theme-card="creamy_white" type="button">
+              <div class="theme-preview preview-cream">
+                <span class="tp-bar"></span>
+                <span class="tp-card"></span>
+              </div>
+              <div class="theme-card-title">Creamy White</div>
+              <div class="theme-card-sub">Soft warm cream surface with crisp charcoal ink</div>
+            </button>
+          </div>
+
+          <div class="card">
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Follow Windows system theme</div>
+                <div class="row-sub">Automatically switch between Greyish Black and Creamy White with Windows</div>
+              </div>
+              <button id="btnThemeSystem" class="secondary-btn sm" type="button">Use System</button>
+            </div>
+          </div>
+
+          <div id="glassTintCard" class="card">
+            <div class="card-head">
+              <span class="section-label">GLASS TINT</span>
+              <span id="glassTintPct" class="micro-pill mono-num">35%</span>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Background tint strength</div>
+                <div class="row-sub">Slide left for clearer frosted glass, right for deeper dark tint</div>
+              </div>
+              <div class="tint-slider-wrap">
+                <span class="tint-end">Light</span>
+                <input id="glassTintSlider" class="vol-slider" type="range" min="0" max="100" value="35" aria-label="Glass tint" />
+                <span class="tint-end">Deep</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">ACCENT COLOUR</span>
+              <span id="accentNamePill" class="micro-pill">Default</span>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Interactive highlight tone</div>
+                <div class="row-sub">Applies to primary buttons, switches, active tabs and sliders</div>
+              </div>
+              <div id="accentPicker" class="accent-picker" role="group" aria-label="Accent colour">
+                <button class="accent-dot accent-cream active" data-accent="cream" type="button" title="Default"></button>
+                <button class="accent-dot accent-sage" data-accent="sage" type="button" title="Sage"></button>
+                <button class="accent-dot accent-amber" data-accent="amber" type="button" title="Amber"></button>
+                <button class="accent-dot accent-slate" data-accent="slate" type="button" title="Slate"></button>
+                <button class="accent-dot accent-rose" data-accent="rose" type="button" title="Rose"></button>
+                <button class="accent-dot accent-violet" data-accent="violet" type="button" title="Violet"></button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. SHORTCUTS VIEW (Full Phase 4) -->
+        <section id="view-shortcuts" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Shortcuts</h1>
+              <p class="view-sub">System-wide Windows hotkeys — work even when Solenne is hidden in the tray</p>
+            </div>
+            <button id="btnResetAllHotkeys" class="secondary-btn sm" type="button">Reset All</button>
+          </div>
+
+          <div id="shortcutClashBanner" class="clash-banner hidden">
+            Two shortcuts are using the same key combination. Change or clear one to avoid conflicts.
+          </div>
+
+          <div class="card">
+            <div class="section-label">GLOBAL HOTKEYS</div>
+
+            <div class="hotkey-row" data-hotkey-row="hotkey_open">
+              <div>
+                <div class="row-title">Open / Hide Solenne</div>
+                <div class="row-sub">Bring Solenne to the front or tuck it back into the tray</div>
+              </div>
+              <div class="hotkey-controls">
+                <span id="hkValOpen" class="kbd-pill mono-num">Ctrl+Alt+S</span>
+                <button class="secondary-btn sm" data-hk-record="hotkey_open" type="button">Record</button>
+                <button class="ghost-btn" data-hk-clear="hotkey_open" type="button">Clear</button>
+                <button class="ghost-btn" data-hk-reset="hotkey_open" type="button">Reset</button>
+              </div>
+            </div>
+
+            <div class="hairline-sep"></div>
+
+            <div class="hotkey-row" data-hotkey-row="hotkey_pair">
+              <div>
+                <div class="row-title">Pair New Device</div>
+                <div class="row-sub">Open Devices and immediately generate a fresh 6-digit code &amp; QR</div>
+              </div>
+              <div class="hotkey-controls">
+                <span id="hkValPair" class="kbd-pill mono-num">Ctrl+Alt+P</span>
+                <button class="secondary-btn sm" data-hk-record="hotkey_pair" type="button">Record</button>
+                <button class="ghost-btn" data-hk-clear="hotkey_pair" type="button">Clear</button>
+                <button class="ghost-btn" data-hk-reset="hotkey_pair" type="button">Reset</button>
+              </div>
+            </div>
+
+            <div class="hairline-sep"></div>
+
+            <div class="hotkey-row" data-hotkey-row="hotkey_pause">
+              <div>
+                <div class="row-title">Pause / Resume Sharing</div>
+                <div class="row-sub">Instantly pause or resume live sync with your phone</div>
+              </div>
+              <div class="hotkey-controls">
+                <span id="hkValPause" class="kbd-pill mono-num">Ctrl+Alt+M</span>
+                <button class="secondary-btn sm" data-hk-record="hotkey_pause" type="button">Record</button>
+                <button class="ghost-btn" data-hk-clear="hotkey_pause" type="button">Clear</button>
+                <button class="ghost-btn" data-hk-reset="hotkey_pause" type="button">Reset</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. SETTINGS VIEW (Full Phase 2) -->
+        <section id="view-settings" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Settings</h1>
+              <p class="view-sub">Startup, window behavior, connection diagnostics and backup</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-label">STARTUP &amp; WINDOW</div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Start with Windows</div>
+                <div class="row-sub">Launch Solenne automatically when you sign in</div>
+              </div>
+              <label class="switch">
+                <input id="toggleAutostart" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Start hidden in tray</div>
+                <div class="row-sub">Run silently in the background on startup</div>
+              </div>
+              <label class="switch">
+                <input id="toggleStartHidden" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Close button hides to tray</div>
+                <div class="row-sub">Keep music &amp; phone sync running when closing the window</div>
+              </div>
+              <label class="switch">
+                <input id="toggleCloseToTray" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-label">NOTIFICATIONS</div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Phone connected</div>
+                <div class="row-sub">Show a brief toast when your phone connects</div>
+              </div>
+              <label class="switch">
+                <input id="toggleNotifyConnected" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Phone disconnected</div>
+                <div class="row-sub">Show a brief toast when your phone disconnects</div>
+              </div>
+              <label class="switch">
+                <input id="toggleNotifyDisconnected" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+            <div class="hairline-sep"></div>
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Errors &amp; warnings</div>
+                <div class="row-sub">Alert when an action, ADB bridge, or sync error occurs</div>
+              </div>
+              <label class="switch">
+                <input id="toggleNotifyErrors" type="checkbox" />
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">CONNECTION &amp; DIAGNOSTICS</span>
+              <span id="settingsPortPill" class="micro-pill mono-num">TLS :9443</span>
+            </div>
+
+            <div class="input-row">
+              <input id="inputAdbPath" class="glass-input mono-num" type="text" placeholder="adb (or full path to adb.exe)" autocomplete="off" spellcheck="false" />
+              <button id="btnSaveAdb" class="secondary-btn sm" type="button">Save ADB</button>
+              <button id="btnTestAdb" class="secondary-btn sm" type="button">Test ADB</button>
+            </div>
+            <div class="row-sub mono-num">ADB status: <span id="settingsAdbStatus">Idle</span></div>
+
+            <div class="hairline-sep"></div>
+
+            <div class="setting-row">
+              <div>
+                <div class="row-title">Windows Firewall rule (TCP 9443)</div>
+                <div id="firewallStatusText" class="row-sub">Not checked yet</div>
+              </div>
+              <button id="btnCheckFirewall" class="secondary-btn sm" type="button">Check Firewall</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">BACKUP &amp; RESET</span>
+              <span id="backupFeedback" class="micro-pill hidden">Saved</span>
+            </div>
+            <p class="row-sub">Export or import your Solenne preferences as JSON. Pairing keys and device tokens are always excluded from exports.</p>
+            <div class="inline-actions">
+              <button id="btnExportSettings" class="secondary-btn sm" type="button">Export JSON</button>
+              <button id="btnToggleImport" class="secondary-btn sm" type="button">Import JSON</button>
+              <button id="btnResetSettings" class="ghost-btn danger" type="button">Reset Defaults</button>
+            </div>
+            <div id="importBox" class="import-box hidden">
+              <textarea id="importTextarea" class="glass-textarea mono-num" rows="4" placeholder="Paste exported Solenne settings JSON here..."></textarea>
+              <div class="inline-actions">
+                <button id="btnApplyImport" class="primary-btn sm" type="button">Apply Import</button>
+                <button id="btnCancelImport" class="secondary-btn sm" type="button">Cancel</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8. LOGS & ABOUT VIEW (Full Phase 2) -->
+        <section id="view-logs" class="view">
+          <div class="view-header">
+            <div>
+              <h1 class="view-title">Logs &amp; About</h1>
+              <p class="view-sub">Session events, diagnostics folder and app credits</p>
+            </div>
+            <div class="inline-actions">
+              <button id="btnOpenDataFolder" class="secondary-btn sm" type="button">Open Folder</button>
+              <button id="btnCopyLogs" class="secondary-btn sm" type="button">Copy</button>
+              <button id="btnClearLogs" class="secondary-btn sm" type="button">Clear</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">RECENT ACTIVITY</span>
+              <div class="filter-pills" role="group" aria-label="Filter logs">
+                <button class="filter-pill active" data-log-filter="all" type="button">All</button>
+                <button class="filter-pill" data-log-filter="info" type="button">Info</button>
+                <button class="filter-pill" data-log-filter="warn" type="button">Warn</button>
+                <button class="filter-pill" data-log-filter="error" type="button">Error</button>
+              </div>
+            </div>
+            <div id="logsList" class="logs-list mono-num"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="section-label">ABOUT SOLENNE</span>
+              <span class="micro-pill mono-num">v4.4</span>
+            </div>
+            <div class="row-title">Solenne PC Companion</div>
+            <p class="row-sub">Local-first Windows 11 companion for your Android desk controller. Zero cloud relays — direct TLS WebSocket sync over LAN or USB ADB.</p>
+            <div class="hairline-sep"></div>
+            <div class="row-sub">Built with Rust, Tauri v2, Windows GSMTC, rustls, lofty, qrcode, window-vibrancy, and discord-rich-presence (MIT / Apache-2.0 licences).</div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Power Action Confirmation Modal -->
+  <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div id="confirmModalTitle" class="card-title-lg">Confirm Action</div>
+      <p id="confirmModalBody" class="row-sub">Are you sure you want to continue?</p>
+      <div class="modal-actions">
+        <button id="btnModalCancel" class="secondary-btn sm" type="button">Cancel</button>
+        <button id="btnModalConfirm" class="primary-btn sm danger-primary" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="appToast" class="app-toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

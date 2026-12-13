@@ -11,9 +11,18 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import android.graphics.Color as AndroidColor
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +47,7 @@ fun CategorizedSettingsOverlay(
     onUnpair: () -> Unit,
 ) {
     var activeTab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Look", "Lyrics", "Controls", "StandBy")
+    val tabs = listOf("Look", "Lyrics", "Controls", "StandBy", "Screens")
 
     Box(
         modifier = Modifier
@@ -116,7 +125,7 @@ fun CategorizedSettingsOverlay(
                                 else Modifier,
                             ),
                     ) {
-                        Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Normal)
+                        Text(label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Normal, maxLines = 1)
                     }
                 }
             }
@@ -144,7 +153,8 @@ fun CategorizedSettingsOverlay(
                         0 -> LookAndLayoutsTab(settings, onPreview, onCommit)
                         1 -> LyricsCustomizationTab(settings, onPreview, onCommit)
                         2 -> ControlsAndGesturesTab(settings, onCommit)
-                        else -> StandByAndPcTab(settings, onPreview, onCommit, onUnpair)
+                        3 -> StandByAndPcTab(settings, onPreview, onCommit, onUnpair)
+                        else -> ScreensSettingsTab(settings, onCommit)
                     }
                     Spacer(Modifier.height(14.dp))
                 }
@@ -159,7 +169,7 @@ private fun LookAndLayoutsTab(
     onPreview: (SolenneSettings) -> Unit,
     onCommit: (SolenneSettings) -> Unit,
 ) {
-    SettingsSectionHeader("DOCK LAYOUT (6 PRESETS)")
+    SettingsSectionHeader("DOCK LAYOUT (8 PRESETS)")
     SettingsGroupCard {
         LayoutGridPicker(
             selected = settings.layoutMode,
@@ -195,8 +205,14 @@ private fun LookAndLayoutsTab(
     SettingsGroupCard {
         SegmentedSettingRow(
             title = "Cover Style",
-            subtitle = "Minimal borderless, frosted glass frame, or grooved vinyl",
-            options = listOf("minimal" to "Minimal", "glass" to "Glass", "vinyl" to "Vinyl"),
+            subtitle = "Minimal, frosted glass, vinyl turntable, cassette, or CD player",
+            options = listOf(
+                "minimal" to "Minimal",
+                "glass" to "Glass",
+                "vinyl" to "Vinyl",
+                "cassette" to "Cassette",
+                "cd" to "CD",
+            ),
             selected = settings.coverStyle,
             onSelect = { s -> onCommit(settings.copy(coverStyle = s)) },
         )
@@ -220,11 +236,17 @@ private fun LookAndLayoutsTab(
 
     SettingsSectionHeader("AMBIENT BACKGROUND")
     SettingsGroupCard {
-        SettingsToggleItem("Blurred Cover Glow", "Static low-CPU ambient backdrop", settings.useBlurredBg) { v ->
-            onCommit(settings.copy(useBlurredBg = v))
-        }
+        SegmentedSettingRow(
+            title = "Background Style",
+            subtitle = "Slow 18 FPS 3-color album mesh gradient, static blurred cover, or pure black",
+            options = listOf("mesh" to "Mesh", "blur" to "Blur", "black" to "Black"),
+            selected = settings.bgStyle,
+            onSelect = { style ->
+                onCommit(settings.copy(bgStyle = style, useBlurredBg = style != "black"))
+            },
+        )
         AnimatedVisibility(
-            visible = settings.useBlurredBg,
+            visible = settings.bgStyle != "black",
             enter = expandVertically(tween(240, easing = AppleFluidEasing)) + fadeIn(),
             exit = shrinkVertically(tween(200, easing = AppleFluidEasing)) + fadeOut(),
         ) {
@@ -289,6 +311,253 @@ private fun LyricsCustomizationTab(
             selected = settings.lyricsRomanizedMode,
             onSelect = { m -> onCommit(settings.copy(lyricsRomanizedMode = m)) },
         )
+        SettingsHairline()
+        val fontCtx = LocalContext.current
+        val fontImportScope = rememberCoroutineScope()
+        var fontImportStatus by remember { mutableStateOf<String?>(null) }
+        val customFontVer = SolenneCustomFontManager.versionState.intValue
+        val importedFontFamily = remember(customFontVer) {
+            SolenneCustomFontManager.getCustomFontFamily(fontCtx)
+        }
+        val fontFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                fontImportStatus = "Importing…"
+                fontImportScope.launch {
+                    val importedName = withContext(Dispatchers.IO) {
+                        SolenneCustomFontManager.importFontFromUri(fontCtx, uri)
+                    }
+                    if (importedName != null) {
+                        onCommit(settings.copy(lyricsFontMode = "custom", lyricsCustomFontName = importedName))
+                        fontImportStatus = "Loaded $importedName"
+                    } else {
+                        fontImportStatus = "Invalid .ttf / .otf file"
+                    }
+                }
+            }
+        }
+
+        SegmentedSettingRow(
+            title = "Lyrics Font",
+            subtitle = "Single (pick 1 of 12), Random mixed, or Custom (.ttf / .otf file)",
+            options = listOf("single" to "Single", "random" to "Random", "custom" to "Custom"),
+            selected = settings.lyricsFontMode,
+            onSelect = { m -> onCommit(settings.copy(lyricsFontMode = m)) },
+        )
+        AnimatedVisibility(
+            visible = settings.lyricsFontMode == "single",
+            enter = expandVertically(tween(220, easing = AppleFluidEasing)) + fadeIn(),
+            exit = shrinkVertically(tween(180, easing = AppleFluidEasing)) + fadeOut(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SOLENNE_KINETIC_FONTS.forEach { spec ->
+                    val isSelected = settings.lyricsCustomFont == spec.id
+                    PressScaleButton(
+                        onClick = { onCommit(settings.copy(lyricsCustomFont = spec.id)) },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = if (isSelected) 0.22f else 0.06f))
+                            .border(
+                                width = if (isSelected) 1.dp else 0.6.dp,
+                                color = Color.White.copy(alpha = if (isSelected) 0.72f else 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = spec.label,
+                            fontFamily = spec.family,
+                            color = Color.White.copy(alpha = if (isSelected) 1f else 0.72f),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = settings.lyricsFontMode == "custom",
+            enter = expandVertically(tween(220, easing = AppleFluidEasing)) + fadeIn(),
+            exit = shrinkVertically(tween(180, easing = AppleFluidEasing)) + fadeOut(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = if (settings.lyricsCustomFontName.isNotBlank() && importedFontFamily != null) {
+                            settings.lyricsCustomFontName
+                        } else {
+                            "No custom font imported"
+                        },
+                        fontFamily = importedFontFamily ?: androidx.compose.ui.text.font.FontFamily.SansSerif,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = fontImportStatus ?: "Import any .ttf or .otf file from phone storage",
+                        color = Color.White.copy(alpha = 0.48f),
+                        fontSize = 11.sp,
+                    )
+                }
+                PressScaleButton(
+                    onClick = {
+                        fontFilePicker.launch(
+                            arrayOf(
+                                "font/ttf",
+                                "font/otf",
+                                "application/x-font-ttf",
+                                "application/x-font-opentype",
+                                "application/octet-stream",
+                                "*/*",
+                            )
+                        )
+                    },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.14f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = if (importedFontFamily != null) "Replace .ttf/.otf" else "Import .ttf/.otf",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+        }
+        SettingsHairline()
+        SegmentedSettingRow(
+            title = "Lyrics Color",
+            subtitle = "Single (curated swatch), Random palette, or Custom color sliders",
+            options = listOf("single" to "Single", "random" to "Random", "custom" to "Custom"),
+            selected = settings.lyricsColorMode,
+            onSelect = { m -> onCommit(settings.copy(lyricsColorMode = m)) },
+        )
+        AnimatedVisibility(
+            visible = settings.lyricsColorMode == "single",
+            enter = expandVertically(tween(220, easing = AppleFluidEasing)) + fadeIn(),
+            exit = shrinkVertically(tween(180, easing = AppleFluidEasing)) + fadeOut(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SOLENNE_LYRICS_COLOR_PRESETS.forEach { (hex, _) ->
+                    val isSelected = settings.lyricsSingleColorHex == hex
+                    val swatch = Color(hex)
+                    PressScaleButton(
+                        onClick = { onCommit(settings.copy(lyricsSingleColorHex = hex)) },
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(swatch)
+                            .border(
+                                width = if (isSelected) 2.2.dp else 0.8.dp,
+                                color = if (isSelected) Color.White else Color.White.copy(alpha = 0.25f),
+                                shape = CircleShape,
+                            ),
+                    ) {
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = settings.lyricsColorMode == "custom",
+            enter = expandVertically(tween(220, easing = AppleFluidEasing)) + fadeIn(),
+            exit = shrinkVertically(tween(180, easing = AppleFluidEasing)) + fadeOut(),
+        ) {
+            val curArgb = settings.lyricsCustomColorHex.toInt()
+            val hsv = remember(curArgb) {
+                FloatArray(3).also { AndroidColor.colorToHSV(curArgb, it) }
+            }
+            val hexStr = remember(curArgb) {
+                String.format("#%06X", curArgb and 0xFFFFFF)
+            }
+            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Custom Color", color = Color.White.copy(alpha = 0.72f), fontSize = 12.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(settings.lyricsCustomColorHex))
+                                .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+                        )
+                        Text(
+                            text = hexStr,
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                SettingsSliderItem(
+                    label = "Hue",
+                    valueLabel = "${hsv[0].toInt()}°",
+                    fraction = (hsv[0] / 360f).coerceIn(0f, 1f),
+                    onChange = { f ->
+                        val nextHex = (AndroidColor.HSVToColor(floatArrayOf((f * 360f).coerceIn(0f, 359f), hsv[1], hsv[2])).toLong() and 0xFFFFFFFFL) or 0xFF000000L
+                        onPreview(settings.copy(lyricsCustomColorHex = nextHex))
+                    },
+                    onFinish = { onCommit(settings) },
+                )
+                SettingsSliderItem(
+                    label = "Saturation",
+                    valueLabel = "${(hsv[1] * 100f).toInt()}%",
+                    fraction = hsv[1].coerceIn(0f, 1f),
+                    onChange = { f ->
+                        val nextHex = (AndroidColor.HSVToColor(floatArrayOf(hsv[0], f.coerceIn(0f, 1f), hsv[2])).toLong() and 0xFFFFFFFFL) or 0xFF000000L
+                        onPreview(settings.copy(lyricsCustomColorHex = nextHex))
+                    },
+                    onFinish = { onCommit(settings) },
+                )
+                SettingsSliderItem(
+                    label = "Brightness",
+                    valueLabel = "${(hsv[2] * 100f).toInt()}%",
+                    fraction = ((hsv[2] - 0.30f) / 0.70f).coerceIn(0f, 1f),
+                    onChange = { f ->
+                        val v = (0.30f + f * 0.70f).coerceIn(0.30f, 1f)
+                        val nextHex = (AndroidColor.HSVToColor(floatArrayOf(hsv[0], hsv[1], v)).toLong() and 0xFFFFFFFFL) or 0xFF000000L
+                        onPreview(settings.copy(lyricsCustomColorHex = nextHex))
+                    },
+                    onFinish = { onCommit(settings) },
+                )
+            }
+        }
     }
 
     SettingsSectionHeader("MORPHE WORD SYNC & TIMING")
@@ -305,12 +574,14 @@ private fun LyricsCustomizationTab(
                 SettingsHairline()
                 SegmentedSettingRow(
                     title = "Word Animation Mode",
-                    subtitle = "Morphe modes: Smooth Apple sweep, Karaoke, Character, Sharp",
+                    subtitle = "Smooth, Karaoke, Char, Sharp, Typography, or Links (Kinetic Network)",
                     options = listOf(
                         "smooth" to "Smooth",
                         "karaoke" to "Karaoke",
                         "character" to "Char",
                         "sharp" to "Sharp",
+                        "typography" to "Typography",
+                        "links" to "Links",
                     ),
                     selected = settings.lyricsAnimMode,
                     onSelect = { m -> onCommit(settings.copy(lyricsAnimMode = m)) },
@@ -509,6 +780,130 @@ private fun StandByAndPcTab(
         )
     }
 
+    val context = LocalContext.current
+    val cacheScope = rememberCoroutineScope()
+    var cacheStats by remember { mutableStateOf<SolenneOnPhoneVideoDownloader.CacheStats?>(null) }
+    var clearingCache by remember { mutableStateOf(false) }
+    var justCleared by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        cacheStats = withContext(Dispatchers.IO) {
+            SolenneOnPhoneVideoDownloader.getCacheStats(context)
+        }
+    }
+
+    SettingsSectionHeader("STORAGE & CACHE")
+    SettingsGroupCard {
+        val stats = cacheStats
+        val mvLabel = if (stats == null) "Calculating…" else {
+            val clipWord = if (stats.mvCount == 1) "clip" else "clips"
+            "${SolenneOnPhoneVideoDownloader.formatBytes(stats.mvBytes)} · ${stats.mvCount} $clipWord"
+        }
+        val lyricsLabel = if (stats == null) "Calculating…" else {
+            val songWord = if (stats.lyricsCount == 1) "song" else "songs"
+            "${SolenneOnPhoneVideoDownloader.formatBytes(stats.lyricsBytes)} · ${stats.lyricsCount} $songWord"
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Music Videos", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Normal)
+                Text(
+                    "Auto-pruned to 4 clips / 36 MB · 12h expiry",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 11.sp,
+                )
+            }
+            Text(
+                mvLabel,
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        SettingsHairline()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Offline Lyrics", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Normal)
+                Text(
+                    "Saved synced & romanized lyrics on phone",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 11.sp,
+                )
+            }
+            Text(
+                lyricsLabel,
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        SettingsHairline()
+        val hasCache = (stats?.totalBytes ?: 0L) > 0L
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (justCleared) "Cache cleared" else "Total · ${SolenneOnPhoneVideoDownloader.formatBytes(stats?.totalBytes ?: 0L)}",
+                color = Color.White.copy(alpha = if (justCleared) 0.90f else 0.55f),
+                fontSize = 12.sp,
+            )
+            PressScaleButton(
+                onClick = {
+                    if (!clearingCache && hasCache) {
+                        clearingCache = true
+                        cacheScope.launch {
+                            withContext(Dispatchers.IO) {
+                                SolenneOnPhoneVideoDownloader.clearAllCaches(context)
+                            }
+                            cacheStats = withContext(Dispatchers.IO) {
+                                SolenneOnPhoneVideoDownloader.getCacheStats(context)
+                            }
+                            clearingCache = false
+                            justCleared = true
+                            delay(1800L)
+                            justCleared = false
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = if (hasCache) 0.14f else 0.05f))
+                    .border(
+                        0.6.dp,
+                        Color.White.copy(alpha = if (hasCache) 0.26f else 0.10f),
+                        RoundedCornerShape(12.dp),
+                    )
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = when {
+                        clearingCache -> "Clearing…"
+                        justCleared -> "Cleared"
+                        else -> "Clear Cache"
+                    },
+                    color = Color.White.copy(alpha = if (hasCache || justCleared) 0.95f else 0.35f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+
     SettingsSectionHeader("CONNECTION")
     PressScaleButton(
         onClick = onUnpair,
@@ -524,14 +919,161 @@ private fun StandByAndPcTab(
 }
 
 @Composable
+private fun ScreensSettingsTab(
+    settings: SolenneSettings,
+    onCommit: (SolenneSettings) -> Unit,
+) {
+    val enabledList = remember(settings.enabledPages) { SolennePage.parseEnabled(settings.enabledPages) }
+    val disabledList = remember(enabledList) { SolennePage.entries.filter { it !in enabledList } }
+
+    fun saveOrder(next: List<SolennePage>) {
+        val safe = if (next.isEmpty()) listOf(SolennePage.MUSIC) else next.distinct()
+        onCommit(settings.copy(enabledPages = safe.joinToString(",") { it.id }))
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SettingsSectionHeader("ACTIVE SWIPE SCREENS (${enabledList.size}/${SolennePage.entries.size})")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (disabledList.isNotEmpty()) {
+                PressScaleButton(
+                    onClick = { saveOrder(enabledList + disabledList) },
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text("Enable All", color = Color.White, fontSize = 11.sp)
+                }
+            }
+            PressScaleButton(
+                onClick = { saveOrder(SolennePage.entries.toList()) },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.06f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text("Reset Order", color = Color.White.copy(alpha = 0.78f), fontSize = 11.sp)
+            }
+        }
+    }
+
+    Text(
+        text = "Swipe left or right across enabled screens. Turn off any page you don't need, or use arrows to reorder.",
+        color = Color.White.copy(alpha = 0.48f),
+        fontSize = 11.5.sp,
+        modifier = Modifier.padding(horizontal = 4.dp),
+    )
+
+    SettingsGroupCard {
+        enabledList.forEachIndexed { idx, page ->
+            if (idx > 0) SettingsHairline()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(page.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Normal)
+                    Spacer(Modifier.height(2.dp))
+                    Text(page.subtitle, color = Color.White.copy(alpha = 0.48f), fontSize = 11.sp)
+                }
+                if (enabledList.size > 1) {
+                    PressScaleButton(
+                        onClick = {
+                            if (idx > 0) {
+                                val m = enabledList.toMutableList()
+                                val item = m.removeAt(idx)
+                                m.add(idx - 1, item)
+                                saveOrder(m)
+                            }
+                        },
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = if (idx > 0) 0.10f else 0.03f)),
+                    ) {
+                        Text("↑", color = Color.White.copy(alpha = if (idx > 0) 0.9f else 0.25f), fontSize = 12.sp)
+                    }
+                    PressScaleButton(
+                        onClick = {
+                            if (idx < enabledList.lastIndex) {
+                                val m = enabledList.toMutableList()
+                                val item = m.removeAt(idx)
+                                m.add(idx + 1, item)
+                                saveOrder(m)
+                            }
+                        },
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = if (idx < enabledList.lastIndex) 0.10f else 0.03f)),
+                    ) {
+                        Text("↓", color = Color.White.copy(alpha = if (idx < enabledList.lastIndex) 0.9f else 0.25f), fontSize = 12.sp)
+                    }
+                }
+                val canDisable = enabledList.size > 1
+                Box(
+                    modifier = Modifier
+                        .width(44.dp)
+                        .height(26.dp)
+                        .clip(CircleShape)
+                        .background(if (canDisable) Color.White else Color.White.copy(alpha = 0.55f))
+                        .clickable(
+                            enabled = canDisable,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {
+                            saveOrder(enabledList.filterNot { it == page })
+                        }
+                        .padding(3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = 18.dp)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black),
+                    )
+                }
+            }
+        }
+    }
+
+    if (disabledList.isNotEmpty()) {
+        SettingsSectionHeader("HIDDEN SCREENS (${disabledList.size})")
+        SettingsGroupCard {
+            disabledList.forEachIndexed { idx, page ->
+                if (idx > 0) SettingsHairline()
+                SettingsToggleItem(
+                    title = page.label,
+                    subtitle = page.subtitle,
+                    checked = false,
+                ) { turnOn ->
+                    if (turnOn) saveOrder(enabledList + page)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LayoutGridPicker(selected: Int, onSelect: (Int) -> Unit) {
     val row1 = listOf(1 to "1 · Classic", 2 to "2 · Split", 3 to "3 · Lyrics")
     val row2 = listOf(4 to "4 · StandBy", 5 to "5 · Center", 6 to "6 · Cinema")
+    val row3 = listOf(7 to "7 · Music Video")
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        listOf(row1, row2).forEach { rowItems ->
+        listOf(row1, row2, row3).forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -578,8 +1120,11 @@ private fun <T> SegmentedSettingRow(
         Spacer(Modifier.height(2.dp))
         Text(subtitle, color = Color.White.copy(alpha = 0.48f), fontSize = 11.sp, fontWeight = FontWeight.Normal)
         Spacer(Modifier.height(10.dp))
+        val isScrollable = options.size > 4
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isScrollable) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             options.forEach { (key, label) ->
@@ -597,13 +1142,13 @@ private fun <T> SegmentedSettingRow(
                 PressScaleButton(
                     onClick = { onSelect(key) },
                     pressedScale = 0.94f,
-                    modifier = Modifier
-                        .weight(1f)
+                    modifier = (if (isScrollable) Modifier else Modifier.weight(1f))
                         .height(34.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(bg),
+                        .background(bg)
+                        .then(if (isScrollable) Modifier.padding(horizontal = 13.dp) else Modifier),
                 ) {
-                    Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Normal)
+                    Text(label, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Normal, maxLines = 1)
                 }
             }
         }

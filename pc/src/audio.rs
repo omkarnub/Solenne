@@ -1,16 +1,23 @@
-use crate::protocol::ServerMessage;
-use std::sync::mpsc as std_mpsc;
+use crate::protocol::{AppAudioSession, ServerMessage};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc as std_mpsc, Arc};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use windows::core::{implement, GUID};
+use windows::core::{implement, Interface, GUID, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IMMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA,
+    eCapture, eConsole, eRender, EDataFlow, IAudioSessionControl2, IAudioSessionManager2,
+    IMMDeviceEnumerator, ISimpleAudioVolume, AUDIO_VOLUME_NOTIFICATION_DATA,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 #[derive(Debug)]
@@ -18,6 +25,9 @@ pub enum AudioCommand {
     SetMaster(u8),
     StepMaster(i8),
     ToggleMute,
+    ToggleMicMute,
+    SetAppVolume { id: String, volume: u8 },
+    ToggleAppMute { id: String },
 }
 
 #[implement(IAudioEndpointVolumeCallback)]
@@ -39,6 +49,28 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
     }
 }
 
+#[implement(IAudioEndpointVolumeCallback)]
+struct MicVolumeCallback {
+    mic_muted: Arc<AtomicBool>,
+    on_mic_changed: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl IAudioEndpointVolumeCallback_Impl for MicVolumeCallback_Impl {
+    fn OnNotify(&self, pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+        if !pnotify.is_null() {
+            unsafe {
+                let data = &*pnotify;
+                let muted = data.bMuted.as_bool();
+                let prev = self.mic_muted.swap(muted, Ordering::Relaxed);
+                if prev != muted {
+                    (self.on_mic_changed)();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct BoundEndpoint {
     device_id: String,
     endpoint: IAudioEndpointVolume,
@@ -51,8 +83,230 @@ impl BoundEndpoint {
     }
 }
 
-unsafe fn get_default_device_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
-    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+fn prettify_process_name(exe_lower: &str) -> String {
+    let stem = exe_lower.strip_suffix(".exe").unwrap_or(exe_lower);
+    match stem {
+        "brave" => "Brave".into(),
+        "chrome" => "Chrome".into(),
+        "msedge" => "Edge".into(),
+        "firefox" => "Firefox".into(),
+        "opera" => "Opera".into(),
+        "spotify" => "Spotify".into(),
+        "discord" | "discordptb" | "discordcanary" => "Discord".into(),
+        "vlc" => "VLC".into(),
+        "obs64" | "obs32" => "OBS Studio".into(),
+        "code" => "VS Code".into(),
+        "steam" | "steamwebhelper" => "Steam".into(),
+        "applemusic" => "Apple Music".into(),
+        "foobar2000" => "foobar2000".into(),
+        "musicbee" => "MusicBee".into(),
+        "telegram" => "Telegram".into(),
+        "whatsapp" => "WhatsApp".into(),
+        "zoom" => "Zoom".into(),
+        "teams" | "ms-teams" => "Teams".into(),
+        "valorant-win64-shipping" => "VALORANT".into(),
+        "cs2" => "Counter-Strike 2".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "App".into(),
+            }
+        }
+    }
+}
+
+unsafe fn process_identity_from_pid(pid: u32) -> Option<(String, String)> {
+    if pid == 0 {
+        return Some(("system_sounds".into(), "System Sounds".into()));
+    }
+    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let res = QueryFullProcessImageNameW(
+        handle,
+        PROCESS_NAME_WIN32,
+        PWSTR(buf.as_mut_ptr()),
+        &mut len,
+    );
+    let _ = CloseHandle(handle);
+    res.ok()?;
+    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    let file_name = std::path::Path::new(&full)
+        .file_name()
+        .and_then(|s| s.to_str())?
+        .to_string();
+    let id = file_name.to_lowercase();
+    let friendly = prettify_process_name(&id);
+    Some((id, friendly))
+}
+
+unsafe fn enumerate_app_sessions(enumerator: &IMMDeviceEnumerator) -> Vec<AppAudioSession> {
+    let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+        return Vec::new();
+    };
+    let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+        return Vec::new();
+    };
+    let Ok(session_enum) = mgr.GetSessionEnumerator() else {
+        return Vec::new();
+    };
+    let count = session_enum.GetCount().unwrap_or(0);
+    let mut by_id: BTreeMap<String, AppAudioSession> = BTreeMap::new();
+
+    for i in 0..count {
+        let Ok(ctrl) = session_enum.GetSession(i) else {
+            continue;
+        };
+        let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+            continue;
+        };
+        let Ok(vol_iface) = ctrl.cast::<ISimpleAudioVolume>() else {
+            continue;
+        };
+
+        let is_sys = ctrl2.IsSystemSoundsSession() == S_OK;
+        let pid = ctrl2.GetProcessId().unwrap_or(0);
+        let (id, name) = if is_sys {
+            ("system_sounds".to_string(), "System Sounds".to_string())
+        } else {
+            match process_identity_from_pid(pid) {
+                Some(pair) => pair,
+                None => continue,
+            }
+        };
+
+        // Skip Solenne itself from cluttering the mixer
+        if id == "solenne-pc.exe" {
+            continue;
+        }
+
+        let volume = vol_iface
+            .GetMasterVolume()
+            .map(|v| (v * 100.0).round().clamp(0.0, 100.0) as u8)
+            .unwrap_or(100);
+        let muted = vol_iface.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+
+        by_id
+            .entry(id.clone())
+            .and_modify(|existing| {
+                if volume > existing.volume {
+                    existing.volume = volume;
+                }
+                existing.muted = existing.muted && muted;
+            })
+            .or_insert(AppAudioSession {
+                id,
+                name,
+                pid,
+                volume,
+                muted,
+            });
+    }
+
+    let mut list: Vec<AppAudioSession> = by_id.into_values().collect();
+    list.sort_by(|a, b| {
+        let a_sys = a.id == "system_sounds";
+        let b_sys = b.id == "system_sounds";
+        a_sys
+            .cmp(&b_sys)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    list
+}
+
+unsafe fn set_app_session_volume(enumerator: &IMMDeviceEnumerator, target_id: &str, volume: u8) {
+    let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+        return;
+    };
+    let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+        return;
+    };
+    let Ok(session_enum) = mgr.GetSessionEnumerator() else {
+        return;
+    };
+    let count = session_enum.GetCount().unwrap_or(0);
+    let scalar = (volume.min(100) as f32) / 100.0;
+    let target_lower = target_id.to_lowercase();
+
+    for i in 0..count {
+        let Ok(ctrl) = session_enum.GetSession(i) else {
+            continue;
+        };
+        let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+            continue;
+        };
+        let is_sys = ctrl2.IsSystemSoundsSession() == S_OK;
+        let session_id = if is_sys {
+            "system_sounds".to_string()
+        } else {
+            let pid = ctrl2.GetProcessId().unwrap_or(0);
+            match process_identity_from_pid(pid) {
+                Some((id, _)) => id,
+                None => continue,
+            }
+        };
+        if session_id == target_lower {
+            if let Ok(vol_iface) = ctrl.cast::<ISimpleAudioVolume>() {
+                let _ = vol_iface.SetMasterVolume(scalar, std::ptr::null());
+                if volume > 0 {
+                    let _ = vol_iface.SetMute(false, std::ptr::null());
+                }
+            }
+        }
+    }
+}
+
+unsafe fn toggle_app_session_mute(enumerator: &IMMDeviceEnumerator, target_id: &str) {
+    let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+        return;
+    };
+    let Ok(mgr) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
+        return;
+    };
+    let Ok(session_enum) = mgr.GetSessionEnumerator() else {
+        return;
+    };
+    let count = session_enum.GetCount().unwrap_or(0);
+    let target_lower = target_id.to_lowercase();
+    let mut matching: Vec<ISimpleAudioVolume> = Vec::new();
+    let mut all_muted = true;
+
+    for i in 0..count {
+        let Ok(ctrl) = session_enum.GetSession(i) else {
+            continue;
+        };
+        let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+            continue;
+        };
+        let is_sys = ctrl2.IsSystemSoundsSession() == S_OK;
+        let session_id = if is_sys {
+            "system_sounds".to_string()
+        } else {
+            let pid = ctrl2.GetProcessId().unwrap_or(0);
+            match process_identity_from_pid(pid) {
+                Some((id, _)) => id,
+                None => continue,
+            }
+        };
+        if session_id == target_lower {
+            if let Ok(vol_iface) = ctrl.cast::<ISimpleAudioVolume>() {
+                if !vol_iface.GetMute().map(|b| b.as_bool()).unwrap_or(false) {
+                    all_muted = false;
+                }
+                matching.push(vol_iface);
+            }
+        }
+    }
+
+    let next_mute = !all_muted;
+    for vol_iface in matching {
+        let _ = vol_iface.SetMute(next_mute, std::ptr::null());
+    }
+}
+
+unsafe fn get_default_device_id(enumerator: &IMMDeviceEnumerator, flow: EDataFlow) -> Option<String> {
+    let device = enumerator.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
     let pwstr = device.GetId().ok()?;
     let id = pwstr.to_string().ok();
     CoTaskMemFree(Some(pwstr.0 as *const _));
@@ -89,12 +343,45 @@ unsafe fn bind_default_endpoint(
     })
 }
 
+unsafe fn bind_default_mic_endpoint(
+    enumerator: &IMMDeviceEnumerator,
+    mic_muted: &Arc<AtomicBool>,
+    on_mic_changed: &Arc<dyn Fn() + Send + Sync>,
+) -> Option<BoundEndpoint> {
+    let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
+    let pwstr = device.GetId().ok()?;
+    let device_id = pwstr.to_string().unwrap_or_default();
+    CoTaskMemFree(Some(pwstr.0 as *const _));
+
+    let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
+    let cb: IAudioEndpointVolumeCallback = MicVolumeCallback {
+        mic_muted: mic_muted.clone(),
+        on_mic_changed: on_mic_changed.clone(),
+    }
+    .into();
+    let _ = endpoint.RegisterControlChangeNotify(&cb);
+
+    if let Ok(muted) = endpoint.GetMute() {
+        let m = muted.as_bool();
+        let prev = mic_muted.swap(m, Ordering::Relaxed);
+        if prev != m {
+            (on_mic_changed)();
+        }
+    }
+
+    Some(BoundEndpoint {
+        device_id,
+        endpoint,
+        cb,
+    })
+}
+
 unsafe fn ensure_current_endpoint(
     enumerator: &IMMDeviceEnumerator,
     bound: &mut Option<BoundEndpoint>,
     out_tx: &mpsc::UnboundedSender<ServerMessage>,
 ) {
-    let latest_id = get_default_device_id(enumerator);
+    let latest_id = get_default_device_id(enumerator, eRender);
     let needs_rebind = match (&bound, &latest_id) {
         (Some(cur), Some(id)) => cur.device_id != *id,
         (None, Some(_)) => true,
@@ -115,39 +402,113 @@ unsafe fn ensure_current_endpoint(
     }
 }
 
+unsafe fn ensure_current_mic_endpoint(
+    enumerator: &IMMDeviceEnumerator,
+    bound_mic: &mut Option<BoundEndpoint>,
+    mic_muted: &Arc<AtomicBool>,
+    on_mic_changed: &Arc<dyn Fn() + Send + Sync>,
+) {
+    let latest_id = get_default_device_id(enumerator, eCapture);
+    let needs_rebind = match (&bound_mic, &latest_id) {
+        (Some(cur), Some(id)) => cur.device_id != *id,
+        (None, Some(_)) => true,
+        (Some(_), None) => true,
+        (None, None) => false,
+    };
+
+    if needs_rebind {
+        if let Some(old) = bound_mic.take() {
+            old.unbind();
+        }
+        if latest_id.is_some() {
+            *bound_mic = bind_default_mic_endpoint(enumerator, mic_muted, on_mic_changed);
+        } else {
+            let prev = mic_muted.swap(false, Ordering::Relaxed);
+            if prev {
+                (on_mic_changed)();
+            }
+        }
+    }
+}
+
 pub fn spawn_audio_thread(
     out_tx: mpsc::UnboundedSender<ServerMessage>,
+    mic_muted: Arc<AtomicBool>,
+    on_mic_changed: Arc<dyn Fn() + Send + Sync>,
 ) -> std_mpsc::Sender<AudioCommand> {
     let (cmd_tx, cmd_rx) = std_mpsc::channel::<AudioCommand>();
 
-    std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let clsid = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C457_9291_692E);
-            let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&clsid, None, CLSCTX_ALL) {
-                Ok(e) => e,
-                Err(e) => {
-                    eprintln!("[Audio] MMDeviceEnumerator failed: {e}");
-                    return;
-                }
-            };
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let clsid = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C457_9291_692E);
+        let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&clsid, None, CLSCTX_ALL) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("[Audio] MMDeviceEnumerator failed: {e}");
+                return;
+            }
+        };
 
-            let mut bound: Option<BoundEndpoint> = bind_default_endpoint(&enumerator, &out_tx);
+        let mut bound: Option<BoundEndpoint> = bind_default_endpoint(&enumerator, &out_tx);
+        let mut bound_mic: Option<BoundEndpoint> =
+            bind_default_mic_endpoint(&enumerator, &mic_muted, &on_mic_changed);
+        let mut last_sessions: Vec<AppAudioSession> = enumerate_app_sessions(&enumerator);
+        let _ = out_tx.send(ServerMessage::AudioMixer {
+            sessions: last_sessions.clone(),
+        });
 
-            loop {
-                match cmd_rx.recv_timeout(Duration::from_secs(2)) {
-                    Ok(cmd) => {
-                        // Always ensure we target the live default output (Bluetooth/USB/Speakers)
+        let publish_sessions = |enumerator: &IMMDeviceEnumerator,
+                                last_sessions: &mut Vec<AppAudioSession>,
+                                out_tx: &mpsc::UnboundedSender<ServerMessage>| {
+            let latest = enumerate_app_sessions(enumerator);
+            if latest != *last_sessions {
+                *last_sessions = latest.clone();
+                let _ = out_tx.send(ServerMessage::AudioMixer { sessions: latest });
+            }
+        };
+
+        loop {
+            match cmd_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(cmd) => match cmd {
+                    AudioCommand::ToggleMicMute => {
+                        ensure_current_mic_endpoint(
+                            &enumerator,
+                            &mut bound_mic,
+                            &mic_muted,
+                            &on_mic_changed,
+                        );
+                        if let Some(ref m) = bound_mic {
+                            if let Ok(muted) = m.endpoint.GetMute() {
+                                let next = !muted.as_bool();
+                                if m.endpoint.SetMute(next, std::ptr::null()).is_ok() {
+                                    mic_muted.store(next, Ordering::Relaxed);
+                                    (on_mic_changed)();
+                                }
+                            }
+                        }
+                    }
+                    AudioCommand::SetAppVolume { id, volume } => {
+                        set_app_session_volume(&enumerator, &id, volume);
+                        publish_sessions(&enumerator, &mut last_sessions, &out_tx);
+                    }
+                    AudioCommand::ToggleAppMute { id } => {
+                        toggle_app_session_mute(&enumerator, &id);
+                        publish_sessions(&enumerator, &mut last_sessions, &out_tx);
+                    }
+                    other => {
                         ensure_current_endpoint(&enumerator, &mut bound, &out_tx);
                         if let Some(ref b) = bound {
-                            match cmd {
+                            match other {
                                 AudioCommand::SetMaster(pct) => {
                                     let scalar = (pct.min(100) as f32) / 100.0;
-                                    let _ = b.endpoint.SetMasterVolumeLevelScalar(scalar, std::ptr::null());
+                                    let _ = b
+                                        .endpoint
+                                        .SetMasterVolumeLevelScalar(scalar, std::ptr::null());
                                 }
                                 AudioCommand::StepMaster(delta) => {
                                     if let Ok(cur) = b.endpoint.GetMasterVolumeLevelScalar() {
-                                        let next = ((cur * 100.0).round() as i32 + delta as i32).clamp(0, 100);
+                                        let next = ((cur * 100.0).round() as i32 + delta as i32)
+                                            .clamp(0, 100);
                                         let _ = b.endpoint.SetMasterVolumeLevelScalar(
                                             next as f32 / 100.0,
                                             std::ptr::null(),
@@ -156,23 +517,34 @@ pub fn spawn_audio_thread(
                                 }
                                 AudioCommand::ToggleMute => {
                                     if let Ok(muted) = b.endpoint.GetMute() {
-                                        let _ = b.endpoint.SetMute(!muted.as_bool(), std::ptr::null());
+                                        let _ =
+                                            b.endpoint.SetMute(!muted.as_bool(), std::ptr::null());
                                     }
                                 }
+                                _ => {}
                             }
                         }
                     }
-                    Err(std_mpsc::RecvTimeoutError::Timeout) => {
-                        // Lightweight check every 2s so Bluetooth connect/disconnect auto-syncs volume
-                        ensure_current_endpoint(&enumerator, &mut bound, &out_tx);
-                    }
-                    Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+                },
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                    ensure_current_endpoint(&enumerator, &mut bound, &out_tx);
+                    ensure_current_mic_endpoint(
+                        &enumerator,
+                        &mut bound_mic,
+                        &mic_muted,
+                        &on_mic_changed,
+                    );
+                    publish_sessions(&enumerator, &mut last_sessions, &out_tx);
                 }
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
             }
+        }
 
-            if let Some(old) = bound.take() {
-                old.unbind();
-            }
+        if let Some(old) = bound.take() {
+            old.unbind();
+        }
+        if let Some(old_mic) = bound_mic.take() {
+            old_mic.unbind();
         }
     });
 

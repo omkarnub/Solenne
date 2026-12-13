@@ -1,7 +1,11 @@
 package com.solenne.app
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.os.BatteryManager
 import android.graphics.BitmapFactory
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -45,6 +49,138 @@ data class PlaybackInfo(
     val repeat: String = "none",
 )
 
+data class DeckButtonInfo(
+    val id: String,
+    val name: String,
+    val icon: String = "spark",
+    val color: String = "neutral",
+    val size: String = "1x1",
+    val action: String = "",
+    val target: String = "",
+)
+
+data class DeckPageInfo(
+    val id: String,
+    val name: String,
+    val buttons: List<DeckButtonInfo> = emptyList(),
+)
+
+data class DeckProfileInfo(
+    val id: String,
+    val name: String,
+    val pages: List<DeckPageInfo> = emptyList(),
+)
+
+data class AppAudioSessionInfo(
+    val id: String,
+    val name: String,
+    val pid: Int = 0,
+    val volume: Int = 100,
+    val muted: Boolean = false,
+)
+
+data class HourlyForecastInfo(
+    val hour: Int,
+    val tempC: Double,
+    val weatherCode: Int,
+    val precipProb: Int,
+    val isDay: Boolean,
+)
+
+data class SyncedWeatherInfo(
+    val clock24h: Boolean = false,
+    val clockShowSeconds: Boolean = false,
+    val clockFace: String = "matrix_dot",
+    val showHourly: Boolean = true,
+    val showNowPlaying: Boolean = true,
+    val pixelShift: Boolean = true,
+    val nightDim: Boolean = true,
+    val nightStartHour: Int = 23,
+    val nightEndHour: Int = 7,
+    val bgMode: String = "weather_sky",
+    val bgPreset: String = "amber",
+    val clockFont: String = "sans",
+    val digitStyle: String = "solid",
+    val accent: String = "auto",
+    val nightRed: Boolean = true,
+    val bgDim: Int = 35,
+    val clockOpacity: Int = 100,
+    val clockWeight: Int = 700,
+    val clockScale: Float = 1.0f,
+    val clockStretchY: Float = 1.0f,
+    val depthEffect: Boolean = false,
+    val depthThreshold: Int = 52,
+    val weatherUnit: String = "C",
+    val city: String = "",
+    val tempC: Double = 0.0,
+    val feelsLikeC: Double = 0.0,
+    val highC: Double = 0.0,
+    val lowC: Double = 0.0,
+    val humidityPct: Int = 0,
+    val windKmh: Double = 0.0,
+    val weatherCode: Int = 0,
+    val precipProbPct: Int = 0,
+    val uvIndex: Double = 0.0,
+    val sunrise: String = "",
+    val sunset: String = "",
+    val condition: String = "",
+    val isDay: Boolean = true,
+    val updatedAtMs: Long = 0L,
+    val hourly: List<HourlyForecastInfo> = emptyList(),
+    val hasWeather: Boolean = false,
+    val fromCache: Boolean = false,
+)
+
+data class DriveInfoItem(
+    val letter: String,
+    val label: String,
+    val usedGb: Float,
+    val totalGb: Float,
+)
+
+data class MonitorInfoItem(
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val primary: Boolean,
+)
+
+data class SystemStatsInfo(
+    val cpuPct: Float = 0f,
+    val ramUsedGb: Float = 0f,
+    val ramTotalGb: Float = 0f,
+    val ramPct: Float = 0f,
+    val gpuName: String = "",
+    val gpuPct: Float = 0f,
+    val gpuTempC: Float? = null,
+    val gpuVramUsedMb: Float = 0f,
+    val gpuVramTotalMb: Float = 0f,
+    val gpuPowerW: Float? = null,
+    val cpuTempC: Float? = null,
+    val netDownMbps: Float = 0f,
+    val netUpMbps: Float = 0f,
+    val drives: List<DriveInfoItem> = emptyList(),
+    val monitors: List<MonitorInfoItem> = emptyList(),
+)
+
+data class WindowItemInfo(
+    val hwnd: Long,
+    val title: String,
+    val process: String,
+)
+
+data class ClipboardEntryInfo(
+    val text: String,
+    val tsMs: Long,
+)
+
+data class NotificationItemInfo(
+    val title: String,
+    val body: String,
+    val tsMs: Long,
+    val level: String,
+)
+
 data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,
@@ -63,6 +199,21 @@ data class SolenneUiState(
     val volume: Int = 50,
     val isMuted: Boolean = false,
     val clockOffsetMs: Long = 0L,
+    val deckActiveProfile: String = "Music",
+    val deckProfiles: List<DeckProfileInfo> = emptyList(),
+    val deckPowerEnabled: Boolean = false,
+    val deckConfirmPower: Boolean = true,
+    val audioSessions: List<AppAudioSessionInfo> = emptyList(),
+    val syncedWeather: SyncedWeatherInfo? = null,
+    val systemStats: SystemStatsInfo? = null,
+    val cpuHistory: List<Float> = emptyList(),
+    val gpuHistory: List<Float> = emptyList(),
+    val ramHistory: List<Float> = emptyList(),
+    val netDownHistory: List<Float> = emptyList(),
+    val netUpHistory: List<Float> = emptyList(),
+    val openWindows: List<WindowItemInfo> = emptyList(),
+    val clipboardItems: List<ClipboardEntryInfo> = emptyList(),
+    val notifications: List<NotificationItemInfo> = emptyList(),
 ) {
     val displayArt: Bitmap? get() = highResArt ?: thumb
 }
@@ -71,7 +222,7 @@ class SolenneClient(
     private val context: Context,
     private val artworkProvider: ArtworkProvider = ItunesArtworkProvider(context),
     private val animatedArtworkProvider: AppleMusicArtworkProvider = AppleMusicArtworkProvider(context),
-    private val lyricsProvider: LyricsProvider = LyricsProvider(),
+    private val lyricsProvider: LyricsProvider = LyricsProvider(context),
 ) {
     private val store = AuthStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -101,18 +252,26 @@ class SolenneClient(
     private var artworkJob: Job? = null
     private var animatedJob: Job? = null
     private var lyricsJob: Job? = null
+    @Volatile private var localLyricsTrackId: String? = null
+    private var batteryReceiver: BroadcastReceiver? = null
+    @Volatile private var lastSentBatteryPct: Int? = null
+    @Volatile private var lastSentBatteryCharging: Boolean? = null
     private var backoffMs = 1000L
 
     fun start() {
         scope.launch {
             currentPairing = store.load()
             val savedHost = currentPairing?.host.orEmpty()
+            loadCachedWeather()?.let { cached ->
+                _state.update { it.copy(syncedWeather = cached) }
+            }
             _state.update {
                 it.copy(
                     isPaired = currentPairing != null,
                     discoveredHost = it.discoveredHost.ifBlank { savedHost },
                 )
             }
+            registerBatteryMonitor()
             startMdnsDiscovery()
             if (currentPairing == null) {
                 startLanScan()
@@ -252,6 +411,32 @@ class SolenneClient(
         sendCommand("volume_toggle_mute")
     }
 
+    fun toggleMicMute() = sendCommand("mic_toggle_mute")
+
+    fun setAppVolume(id: String, pct: Int) {
+        val payload = JSONObject()
+            .put("id", id)
+            .put("volume", pct.coerceIn(0, 100))
+        sendCommand("app_volume_set", payload)
+    }
+
+    fun toggleAppMute(id: String) = sendCommand("app_toggle_mute", id)
+
+    fun triggerDeckButton(buttonId: String, confirmed: Boolean = false) {
+        val payload = JSONObject()
+            .put("button_id", buttonId)
+            .put("confirmed", confirmed)
+        sendCommand("deck_trigger", payload)
+    }
+
+    fun setDeckProfile(profile: String) = sendCommand("deck_set_profile", profile)
+
+    fun switchDisplayMode(mode: String) = sendCommand("display_mode", mode)
+    fun focusWindow(hwnd: Long) = sendCommand("window_focus", hwnd)
+    fun closeWindow(hwnd: Long) = sendCommand("window_close", hwnd)
+    fun sendNumpadKey(key: String) = sendCommand("numpad_key", key)
+    fun setPcClipboard(text: String) = sendCommand("clipboard_set", text)
+
     fun stop() {
         reconnectJob?.cancel()
         lanScanJob?.cancel()
@@ -264,8 +449,75 @@ class SolenneClient(
         ws = null
         isConnecting = false
         oldWs?.close(1000, "stop")
+        unregisterBatteryMonitor()
         stopMdnsDiscovery()
         scope.cancel()
+    }
+
+    private fun extractBatteryStatus(intent: Intent?): Pair<Int, Boolean>? {
+        if (intent == null) return null
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) return null
+        val pct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        return pct to charging
+    }
+
+    private fun readBatteryStatus(): Pair<Int, Boolean>? {
+        val sticky = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        return extractBatteryStatus(sticky)
+    }
+
+    private fun sendDeviceStatus(
+        socket: WebSocket? = ws,
+        statusOverride: Pair<Int, Boolean>? = null,
+        force: Boolean = false,
+    ) {
+        val activeWs = socket ?: return
+        if (!force && !_state.value.isConnected) return
+        val (pct, charging) = statusOverride ?: readBatteryStatus() ?: return
+        if (!force && lastSentBatteryPct == pct && lastSentBatteryCharging == charging) return
+        lastSentBatteryPct = pct
+        lastSentBatteryCharging = charging
+        val msg = JSONObject()
+            .put("type", "device_status")
+            .put("battery_pct", pct)
+            .put("charging", charging)
+        activeWs.send(msg.toString())
+    }
+
+    private fun registerBatteryMonitor() {
+        if (batteryReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val info = extractBatteryStatus(intent) ?: return
+                sendDeviceStatus(socket = ws, statusOverride = info, force = false)
+            }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(
+                    receiver,
+                    IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }
+            batteryReceiver = receiver
+        }
+    }
+
+    private fun unregisterBatteryMonitor() {
+        val receiver = batteryReceiver ?: return
+        batteryReceiver = null
+        runCatching { context.unregisterReceiver(receiver) }
     }
 
     private fun buildClient(pinnedFp: String?): OkHttpClient {
@@ -384,6 +636,7 @@ class SolenneClient(
                 _state.update {
                     it.copy(isPaired = true, isConnected = true, errorText = null, statusText = "Connected")
                 }
+                sendDeviceStatus(socket = socket, force = true)
                 startPingLoop(socket)
             }
             "ack" -> {
@@ -392,6 +645,7 @@ class SolenneClient(
                     _state.update {
                         it.copy(isConnected = true, errorText = null, statusText = "Connected")
                     }
+                    sendDeviceStatus(socket = socket, force = true)
                     startPingLoop(socket)
                 }
             }
@@ -443,6 +697,7 @@ class SolenneClient(
                     )
                 }
                 if (!sameTrack) {
+                    localLyricsTrackId = null
                     if (highResEnabled) fetchHighResForTrack(track)
                     if (animatedArtEnabled) fetchAnimatedForTrack(track)
                     fetchLyricsForTrack(track)
@@ -464,13 +719,214 @@ class SolenneClient(
                 val muted = obj.optBoolean("muted", false)
                 _state.update { it.copy(volume = master, isMuted = muted) }
             }
+            "audio_mixer" -> {
+                val arr = obj.optJSONArray("sessions")
+                val list = mutableListOf<AppAudioSessionInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val appId = item.optString("id")
+                        if (appId.isBlank()) continue
+                        list.add(
+                            AppAudioSessionInfo(
+                                id = appId,
+                                name = item.optString("name", appId),
+                                pid = item.optInt("pid", 0),
+                                volume = item.optInt("volume", 100).coerceIn(0, 100),
+                                muted = item.optBoolean("muted", false),
+                            ),
+                        )
+                    }
+                }
+                _state.update { it.copy(audioSessions = list) }
+            }
+            "deck_sync" -> {
+                val activeProf = obj.optString("active_profile", "Music")
+                val powerEnabled = obj.optBoolean("power_actions_enabled", false)
+                val confirmPower = obj.optBoolean("confirm_power", true)
+                val profArr = obj.optJSONArray("profiles")
+                val profiles = mutableListOf<DeckProfileInfo>()
+                if (profArr != null) {
+                    for (i in 0 until profArr.length()) {
+                        val pObj = profArr.optJSONObject(i) ?: continue
+                        val pageArr = pObj.optJSONArray("pages")
+                        val pages = mutableListOf<DeckPageInfo>()
+                        if (pageArr != null) {
+                            for (j in 0 until pageArr.length()) {
+                                val pgObj = pageArr.optJSONObject(j) ?: continue
+                                val btnArr = pgObj.optJSONArray("buttons")
+                                val buttons = mutableListOf<DeckButtonInfo>()
+                                if (btnArr != null) {
+                                    for (k in 0 until btnArr.length()) {
+                                        val bObj = btnArr.optJSONObject(k) ?: continue
+                                        buttons.add(
+                                            DeckButtonInfo(
+                                                id = bObj.optString("id"),
+                                                name = bObj.optString("name", "Action"),
+                                                icon = bObj.optString("icon", "spark"),
+                                                color = bObj.optString("color", "neutral"),
+                                                size = bObj.optString("size", "1x1"),
+                                                action = bObj.optString("action"),
+                                                target = bObj.optString("target"),
+                                            ),
+                                        )
+                                    }
+                                }
+                                pages.add(
+                                    DeckPageInfo(
+                                        id = pgObj.optString("id"),
+                                        name = pgObj.optString("name", "Page ${j + 1}"),
+                                        buttons = buttons,
+                                    ),
+                                )
+                            }
+                        }
+                        profiles.add(
+                            DeckProfileInfo(
+                                id = pObj.optString("id"),
+                                name = pObj.optString("name", "Profile"),
+                                pages = pages,
+                            ),
+                        )
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        deckActiveProfile = activeProf,
+                        deckProfiles = profiles,
+                        deckPowerEnabled = powerEnabled,
+                        deckConfirmPower = confirmPower,
+                    )
+                }
+            }
+            "clock_weather_sync" -> {
+                val cw = parseClockWeatherJson(obj, fromCache = false)
+                _state.update { it.copy(syncedWeather = cw) }
+                if (cw.hasWeather) {
+                    saveCachedWeather(text)
+                }
+            }
+            "system_stats" -> {
+                val drivesArr = obj.optJSONArray("drives")
+                val drives = mutableListOf<DriveInfoItem>()
+                if (drivesArr != null) {
+                    for (i in 0 until drivesArr.length()) {
+                        val d = drivesArr.optJSONObject(i) ?: continue
+                        drives.add(
+                            DriveInfoItem(
+                                letter = d.optString("letter"),
+                                label = d.optString("label"),
+                                usedGb = d.optDouble("used_gb", 0.0).toFloat(),
+                                totalGb = d.optDouble("total_gb", 0.0).toFloat(),
+                            ),
+                        )
+                    }
+                }
+                val monArr = obj.optJSONArray("monitors")
+                val monitors = mutableListOf<MonitorInfoItem>()
+                if (monArr != null) {
+                    for (i in 0 until monArr.length()) {
+                        val m = monArr.optJSONObject(i) ?: continue
+                        monitors.add(
+                            MonitorInfoItem(
+                                name = m.optString("name", "Display ${i + 1}"),
+                                width = m.optInt("width", 0),
+                                height = m.optInt("height", 0),
+                                primary = m.optBoolean("primary", false),
+                            ),
+                        )
+                    }
+                }
+                val stats = SystemStatsInfo(
+                    cpuPct = obj.optDouble("cpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    ramUsedGb = obj.optDouble("ram_used_gb", 0.0).toFloat().coerceAtLeast(0f),
+                    ramTotalGb = obj.optDouble("ram_total_gb", 0.0).toFloat().coerceAtLeast(0f),
+                    ramPct = obj.optDouble("ram_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    gpuName = obj.optString("gpu_name", ""),
+                    gpuPct = obj.optDouble("gpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    gpuTempC = if (obj.isNull("gpu_temp_c")) null else obj.optDouble("gpu_temp_c").toFloat(),
+                    gpuVramUsedMb = obj.optDouble("gpu_vram_used_mb", 0.0).toFloat().coerceAtLeast(0f),
+                    gpuVramTotalMb = obj.optDouble("gpu_vram_total_mb", 0.0).toFloat().coerceAtLeast(0f),
+                    gpuPowerW = if (obj.isNull("gpu_power_w")) null else obj.optDouble("gpu_power_w").toFloat(),
+                    cpuTempC = if (obj.isNull("cpu_temp_c")) null else obj.optDouble("cpu_temp_c").toFloat(),
+                    netDownMbps = obj.optDouble("net_down_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    netUpMbps = obj.optDouble("net_up_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    drives = drives,
+                    monitors = monitors,
+                )
+                _state.update { cur ->
+                    cur.copy(
+                        systemStats = stats,
+                        cpuHistory = (cur.cpuHistory + stats.cpuPct).takeLast(40),
+                        gpuHistory = (cur.gpuHistory + stats.gpuPct).takeLast(40),
+                        ramHistory = (cur.ramHistory + stats.ramPct).takeLast(40),
+                        netDownHistory = (cur.netDownHistory + stats.netDownMbps).takeLast(40),
+                        netUpHistory = (cur.netUpHistory + stats.netUpMbps).takeLast(40),
+                    )
+                }
+            }
+            "windows_list" -> {
+                val arr = obj.optJSONArray("windows")
+                val list = mutableListOf<WindowItemInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val w = arr.optJSONObject(i) ?: continue
+                        val title = w.optString("title")
+                        if (title.isBlank()) continue
+                        list.add(
+                            WindowItemInfo(
+                                hwnd = w.optLong("hwnd", 0L),
+                                title = title,
+                                process = w.optString("process"),
+                            ),
+                        )
+                    }
+                }
+                _state.update { it.copy(openWindows = list) }
+            }
+            "clipboard_sync" -> {
+                val arr = obj.optJSONArray("items")
+                val list = mutableListOf<ClipboardEntryInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val c = arr.optJSONObject(i) ?: continue
+                        val txt = c.optString("text")
+                        if (txt.isBlank()) continue
+                        list.add(
+                            ClipboardEntryInfo(
+                                text = txt,
+                                tsMs = c.optLong("ts_ms", System.currentTimeMillis()),
+                            ),
+                        )
+                    }
+                }
+                _state.update { it.copy(clipboardItems = list) }
+            }
+            "notification_feed" -> {
+                val arr = obj.optJSONArray("items")
+                val list = mutableListOf<NotificationItemInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val n = arr.optJSONObject(i) ?: continue
+                        list.add(
+                            NotificationItemInfo(
+                                title = n.optString("title", "Solenne"),
+                                body = n.optString("body"),
+                                tsMs = n.optLong("ts_ms", System.currentTimeMillis()),
+                                level = n.optString("level", "info"),
+                            ),
+                        )
+                    }
+                }
+                _state.update { it.copy(notifications = list) }
+            }
             "artwork_thumb" -> {
                 val trackId = obj.optString("track_id")
                 val b64 = obj.optString("data_b64")
                 if (b64.isNotEmpty()) {
                     val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
                     val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                    if (bmp != null) {
+                    if (bmp != null && !isLikelyBrowserAppIcon(bmp)) {
                         scope.launch(Dispatchers.Default) {
                             val blurred = createStaticBlurredBackground(bmp)
                             val accent = extractAccentColor(bmp)
@@ -487,6 +943,22 @@ class SolenneClient(
                     }
                 }
             }
+            "local_lyrics" -> {
+                val trackId = obj.optString("track_id")
+                val syncedRaw = obj.optString("synced_lrc", "").takeIf { it.isNotBlank() && it != "null" }
+                val plainRaw = obj.optString("plain", "").takeIf { it.isNotBlank() && it != "null" }
+                val source = obj.optString("source", "Local File")
+                val parsed = lyricsProvider.parseLocalLyrics(syncedRaw, plainRaw, source)
+                if (parsed != null && (_state.value.track?.id == trackId || _state.value.track == null)) {
+                    localLyricsTrackId = trackId
+                    lyricsJob?.cancel()
+                    _state.update { cur ->
+                        if (cur.track?.id == trackId || cur.track == null) {
+                            cur.copy(lyrics = parsed, lyricsLoading = false)
+                        } else cur
+                    }
+                }
+            }
             "pong" -> {
                 val now = System.currentTimeMillis()
                 val clientTs = obj.optLong("client_ts_ms", now)
@@ -496,6 +968,105 @@ class SolenneClient(
                 _state.update { it.copy(clockOffsetMs = offset) }
             }
         }
+    }
+
+    private fun parseClockWeatherJson(obj: JSONObject, fromCache: Boolean): SyncedWeatherInfo {
+        val hourlyArr = obj.optJSONArray("hourly")
+        val hourly = mutableListOf<HourlyForecastInfo>()
+        if (hourlyArr != null) {
+            for (i in 0 until hourlyArr.length()) {
+                val h = hourlyArr.optJSONObject(i) ?: continue
+                hourly.add(
+                    HourlyForecastInfo(
+                        hour = h.optInt("hour", 0),
+                        tempC = h.optDouble("temp_c", 0.0),
+                        weatherCode = h.optInt("weather_code", 0),
+                        precipProb = h.optInt("precip_prob", 0),
+                        isDay = h.optBoolean("is_day", true),
+                    ),
+                )
+            }
+        }
+        return SyncedWeatherInfo(
+            clock24h = obj.optBoolean("clock_24h", false),
+            clockShowSeconds = obj.optBoolean("clock_show_seconds", false),
+            clockFace = obj.optString("clock_face", "matrix_dot").ifBlank { "matrix_dot" },
+            showHourly = obj.optBoolean("show_hourly", true),
+            showNowPlaying = obj.optBoolean("show_now_playing", true),
+            pixelShift = obj.optBoolean("pixel_shift", true),
+            nightDim = obj.optBoolean("night_dim", true),
+            nightStartHour = obj.optInt("night_start_hour", 23).coerceIn(0, 23),
+            nightEndHour = obj.optInt("night_end_hour", 7).coerceIn(0, 23),
+            bgMode = obj.optString("bg_mode", "weather_sky").ifBlank { "weather_sky" },
+            bgPreset = obj.optString("bg_preset", "amber").ifBlank { "amber" },
+            clockFont = obj.optString("clock_font", "sans").ifBlank { "sans" },
+            digitStyle = obj.optString("digit_style", "solid").ifBlank { "solid" },
+            accent = obj.optString("accent", "auto").ifBlank { "auto" },
+            nightRed = obj.optBoolean("night_red", true),
+            bgDim = obj.optInt("bg_dim", 35).coerceIn(0, 85),
+            clockOpacity = obj.optInt("clock_opacity", 100).coerceIn(15, 100),
+            clockWeight = obj.optInt("clock_weight", 700).coerceIn(100, 900),
+            clockScale = obj.optDouble("clock_scale", 1.0).toFloat().coerceIn(0.55f, 1.85f),
+            clockStretchY = obj.optDouble("clock_stretch_y", 1.0).toFloat().coerceIn(0.75f, 1.85f),
+            depthEffect = obj.optBoolean("depth_effect", false),
+            depthThreshold = obj.optInt("depth_threshold", 52).coerceIn(10, 90),
+            weatherUnit = obj.optString("weather_unit", "C"),
+            city = obj.optString("city"),
+            tempC = obj.optDouble("temp_c", 0.0),
+            feelsLikeC = obj.optDouble("feels_like_c", 0.0),
+            highC = obj.optDouble("high_c", 0.0),
+            lowC = obj.optDouble("low_c", 0.0),
+            humidityPct = obj.optInt("humidity_pct", 0),
+            windKmh = obj.optDouble("wind_kmh", 0.0),
+            weatherCode = obj.optInt("weather_code", 0),
+            precipProbPct = obj.optInt("precip_prob_pct", 0),
+            uvIndex = obj.optDouble("uv_index", 0.0),
+            sunrise = obj.optString("sunrise"),
+            sunset = obj.optString("sunset"),
+            condition = obj.optString("condition"),
+            isDay = obj.optBoolean("is_day", true),
+            updatedAtMs = obj.optLong("updated_at_ms", 0L),
+            hourly = hourly,
+            hasWeather = obj.optBoolean("has_weather", false),
+            fromCache = fromCache,
+        )
+    }
+
+    private fun saveCachedWeather(rawJson: String) {
+        runCatching {
+            context.getSharedPreferences("solenne_weather_cache", Context.MODE_PRIVATE)
+                .edit()
+                .putString("last_cw_json", rawJson)
+                .apply()
+        }
+    }
+
+    private fun loadCachedWeather(): SyncedWeatherInfo? {
+        val raw = runCatching {
+            context.getSharedPreferences("solenne_weather_cache", Context.MODE_PRIVATE)
+                .getString("last_cw_json", null)
+        }.getOrNull() ?: return null
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        return parseClockWeatherJson(obj, fromCache = true)
+    }
+
+    /**
+     * Rejects browser app icons (e.g. Brave lion, Chrome, Edge) that Windows SMTC
+     * briefly emits during track transitions before real album art loads.
+     * Real album covers are opaque edge-to-edge; browser icons have transparent corners or tiny dimensions.
+     */
+    private fun isLikelyBrowserAppIcon(bmp: Bitmap): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w < 96 || h < 96) return true
+        val corners = listOf(
+            bmp.getPixel(0, 0),
+            bmp.getPixel(w - 1, 0),
+            bmp.getPixel(0, h - 1),
+            bmp.getPixel(w - 1, h - 1),
+        )
+        val transparentCorners = corners.count { android.graphics.Color.alpha(it) < 220 }
+        return transparentCorners >= 2
     }
 
     private fun fetchHighResForTrack(track: TrackInfo) {
@@ -528,9 +1099,21 @@ class SolenneClient(
     private fun fetchLyricsForTrack(track: TrackInfo) {
         lyricsJob?.cancel()
         lyricsJob = scope.launch {
+            // Instant 0ms hit for already-cached tracks
+            val cached = lyricsProvider.getCachedLyrics(track)
+            if (cached != null) {
+                _state.update { cur ->
+                    if (cur.track?.id == track.id && localLyricsTrackId != track.id) {
+                        cur.copy(lyrics = cached, lyricsLoading = false)
+                    } else cur
+                }
+                return@launch
+            }
+            if (localLyricsTrackId == track.id) return@launch
             val fetched = lyricsProvider.fetchLyrics(track)
+            if (localLyricsTrackId == track.id) return@launch
             _state.update { cur ->
-                if (cur.track?.id == track.id) {
+                if (cur.track?.id == track.id && localLyricsTrackId != track.id) {
                     cur.copy(lyrics = fetched, lyricsLoading = false)
                 } else cur
             }

@@ -1,86 +1,2036 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
+mod discord_rpc;
+mod hotkeys;
+mod metrics;
+mod system_telemetry;
+mod weather;
+mod local_lyrics;
 mod media;
+mod pc_settings;
 mod protocol;
 mod security;
 mod server;
 
-use audio::spawn_audio_thread;
-use media::{run_media_loop, MediaCommand, MediaSnapshot};
-use protocol::ServerMessage;
-use security::SecurityState;
-use server::{run_ws_server, start_mdns};
-use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use audio::{spawn_audio_thread, AudioCommand};
+use discord_rpc::{spawn_discord_rpc_thread, DiscordRpcCmd};
+use local_lyrics::LocalLyricsIndex;
+use media::{run_media_loop, DetectedSession, MediaCommand, MediaFilterConfig, MediaSnapshot};
+use hotkeys::{spawn_hotkey_thread, HotkeyAction, HotkeyConfig};
+use metrics::{ProcessMetricsSampler, ResourceUsage};
+use weather::{fetch_weather, WeatherData};
+use pc_settings::{
+    check_windows_firewall, default_deck_profiles, lock_windows_workstation,
+    open_data_folder as open_solenne_folder, open_windows_app, open_windows_folder,
+    open_windows_url, restart_windows_pc, run_adb_reverse, run_custom_command,
+    run_custom_webhook, set_windows_autostart, shutdown_windows_pc, sleep_windows_pc, PcSettings,
+};
+use protocol::{AppAudioSession, ClipboardEntry, NotificationItem, ServerMessage};
+use qrcode::render::svg;
+use qrcode::QrCode;
+use security::{PairedDeviceInfo, SecurityState};
+use server::{run_ws_server, start_mdns, ConnectedDevice, PhoneDeckCommand, WS_PORT};
+use serde::Serialize;
+use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc as std_mpsc, Arc, RwLock as StdRwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    println!("=== Solenne PC v0.2 ===");
+#[derive(Debug, Clone, Serialize)]
+struct GuiTrack {
+    title: String,
+    artist: String,
+    album: String,
+    source: String,
+    duration_ms: u64,
+    art_data_url: Option<String>,
+}
 
-    let (sec_state, tls_config) = SecurityState::load_or_init()?;
-    println!("[TLS] Cert Fingerprint: {}", sec_state.cert_fp);
+#[derive(Debug, Clone, Serialize)]
+struct GuiPlayback {
+    state: String,
+    position_ms: u64,
+    rate: f64,
+    updated_at_ms: i64,
+    shuffle: bool,
+    repeat: String,
+}
 
-    let _mdns = start_mdns(&sec_state.cert_fp);
+#[derive(Debug, Clone, Serialize)]
+struct LogEntry {
+    ts_ms: i64,
+    level: String,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct GuiState {
+    pc_ip: String,
+    ws_port: u16,
+    track: Option<GuiTrack>,
+    playback: GuiPlayback,
+    volume: u8,
+    muted: bool,
+    mic_muted: bool,
+    audio_sessions: Vec<AppAudioSession>,
+    connected_devices: Vec<ConnectedDevice>,
+    paired_devices: Vec<PairedDeviceInfo>,
+    pairing_code: Option<String>,
+    pairing_qr_svg: Option<String>,
+    pairing_ttl_secs: u64,
+    sharing_paused: bool,
+    settings: PcSettings,
+    discord_status: String,
+    local_index_count: usize,
+    lyrics_source: String,
+    detected_sessions: Vec<DetectedSession>,
+    sleep_timer_remaining_secs: u64,
+    usb_status: String,
+    firewall_status: String,
+    resource_usage: ResourceUsage,
+    weather: WeatherData,
+    logs: Vec<LogEntry>,
+}
+
+struct TrayHandles {
+    status_item: MenuItem<tauri::Wry>,
+    pause_item: MenuItem<tauri::Wry>,
+    prof_music: CheckMenuItem<tauri::Wry>,
+    prof_study: CheckMenuItem<tauri::Wry>,
+    prof_gaming: CheckMenuItem<tauri::Wry>,
+}
+
+struct AppState {
+    security: Arc<Mutex<SecurityState>>,
+    snapshot: Arc<RwLock<MediaSnapshot>>,
+    connected: Arc<RwLock<Vec<ConnectedDevice>>>,
+    sharing_paused: Arc<AtomicBool>,
+    mic_muted: Arc<AtomicBool>,
+    sleep_timer_end_epoch: Arc<AtomicU64>,
+    settings: Arc<StdRwLock<PcSettings>>,
+    media_filter: Arc<StdRwLock<MediaFilterConfig>>,
+    discord_status: Arc<StdRwLock<String>>,
+    usb_status: Arc<StdRwLock<String>>,
+    firewall_status: Arc<StdRwLock<String>>,
+    local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
+    resource_usage: Arc<StdRwLock<ResourceUsage>>,
+    weather: Arc<StdRwLock<WeatherData>>,
+    logs: Arc<StdRwLock<Vec<LogEntry>>>,
+    tray_handles: Arc<TrayHandles>,
+    broadcast_tx: broadcast::Sender<ServerMessage>,
+    media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
+    audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
+    discord_tx: std_mpsc::Sender<DiscordRpcCmd>,
+    hotkey_tx: std_mpsc::Sender<HotkeyConfig>,
+    _mdns: Option<mdns_sd::ServiceDaemon>,
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn build_deck_sync_msg(s: &PcSettings) -> ServerMessage {
+    ServerMessage::DeckSync {
+        active_profile: s.active_profile.clone(),
+        profiles: s.deck_profiles.clone(),
+        power_actions_enabled: s.deck_power_actions_enabled,
+        confirm_power: s.deck_confirm_power,
+    }
+}
+
+fn build_clock_weather_msg(s: &PcSettings, w: &WeatherData) -> ServerMessage {
+    let hourly = w
+        .hourly
+        .iter()
+        .map(|h| protocol::HourlyForecastSync {
+            hour: h.hour,
+            temp_c: h.temp_c,
+            weather_code: h.weather_code,
+            precip_prob: h.precip_prob,
+            is_day: h.is_day,
+        })
+        .collect();
+    ServerMessage::ClockWeatherSync {
+        clock_24h: s.clock_24h,
+        clock_show_seconds: s.clock_show_seconds,
+        clock_face: s.clock_face.clone(),
+        show_hourly: s.clock_show_hourly,
+        show_now_playing: s.clock_show_now_playing,
+        pixel_shift: s.clock_pixel_shift,
+        night_dim: s.clock_night_dim,
+        night_start_hour: s.clock_night_start_hour,
+        night_end_hour: s.clock_night_end_hour,
+        bg_mode: s.clock_bg_mode.clone(),
+        bg_preset: s.clock_bg_preset.clone(),
+        clock_font: s.clock_font.clone(),
+        digit_style: s.clock_digit_style.clone(),
+        accent: s.clock_accent.clone(),
+        night_red: s.clock_night_red,
+        bg_dim: s.clock_bg_dim,
+        clock_opacity: s.clock_opacity,
+        clock_weight: s.clock_weight,
+        clock_scale: s.clock_scale,
+        clock_stretch_y: s.clock_stretch_y,
+        depth_effect: s.clock_depth_effect,
+        depth_threshold: s.clock_depth_threshold,
+        weather_unit: s.weather_unit.clone(),
+        city: w.city.clone(),
+        temp_c: w.temp_c,
+        feels_like_c: w.feels_like_c,
+        high_c: w.high_c,
+        low_c: w.low_c,
+        humidity_pct: w.humidity_pct,
+        wind_kmh: w.wind_kmh,
+        weather_code: w.weather_code,
+        precip_prob_pct: w.precip_prob_pct,
+        uv_index: w.uv_index,
+        sunrise: w.sunrise.clone(),
+        sunset: w.sunset.clone(),
+        condition: w.condition.clone(),
+        is_day: w.is_day,
+        updated_at_ms: w.updated_at_ms,
+        hourly,
+        has_weather: w.error.is_none() && !w.city.is_empty(),
+    }
+}
+
+fn execute_deck_action_core(
+    button_id: &str,
+    confirmed: bool,
+    cur: &PcSettings,
+    audio_cmd_tx: &std_mpsc::Sender<AudioCommand>,
+    logs: &Arc<StdRwLock<Vec<LogEntry>>>,
+) -> Result<(), String> {
+    let mut found = None;
+    'outer: for prof in &cur.deck_profiles {
+        for page in &prof.pages {
+            for btn in &page.buttons {
+                if btn.id == button_id {
+                    found = Some(btn.clone());
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let btn = found.ok_or_else(|| "Deck button not found".to_string())?;
+    let is_power = matches!(btn.action.as_str(), "lock" | "sleep" | "shutdown" | "restart");
+    if is_power && !cur.deck_power_actions_enabled {
+        let msg = format!("Blocked '{}' — power actions are disabled in Deck Safety", btn.name);
+        push_log(logs, "warn", msg.clone());
+        return Err(msg);
+    }
+    if matches!(btn.action.as_str(), "shutdown" | "restart")
+        && cur.deck_confirm_power
+        && !confirmed
+    {
+        return Err("Confirmation required before shutdown or restart".into());
+    }
+
+    match btn.action.as_str() {
+        "open_app" => open_windows_app(&btn.target)?,
+        "open_website" => open_windows_url(&btn.target)?,
+        "open_folder" => open_windows_folder(&btn.target)?,
+        "custom_command" => run_custom_command(&btn.target)?,
+        "custom_webhook" => run_custom_webhook(&btn.target)?,
+        "volume_set" => {
+            let pct = btn.target.trim().parse::<u8>().unwrap_or(50).min(100);
+            let _ = audio_cmd_tx.send(AudioCommand::SetMaster(pct));
+        }
+        "volume_up" => {
+            let _ = audio_cmd_tx.send(AudioCommand::StepMaster(10));
+        }
+        "volume_down" => {
+            let _ = audio_cmd_tx.send(AudioCommand::StepMaster(-10));
+        }
+        "mute_audio" => {
+            let _ = audio_cmd_tx.send(AudioCommand::ToggleMute);
+        }
+        "mic_mute" => {
+            let _ = audio_cmd_tx.send(AudioCommand::ToggleMicMute);
+        }
+        "lock" => lock_windows_workstation(),
+        "sleep" => sleep_windows_pc(),
+        "shutdown" => shutdown_windows_pc(),
+        "restart" => restart_windows_pc(),
+        other => return Err(format!("Unsupported deck action: {other}")),
+    }
+
+    push_log(
+        logs,
+        "info",
+        format!("Deck: triggered '{}' ({})", btn.name, btn.action),
+    );
+    Ok(())
+}
+
+fn push_log(logs: &Arc<StdRwLock<Vec<LogEntry>>>, level: &str, message: impl Into<String>) {
+    if let Ok(mut guard) = logs.write() {
+        guard.push(LogEntry {
+            ts_ms: now_unix_ms(),
+            level: level.to_string(),
+            message: message.into(),
+        });
+        if guard.len() > 100 {
+            let excess = guard.len() - 100;
+            guard.drain(0..excess);
+        }
+    }
+}
+
+fn detect_local_lan_ip() -> String {
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+fn render_pair_qr_svg(host: &str, port: u16, code: &str, cert_fp: &str) -> Option<String> {
+    let fp_short: String = cert_fp.chars().take(16).collect();
+    let payload = format!("solenne://pair?host={host}&port={port}&code={code}&fp={fp_short}");
+    let qr = QrCode::new(payload.as_bytes()).ok()?;
+    Some(
+        qr.render::<svg::Color>()
+            .min_dimensions(156, 156)
+            .quiet_zone(true)
+            .dark_color(svg::Color("#16161A"))
+            .light_color(svg::Color("#F2ECE0"))
+            .build(),
+    )
+}
+
+fn apply_window_theme(window: &WebviewWindow, theme_mode: &str, glass_tint: u8) {
+    match theme_mode {
+        "blurred_glass" => {
+            let pct = glass_tint.min(100) as u32;
+            let alpha = (28 + (pct * 182) / 100) as u8;
+            if apply_acrylic(window, Some((20, 21, 24, alpha))).is_err() {
+                let _ = apply_mica(window, Some(true));
+            }
+        }
+        _ => {
+            let _ = clear_acrylic(window);
+            let _ = clear_mica(window);
+        }
+    }
+}
+
+fn sync_tray_labels(
+    tray: &TrayHandles,
+    connected: &[ConnectedDevice],
+    sharing_paused: bool,
+    active_profile: &str,
+) {
+    let status_text = if let Some(first) = connected.first() {
+        format!("● {} ({})", first.name, first.connection_type)
+    } else {
+        "○ Disconnected".to_string()
+    };
+    let _ = tray.status_item.set_text(status_text);
+    let _ = tray.pause_item.set_text(if sharing_paused {
+        "Resume Sharing"
+    } else {
+        "Pause Sharing"
+    });
+    let _ = tray.prof_music.set_checked(active_profile == "Music");
+    let _ = tray.prof_study.set_checked(active_profile == "Study");
+    let _ = tray.prof_gaming.set_checked(active_profile == "Gaming");
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_gui_state(
+    security: &Arc<Mutex<SecurityState>>,
+    snapshot: &Arc<RwLock<MediaSnapshot>>,
+    connected: &Arc<RwLock<Vec<ConnectedDevice>>>,
+    sharing_paused: &Arc<AtomicBool>,
+    mic_muted: &Arc<AtomicBool>,
+    sleep_timer_end_epoch: &Arc<AtomicU64>,
+    settings: &Arc<StdRwLock<PcSettings>>,
+    discord_status: &Arc<StdRwLock<String>>,
+    usb_status: &Arc<StdRwLock<String>>,
+    firewall_status: &Arc<StdRwLock<String>>,
+    local_lyrics: &Arc<StdRwLock<LocalLyricsIndex>>,
+    resource_usage: &Arc<StdRwLock<ResourceUsage>>,
+    weather: &Arc<StdRwLock<WeatherData>>,
+    logs: &Arc<StdRwLock<Vec<LogEntry>>>,
+    tray: &Arc<TrayHandles>,
+) -> GuiState {
+    let pc_ip = detect_local_lan_ip();
+    let snap = snapshot.read().await.clone();
+    let art_data_url = match snap.thumb {
+        Some(ServerMessage::ArtworkThumb { mime, data_b64, .. }) if !data_b64.is_empty() => {
+            Some(format!("data:{mime};base64,{data_b64}"))
+        }
+        _ => None,
+    };
+
+    let track = match snap.track {
+        Some(ServerMessage::Track {
+            title,
+            artist,
+            album,
+            duration_ms,
+            source,
+            ..
+        }) if !title.trim().is_empty() || !artist.trim().is_empty() => Some(GuiTrack {
+            title,
+            artist,
+            album,
+            source,
+            duration_ms,
+            art_data_url,
+        }),
+        _ => None,
+    };
+
+    let playback = match snap.playback {
+        Some(ServerMessage::Playback {
+            state,
+            position_ms,
+            rate,
+            updated_at_ms,
+            shuffle,
+            repeat,
+        }) => GuiPlayback {
+            state,
+            position_ms,
+            rate,
+            updated_at_ms,
+            shuffle,
+            repeat,
+        },
+        _ => GuiPlayback {
+            state: "stopped".into(),
+            position_ms: 0,
+            rate: 0.0,
+            updated_at_ms: 0,
+            shuffle: false,
+            repeat: "none".into(),
+        },
+    };
+
+    let (volume, muted) = match snap.volume {
+        Some(ServerMessage::Volume { master, muted }) => (master, muted),
+        _ => (50, false),
+    };
+
+    let audio_sessions = match snap.audio_mixer {
+        Some(ServerMessage::AudioMixer { sessions }) => sessions,
+        _ => Vec::new(),
+    };
+
+    let lyrics_source = match &snap.local_lyrics {
+        Some(ServerMessage::LocalLyrics { source, .. }) if !source.is_empty() => source.clone(),
+        _ => {
+            if track.is_some() {
+                "Online".to_string()
+            } else {
+                "Idle".to_string()
+            }
+        }
+    };
+
+    let (pairing_code, pairing_qr_svg, pairing_ttl_secs, paired_devices) = {
+        let mut sec = security.lock().await;
+        let active = sec.active_pairing_code();
+        let paired = sec.list_paired_devices();
+        let fp = sec.cert_fp.clone();
+        match active {
+            Some((c, ttl)) => {
+                let qr = render_pair_qr_svg(&pc_ip, WS_PORT, &c, &fp);
+                (Some(c), qr, ttl, paired)
+            }
+            None => (None, None, 0, paired),
+        }
+    };
+
+    let connected_devices = connected.read().await.clone();
+    let paused = sharing_paused.load(Ordering::Relaxed);
+    let is_mic_muted = mic_muted.load(Ordering::Relaxed);
+    let end_ts = sleep_timer_end_epoch.load(Ordering::Relaxed);
+    let sleep_timer_remaining_secs = end_ts.saturating_sub(now_unix_secs());
+
+    let cur_settings = settings.read().map(|g| g.clone()).unwrap_or_default();
+    let cur_discord = discord_status
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "Off".into());
+    let cur_usb = usb_status
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "Idle".into());
+    let cur_fw = firewall_status
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "Not checked".into());
+    let local_index_count = local_lyrics.read().map(|g| g.file_count()).unwrap_or(0);
+    let cur_logs = logs.read().map(|g| g.clone()).unwrap_or_default();
+
+    sync_tray_labels(tray, &connected_devices, paused, &cur_settings.active_profile);
+
+    GuiState {
+        pc_ip,
+        ws_port: WS_PORT,
+        track,
+        playback,
+        volume,
+        muted,
+        mic_muted: is_mic_muted,
+        audio_sessions,
+        connected_devices,
+        paired_devices,
+        pairing_code,
+        pairing_qr_svg,
+        pairing_ttl_secs,
+        sharing_paused: paused,
+        settings: cur_settings,
+        discord_status: cur_discord,
+        local_index_count,
+        lyrics_source,
+        detected_sessions: snap.detected_sessions,
+        sleep_timer_remaining_secs,
+        usb_status: cur_usb,
+        firewall_status: cur_fw,
+        resource_usage: resource_usage.read().map(|g| g.clone()).unwrap_or_default(),
+        weather: weather.read().map(|g| g.clone()).unwrap_or_default(),
+        logs: cur_logs,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_state_async(
+    app: AppHandle,
+    security: Arc<Mutex<SecurityState>>,
+    snapshot: Arc<RwLock<MediaSnapshot>>,
+    connected: Arc<RwLock<Vec<ConnectedDevice>>>,
+    sharing_paused: Arc<AtomicBool>,
+    mic_muted: Arc<AtomicBool>,
+    sleep_timer_end_epoch: Arc<AtomicU64>,
+    settings: Arc<StdRwLock<PcSettings>>,
+    discord_status: Arc<StdRwLock<String>>,
+    usb_status: Arc<StdRwLock<String>>,
+    firewall_status: Arc<StdRwLock<String>>,
+    local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
+    resource_usage: Arc<StdRwLock<ResourceUsage>>,
+    weather: Arc<StdRwLock<WeatherData>>,
+    logs: Arc<StdRwLock<Vec<LogEntry>>>,
+    tray: Arc<TrayHandles>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let state = build_gui_state(
+            &security,
+            &snapshot,
+            &connected,
+            &sharing_paused,
+            &mic_muted,
+            &sleep_timer_end_epoch,
+            &settings,
+            &discord_status,
+            &usb_status,
+            &firewall_status,
+            &local_lyrics,
+            &resource_usage,
+            &weather,
+            &logs,
+            &tray,
+        )
+        .await;
+        let _ = app.emit("solenne://state", state);
+    });
+}
+
+fn sync_discord_from_snapshot(
+    snap: &MediaSnapshot,
+    discord_tx: &std_mpsc::Sender<DiscordRpcCmd>,
+) {
+    let track_info = match &snap.track {
+        Some(ServerMessage::Track {
+            title,
+            artist,
+            album,
+            duration_ms,
+            source,
+            ..
+        }) if !title.trim().is_empty() => Some((
+            title.clone(),
+            artist.clone(),
+            album.clone(),
+            source.clone(),
+            *duration_ms,
+        )),
+        _ => None,
+    };
+
+    let Some((title, artist, album, source, duration_ms)) = track_info else {
+        let _ = discord_tx.send(DiscordRpcCmd::Clear);
+        return;
+    };
+
+    let (is_playing, position_ms) = match &snap.playback {
+        Some(ServerMessage::Playback {
+            state, position_ms, ..
+        }) => (state == "playing", *position_ms),
+        _ => (false, 0),
+    };
+
+    let _ = discord_tx.send(DiscordRpcCmd::TrackUpdate {
+        title,
+        artist,
+        album,
+        source,
+        duration_ms,
+        position_ms,
+        is_playing,
+    });
+}
+
+fn spawn_local_lyrics_lookup(
+    track_id: String,
+    title: String,
+    artist: String,
+    local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
+    snapshot: Arc<RwLock<MediaSnapshot>>,
+    settings: Arc<StdRwLock<PcSettings>>,
+    broadcast_tx: broadcast::Sender<ServerMessage>,
+    notify_ui: Arc<dyn Fn() + Send + Sync>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let found = tokio::task::spawn_blocking(move || {
+            local_lyrics
+                .read()
+                .ok()
+                .and_then(|idx| idx.lookup(&title, &artist))
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let mut snap = snapshot.write().await;
+        let still_same =
+            matches!(&snap.track, Some(ServerMessage::Track { id, .. }) if *id == track_id);
+        if !still_same {
+            return;
+        }
+
+        if let Some(res) = found {
+            let msg = ServerMessage::LocalLyrics {
+                track_id,
+                synced_lrc: res.synced_lrc,
+                plain: res.plain,
+                source: res.source,
+            };
+            snap.local_lyrics = Some(msg.clone());
+            drop(snap);
+            let share = settings.read().map(|g| g.share_song_info).unwrap_or(true);
+            if share {
+                let _ = broadcast_tx.send(msg);
+            }
+            notify_ui();
+        } else {
+            snap.local_lyrics = None;
+            drop(snap);
+            notify_ui();
+        }
+    });
+}
+
+async fn current_gui_from_state(state: &State<'_, AppState>) -> GuiState {
+    build_gui_state(
+        &state.security,
+        &state.snapshot,
+        &state.connected,
+        &state.sharing_paused,
+        &state.mic_muted,
+        &state.sleep_timer_end_epoch,
+        &state.settings,
+        &state.discord_status,
+        &state.usb_status,
+        &state.firewall_status,
+        &state.local_lyrics,
+        &state.resource_usage,
+        &state.weather,
+        &state.logs,
+        &state.tray_handles,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_ui_state(state: State<'_, AppState>) -> Result<GuiState, String> {
+    Ok(current_gui_from_state(&state).await)
+}
+
+#[tauri::command]
+async fn generate_pair_code(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    {
+        let mut sec = state.security.lock().await;
+        let _ = sec.generate_pairing_code();
+    }
+    push_log(&state.logs, "info", "Generated new 6-digit pairing code & QR");
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn rename_device(
+    id: String,
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    {
+        let mut sec = state.security.lock().await;
+        if sec.rename_device(&id, &name) {
+            push_log(&state.logs, "info", format!("Renamed paired device to '{}'", name.trim()));
+        }
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn revoke_device(
+    id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    {
+        let mut sec = state.security.lock().await;
+        if sec.revoke_device(&id) {
+            push_log(&state.logs, "warn", "Unpaired a device");
+        }
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn toggle_sharing_paused(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let next = !state.sharing_paused.load(Ordering::Relaxed);
+    state.sharing_paused.store(next, Ordering::Relaxed);
+    push_log(
+        &state.logs,
+        "info",
+        if next { "Paused sharing to phone" } else { "Resumed sharing to phone" },
+    );
+
+    if !next {
+        let share = state.settings.read().map(|g| g.share_song_info).unwrap_or(true);
+        let snap = state.snapshot.read().await.clone();
+        if share {
+            if let Some(t) = snap.track { let _ = state.broadcast_tx.send(t); }
+            if let Some(th) = snap.thumb { let _ = state.broadcast_tx.send(th); }
+            if let Some(lyr) = snap.local_lyrics { let _ = state.broadcast_tx.send(lyr); }
+        }
+        if let Some(pb) = snap.playback { let _ = state.broadcast_tx.send(pb); }
+        if let Some(vol) = snap.volume { let _ = state.broadcast_tx.send(vol); }
+    }
+
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn set_theme_mode(
+    mode: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let clean = match mode.as_str() {
+        "blurred_glass" | "greyish_black" | "creamy_white" | "system" => mode,
+        _ => "blurred_glass".to_string(),
+    };
+    let tint = if let Ok(mut g) = state.settings.write() {
+        g.theme_mode = clean.clone();
+        g.save();
+        g.glass_tint
+    } else {
+        35
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        apply_window_theme(&w, &clean, tint);
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn set_glass_tint(
+    tint: u8,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let clamped = tint.min(100);
+    let mode = if let Ok(mut g) = state.settings.write() {
+        g.glass_tint = clamped;
+        g.save();
+        g.theme_mode.clone()
+    } else {
+        "blurred_glass".to_string()
+    };
+    if mode == "blurred_glass" {
+        if let Some(w) = app.get_webview_window("main") {
+            apply_window_theme(&w, &mode, clamped);
+        }
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn set_active_profile(
+    profile: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let trimmed = profile.trim().to_string();
+    let clean = if trimmed.is_empty() {
+        "Music".to_string()
+    } else {
+        trimmed
+    };
+    let deck_msg = if let Ok(mut g) = state.settings.write() {
+        g.active_profile = clean.clone();
+        g.save();
+        Some(build_deck_sync_msg(&g))
+    } else {
+        None
+    };
+    if let Some(msg) = deck_msg {
+        state.snapshot.write().await.deck_sync = Some(msg.clone());
+        let _ = state.broadcast_tx.send(msg);
+    }
+    push_log(&state.logs, "info", format!("Switched active profile to {clean}"));
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn set_sleep_timer(
+    minutes: u64,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    if minutes == 0 {
+        state.sleep_timer_end_epoch.store(0, Ordering::Relaxed);
+        push_log(&state.logs, "info", "Sleep timer cancelled");
+    } else {
+        let target = now_unix_secs() + minutes * 60;
+        state.sleep_timer_end_epoch.store(target, Ordering::Relaxed);
+        push_log(&state.logs, "info", format!("Sleep timer set for {minutes} min"));
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn rescan_local_lyrics(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let folders = state
+        .settings
+        .read()
+        .map(|g| g.music_folders.clone())
+        .unwrap_or_default();
+    let idx = state.local_lyrics.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        idx.write().map(|mut g| g.rebuild(&folders)).unwrap_or(0)
+    })
+    .await
+    .unwrap_or(0);
+    push_log(&state.logs, "info", format!("Re-scanned local lyrics: {count} files indexed"));
+
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn check_firewall(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    let status = tokio::task::spawn_blocking(|| check_windows_firewall(WS_PORT))
+        .await
+        .unwrap_or_else(|_| "Check failed".into());
+    if let Ok(mut g) = state.firewall_status.write() {
+        *g = status.clone();
+    }
+    push_log(&state.logs, "info", format!("Firewall check: {status}"));
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+fn open_data_folder() {
+    open_solenne_folder();
+}
+
+#[tauri::command]
+async fn export_settings_json(state: State<'_, AppState>) -> Result<String, String> {
+    let cur = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    serde_json::to_string_pretty(&cur).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_settings_json(
+    raw_json: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let parsed: PcSettings =
+        serde_json::from_str(&raw_json).map_err(|e| format!("Invalid settings JSON: {e}"))?;
+    update_pc_settings(parsed, app, state).await
+}
+
+#[tauri::command]
+async fn reset_settings_defaults(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    push_log(&state.logs, "warn", "Reset PC settings to defaults");
+    update_pc_settings(PcSettings::default(), app, state).await
+}
+
+#[tauri::command]
+async fn bridge_usb_now(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    let adb_path = state
+        .settings
+        .read()
+        .map(|g| g.adb_path.clone())
+        .unwrap_or_else(|_| "adb".into());
+    let res = tokio::task::spawn_blocking(move || run_adb_reverse(&adb_path, WS_PORT))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    match res {
+        Ok(msg) => {
+            if let Ok(mut g) = state.usb_status.write() { *g = msg.clone(); }
+            push_log(&state.logs, "info", msg);
+        }
+        Err(err) => {
+            if let Ok(mut g) = state.usb_status.write() { *g = err.clone(); }
+            push_log(&state.logs, "warn", err);
+        }
+    }
+
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn clear_logs(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    if let Ok(mut g) = state.logs.write() {
+        g.clear();
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn media_command(
+    action: String,
+    value: Option<u64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    match action.as_str() {
+        "play_pause" => { let _ = state.media_cmd_tx.send(MediaCommand::PlayPause); }
+        "next" => { let _ = state.media_cmd_tx.send(MediaCommand::Next); }
+        "prev" => { let _ = state.media_cmd_tx.send(MediaCommand::Prev); }
+        "toggle_shuffle" => { let _ = state.media_cmd_tx.send(MediaCommand::ToggleShuffle); }
+        "cycle_repeat" => { let _ = state.media_cmd_tx.send(MediaCommand::CycleRepeat); }
+        "seek" => {
+            if let Some(ms) = value {
+                let _ = state.media_cmd_tx.send(MediaCommand::Seek(ms));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_volume(pct: u8, state: State<'_, AppState>) -> Result<(), String> {
+    let _ = state.audio_cmd_tx.send(AudioCommand::SetMaster(pct.min(100)));
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_mute(state: State<'_, AppState>) -> Result<(), String> {
+    let _ = state.audio_cmd_tx.send(AudioCommand::ToggleMute);
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_mic_mute(state: State<'_, AppState>) -> Result<(), String> {
+    let _ = state.audio_cmd_tx.send(AudioCommand::ToggleMicMute);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_app_volume(id: String, pct: u8, state: State<'_, AppState>) -> Result<(), String> {
+    let _ = state.audio_cmd_tx.send(AudioCommand::SetAppVolume {
+        id,
+        volume: pct.min(100),
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn toggle_app_mute(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let _ = state.audio_cmd_tx.send(AudioCommand::ToggleAppMute { id });
+    Ok(())
+}
+
+#[tauri::command]
+async fn refresh_weather(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    let city = state
+        .settings
+        .read()
+        .map(|g| g.weather_city.clone())
+        .unwrap_or_default();
+    let w = tokio::task::spawn_blocking(move || fetch_weather(&city))
+        .await
+        .unwrap_or_default();
+    if let Ok(mut g) = state.weather.write() {
+        *g = w.clone();
+    }
+    let cw_msg = state.settings.read().ok().map(|cur_s| build_clock_weather_msg(&cur_s, &w));
+    if let Some(cw_msg) = cw_msg {
+        state.snapshot.write().await.clock_weather = Some(cw_msg.clone());
+        let _ = state.broadcast_tx.send(cw_msg);
+    }
+    if let Some(ref err) = w.error {
+        push_log(&state.logs, "warn", format!("Weather: {err}"));
+    } else {
+        push_log(&state.logs, "info", format!("Weather updated for {}", w.city));
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn execute_deck_action(
+    button_id: String,
+    confirmed: Option<bool>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let cur = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    if let Err(err) = execute_deck_action_core(
+        &button_id,
+        confirmed.unwrap_or(false),
+        &cur,
+        &state.audio_cmd_tx,
+        &state.logs,
+    ) {
+        let gui = current_gui_from_state(&state).await;
+        let _ = app.emit("solenne://state", gui.clone());
+        return Err(err);
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn update_pc_settings(
+    settings: PcSettings,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let mut next = settings;
+    let cleaned_folders: Vec<String> = next
+        .music_folders
+        .iter()
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty())
+        .collect();
+    let cleaned_ignored: Vec<String> = next
+        .ignored_apps
+        .iter()
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect();
+
+    if next.deck_profiles.is_empty() {
+        next.deck_profiles = default_deck_profiles();
+    }
+    if !next.deck_profiles.iter().any(|p| p.name == next.active_profile) {
+        next.active_profile = next.deck_profiles[0].name.clone();
+    }
+    next.discord_client_id = next.discord_client_id.trim().to_string();
+    next.music_folders = cleaned_folders.clone();
+    next.ignored_apps = cleaned_ignored.clone();
+    next.adb_path = if next.adb_path.trim().is_empty() {
+        "adb".into()
+    } else {
+        next.adb_path.trim().to_string()
+    };
+
+    let (folders_changed, theme_changed, filter_changed, share_changed, hotkeys_changed, weather_city_changed) = state
+        .settings
+        .read()
+        .map(|g| {
+            (
+                g.music_folders != cleaned_folders,
+                g.theme_mode != next.theme_mode || g.glass_tint != next.glass_tint,
+                g.media_source_mode != next.media_source_mode || g.ignored_apps != cleaned_ignored,
+                g.share_song_info != next.share_song_info,
+                g.hotkey_open != next.hotkey_open
+                    || g.hotkey_pair != next.hotkey_pair
+                    || g.hotkey_pause != next.hotkey_pause,
+                g.weather_city.trim() != next.weather_city.trim(),
+            )
+        })
+        .unwrap_or((true, false, true, false, true, false));
+
+    if let Ok(mut g) = state.settings.write() {
+        *g = next.clone();
+    }
+    next.save();
+    set_windows_autostart(next.auto_start);
+
+    // Sync updated Deck & Clock/Weather prefs live to connected phones
+    {
+        let deck_msg = build_deck_sync_msg(&next);
+        let cur_w = state.weather.read().map(|g| g.clone()).unwrap_or_default();
+        let cw_msg = build_clock_weather_msg(&next, &cur_w);
+        {
+            let mut snap = state.snapshot.write().await;
+            snap.deck_sync = Some(deck_msg.clone());
+            snap.clock_weather = Some(cw_msg.clone());
+        }
+        let _ = state.broadcast_tx.send(deck_msg);
+        let _ = state.broadcast_tx.send(cw_msg);
+    }
+
+    if theme_changed {
+        if let Some(w) = app.get_webview_window("main") {
+            apply_window_theme(&w, &next.theme_mode, next.glass_tint);
+        }
+    }
+
+    if hotkeys_changed {
+        let _ = state.hotkey_tx.send(HotkeyConfig {
+            open: next.hotkey_open.clone(),
+            pair: next.hotkey_pair.clone(),
+            pause: next.hotkey_pause.clone(),
+        });
+    }
+
+    if weather_city_changed {
+        let city = next.weather_city.clone();
+        let w_arc = state.weather.clone();
+        let app_w = app.clone();
+        let sec_w = state.security.clone();
+        let snap_w = state.snapshot.clone();
+        let conn_w = state.connected.clone();
+        let pause_w = state.sharing_paused.clone();
+        let mic_w = state.mic_muted.clone();
+        let sleep_w = state.sleep_timer_end_epoch.clone();
+        let set_w = state.settings.clone();
+        let bcast_w = state.broadcast_tx.clone();
+        let dstat_w = state.discord_status.clone();
+        let ustat_w = state.usb_status.clone();
+        let fw_w = state.firewall_status.clone();
+        let lyr_w = state.local_lyrics.clone();
+        let res_w = state.resource_usage.clone();
+        let logs_w = state.logs.clone();
+        let tray_w = state.tray_handles.clone();
+        tauri::async_runtime::spawn(async move {
+            let fetched = tokio::task::spawn_blocking(move || fetch_weather(&city))
+                .await
+                .unwrap_or_default();
+            if let Ok(mut g) = w_arc.write() {
+                *g = fetched.clone();
+            }
+            let cw_msg = set_w.read().ok().map(|cur_s| build_clock_weather_msg(&cur_s, &fetched));
+            if let Some(cw_msg) = cw_msg {
+                snap_w.write().await.clock_weather = Some(cw_msg.clone());
+                let _ = bcast_w.send(cw_msg);
+            }
+            emit_state_async(
+                app_w, sec_w, snap_w, conn_w, pause_w, mic_w, sleep_w, set_w, dstat_w, ustat_w, fw_w,
+                lyr_w, res_w, w_arc, logs_w, tray_w,
+            );
+        });
+    }
+
+    if filter_changed {
+        if let Ok(mut f) = state.media_filter.write() {
+            f.pinned_source = next.media_source_mode.clone();
+            f.ignored_apps = cleaned_ignored;
+        }
+        let _ = state.media_cmd_tx.send(MediaCommand::RefreshFilter);
+    }
+
+    if share_changed {
+        if !next.share_song_info {
+            let _ = state.broadcast_tx.send(ServerMessage::Track {
+                id: String::new(),
+                title: String::new(),
+                artist: String::new(),
+                album: String::new(),
+                duration_ms: 0,
+                source: String::new(),
+            });
+        } else {
+            let snap = state.snapshot.read().await.clone();
+            if let Some(t) = snap.track { let _ = state.broadcast_tx.send(t); }
+            if let Some(th) = snap.thumb { let _ = state.broadcast_tx.send(th); }
+            if let Some(lyr) = snap.local_lyrics { let _ = state.broadcast_tx.send(lyr); }
+        }
+    }
+
+    let _ = state.discord_tx.send(DiscordRpcCmd::Configure {
+        enabled: next.discord_rpc_enabled,
+        client_id: next.discord_client_id.clone(),
+    });
+
+    if folders_changed {
+        let idx_arc = state.local_lyrics.clone();
+        let app_c = app.clone();
+        let sec_c = state.security.clone();
+        let snap_c = state.snapshot.clone();
+        let conn_c = state.connected.clone();
+        let pause_c = state.sharing_paused.clone();
+        let mic_c = state.mic_muted.clone();
+        let sleep_c = state.sleep_timer_end_epoch.clone();
+        let set_c = state.settings.clone();
+        let dstat_c = state.discord_status.clone();
+        let ustat_c = state.usb_status.clone();
+        let fw_c = state.firewall_status.clone();
+        let res_c = state.resource_usage.clone();
+        let w_c = state.weather.clone();
+        let logs_c = state.logs.clone();
+        let tray_c = state.tray_handles.clone();
+        let bcast_c = state.broadcast_tx.clone();
+        tauri::async_runtime::spawn(async move {
+            let idx_for_build = idx_arc.clone();
+            let count = tokio::task::spawn_blocking(move || {
+                idx_for_build
+                    .write()
+                    .map(|mut guard| guard.rebuild(&cleaned_folders))
+                    .unwrap_or(0)
+            })
+            .await
+            .unwrap_or(0);
+            push_log(&logs_c, "info", format!("Indexed {count} local audio/LRC files"));
+
+            let cur_track = snap_c.read().await.track.clone();
+            if let Some(ServerMessage::Track { id, title, artist, .. }) = cur_track {
+                if !title.trim().is_empty() {
+                    let app_n = app_c.clone();
+                    let sec_n = sec_c.clone();
+                    let snap_n = snap_c.clone();
+                    let conn_n = conn_c.clone();
+                    let pause_n = pause_c.clone();
+                    let mic_n = mic_c.clone();
+                    let sleep_n = sleep_c.clone();
+                    let set_n = set_c.clone();
+                    let dstat_n = dstat_c.clone();
+                    let ustat_n = ustat_c.clone();
+                    let fw_n = fw_c.clone();
+                    let idx_n = idx_arc.clone();
+                    let res_n = res_c.clone();
+                    let w_n = w_c.clone();
+                    let logs_n = logs_c.clone();
+                    let tray_n = tray_c.clone();
+                    let notify_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                        emit_state_async(
+                            app_n.clone(), sec_n.clone(), snap_n.clone(), conn_n.clone(),
+                            pause_n.clone(), mic_n.clone(), sleep_n.clone(), set_n.clone(),
+                            dstat_n.clone(), ustat_n.clone(), fw_n.clone(), idx_n.clone(),
+                            res_n.clone(), w_n.clone(), logs_n.clone(), tray_n.clone(),
+                        );
+                    });
+                    spawn_local_lyrics_lookup(
+                        id, title, artist, idx_arc.clone(), snap_c.clone(), set_c.clone(),
+                        bcast_c, notify_cb,
+                    );
+                }
+            }
+
+            emit_state_async(
+                app_c, sec_c, snap_c, conn_c, pause_c, mic_c, sleep_c, set_c, dstat_c, ustat_c,
+                fw_c, idx_arc, res_c, w_c, logs_c, tray_c,
+            );
+        });
+    }
+
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+fn minimize_window(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.minimize();
+    }
+}
+
+#[tauri::command]
+fn toggle_maximize_window(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_maximized().unwrap_or(false) {
+            let _ = w.unmaximize();
+        } else {
+            let _ = w.maximize();
+        }
+    }
+}
+
+#[tauri::command]
+fn close_or_hide_window(app: AppHandle, state: State<'_, AppState>) {
+    let close_to_tray = state
+        .settings
+        .read()
+        .map(|g| g.close_to_tray)
+        .unwrap_or(true);
+    if close_to_tray {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+    } else {
+        app.exit(0);
+    }
+}
+
+fn main() {
+    let (sec_state, tls_config) =
+        SecurityState::load_or_init().expect("Failed to initialize Solenne TLS/Security");
+    let cert_fp = sec_state.cert_fp.clone();
+    let mdns_daemon = start_mdns(&cert_fp);
+
     let security = Arc::new(Mutex::new(sec_state));
     let snapshot = Arc::new(RwLock::new(MediaSnapshot::default()));
+    let connected = Arc::new(RwLock::new(Vec::<ConnectedDevice>::new()));
+    let sharing_paused = Arc::new(AtomicBool::new(false));
+    let mic_muted = Arc::new(AtomicBool::new(false));
+    let sleep_timer_end_epoch = Arc::new(AtomicU64::new(0));
+    let loaded_settings = PcSettings::load();
+    let media_filter = Arc::new(StdRwLock::new(MediaFilterConfig {
+        pinned_source: loaded_settings.media_source_mode.clone(),
+        ignored_apps: loaded_settings.ignored_apps.clone(),
+    }));
+    let settings = Arc::new(StdRwLock::new(loaded_settings.clone()));
+    let discord_status = Arc::new(StdRwLock::new(String::from("Off")));
+    let usb_status = Arc::new(StdRwLock::new(String::from("Idle")));
+    let firewall_status = Arc::new(StdRwLock::new(String::from("Not checked")));
+    let local_lyrics = Arc::new(StdRwLock::new(LocalLyricsIndex::default()));
+    let resource_usage = Arc::new(StdRwLock::new(ResourceUsage::default()));
+    let weather = Arc::new(StdRwLock::new(WeatherData::default()));
+    let logs = Arc::new(StdRwLock::new(Vec::<LogEntry>::new()));
+    push_log(&logs, "info", "Solenne PC v6.0 started");
 
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ServerMessage>();
     let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(64);
     let (media_cmd_tx, media_cmd_rx) = mpsc::unbounded_channel::<MediaCommand>();
-    let audio_cmd_tx = spawn_audio_thread(event_tx.clone());
+    let (deck_cmd_tx, mut deck_cmd_rx) = mpsc::unbounded_channel::<PhoneDeckCommand>();
 
-    let bcast_clone = broadcast_tx.clone();
-    let snap_bcast = snapshot.clone();
-    tokio::spawn(async move {
-        while let Some(msg) = event_rx.recv().await {
-            if matches!(msg, ServerMessage::Volume { .. }) {
-                snap_bcast.write().await.volume = Some(msg.clone());
-            }
-            let _ = bcast_clone.send(msg);
-        }
-    });
+    tauri::Builder::default()
+        .setup(move |app| {
+            let app_handle = app.handle().clone();
 
-    let snap_media = snapshot.clone();
-    tokio::spawn(async move {
-        if let Err(e) = run_media_loop(event_tx, snap_media, media_cmd_rx).await {
-            eprintln!("[Media] Loop error: {e}");
-        }
-    });
-
-    let sec_srv = security.clone();
-    let snap_srv = snapshot.clone();
-    tokio::spawn(async move {
-        if let Err(e) = run_ws_server(
-            tls_config,
-            sec_srv,
-            snap_srv,
-            broadcast_tx,
-            media_cmd_tx,
-            audio_cmd_tx,
-        )
-        .await
-        {
-            eprintln!("[Server] Fatal error: {e}");
-        }
-    });
-
-    println!("Type 'pair' and press Enter to generate a 6-digit pairing code (Ctrl+C to exit).");
-
-    let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    loop {
-        tokio::select! {
-            Ok(Some(line)) = stdin.next_line() => {
-                if line.trim().eq_ignore_ascii_case("pair") {
-                    let code = security.lock().await.generate_pairing_code();
-                    println!("\n>>> PAIRING CODE (valid 2 min): {code} <<<\n");
+            if let Some(window) = app.get_webview_window("main") {
+                apply_window_theme(&window, &loaded_settings.theme_mode, loaded_settings.glass_tint);
+                if loaded_settings.start_hidden {
+                    let _ = window.hide();
                 }
-            }
-            _ = tokio::signal::ctrl_c() => {
-                println!("Shutting down...");
-                break;
-            }
-        }
-    }
 
-    Ok(())
+                let win_for_close = window.clone();
+                let set_for_close = settings.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        let hide = set_for_close.read().map(|g| g.close_to_tray).unwrap_or(true);
+                        if hide {
+                            api.prevent_close();
+                            let _ = win_for_close.hide();
+                        }
+                    }
+                });
+            }
+
+            // Rich Native Windows System Tray Menu
+            let status_item = MenuItem::with_id(app, "status", "○ Disconnected", false, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let show_item = MenuItem::with_id(app, "show", "Open Solenne", true, None::<&str>)?;
+            let pair_item = MenuItem::with_id(app, "pair", "Pair Device", true, None::<&str>)?;
+            let prof_music = CheckMenuItem::with_id(app, "prof_music", "Music", true, loaded_settings.active_profile == "Music", None::<&str>)?;
+            let prof_study = CheckMenuItem::with_id(app, "prof_study", "Study", true, loaded_settings.active_profile == "Study", None::<&str>)?;
+            let prof_gaming = CheckMenuItem::with_id(app, "prof_gaming", "Gaming", true, loaded_settings.active_profile == "Gaming", None::<&str>)?;
+            let profile_submenu = Submenu::with_items(app, "Switch Profile", true, &[&prof_music, &prof_study, &prof_gaming])?;
+            let pause_item = MenuItem::with_id(app, "pause", "Pause Sharing", true, None::<&str>)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Solenne", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(
+                app,
+                &[&status_item, &sep1, &show_item, &pair_item, &profile_submenu, &pause_item, &sep2, &quit_item],
+            )?;
+
+            let tray_handles = Arc::new(TrayHandles {
+                status_item,
+                pause_item,
+                prof_music,
+                prof_study,
+                prof_gaming,
+            });
+
+            let notify_ui: Arc<dyn Fn() + Send + Sync> = {
+                let app_c = app_handle.clone();
+                let sec_c = security.clone();
+                let snap_c = snapshot.clone();
+                let conn_c = connected.clone();
+                let pause_c = sharing_paused.clone();
+                let mic_c = mic_muted.clone();
+                let sleep_c = sleep_timer_end_epoch.clone();
+                let set_c = settings.clone();
+                let dstat_c = discord_status.clone();
+                let ustat_c = usb_status.clone();
+                let fw_c = firewall_status.clone();
+                let lyr_c = local_lyrics.clone();
+                let res_c = resource_usage.clone();
+                let w_c = weather.clone();
+                let logs_c = logs.clone();
+                let tray_c = tray_handles.clone();
+                Arc::new(move || {
+                    emit_state_async(
+                        app_c.clone(), sec_c.clone(), snap_c.clone(), conn_c.clone(),
+                        pause_c.clone(), mic_c.clone(), sleep_c.clone(), set_c.clone(),
+                        dstat_c.clone(), ustat_c.clone(), fw_c.clone(), lyr_c.clone(),
+                        res_c.clone(), w_c.clone(), logs_c.clone(), tray_c.clone(),
+                    );
+                })
+            };
+
+            let audio_cmd_tx = spawn_audio_thread(
+                event_tx.clone(),
+                mic_muted.clone(),
+                notify_ui.clone(),
+            );
+
+            let sec_tray = security.clone();
+            let set_tray = settings.clone();
+            let pause_tray = sharing_paused.clone();
+            let logs_tray = logs.clone();
+            let notify_tray = notify_ui.clone();
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .tooltip("Solenne PC")
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "pair" => {
+                        let sec_c = sec_tray.clone();
+                        let logs_c = logs_tray.clone();
+                        let notify_c = notify_tray.clone();
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            { let mut s = sec_c.lock().await; let _ = s.generate_pairing_code(); }
+                            push_log(&logs_c, "info", "Generated pairing code from tray");
+                            notify_c();
+                            let _ = app_c.emit("solenne://navigate", "devices");
+                        });
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "prof_music" | "prof_study" | "prof_gaming" => {
+                        let next_prof = match event.id.as_ref() {
+                            "prof_study" => "Study",
+                            "prof_gaming" => "Gaming",
+                            _ => "Music",
+                        };
+                        if let Ok(mut g) = set_tray.write() {
+                            g.active_profile = next_prof.to_string();
+                            g.save();
+                        }
+                        push_log(&logs_tray, "info", format!("Switched profile to {next_prof} (tray)"));
+                        notify_tray();
+                    }
+                    "pause" => {
+                        let next = !pause_tray.load(Ordering::Relaxed);
+                        pause_tray.store(next, Ordering::Relaxed);
+                        push_log(&logs_tray, "info", if next { "Paused sharing (tray)" } else { "Resumed sharing (tray)" });
+                        notify_tray();
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder.build(app)?;
+
+            // Background startup scan of local music folders
+            {
+                let idx_boot = local_lyrics.clone();
+                let folders_boot = loaded_settings.music_folders.clone();
+                let logs_boot = logs.clone();
+                let notify_boot = notify_ui.clone();
+                tauri::async_runtime::spawn(async move {
+                    let count = tokio::task::spawn_blocking(move || {
+                        idx_boot.write().map(|mut g| g.rebuild(&folders_boot)).unwrap_or(0)
+                    })
+                    .await
+                    .unwrap_or(0);
+                    push_log(&logs_boot, "info", format!("Indexed {count} local audio/LRC files"));
+                    notify_boot();
+                });
+            }
+
+            // Sleep timer watchdog (checks once per second when active)
+            {
+                let sleep_watch = sleep_timer_end_epoch.clone();
+                let snap_watch = snapshot.clone();
+                let media_watch = media_cmd_tx.clone();
+                let logs_watch = logs.clone();
+                let notify_watch = notify_ui.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
+                    loop {
+                        interval.tick().await;
+                        let end_ts = sleep_watch.load(Ordering::Relaxed);
+                        if end_ts == 0 {
+                            continue;
+                        }
+                        if now_unix_secs() >= end_ts {
+                            sleep_watch.store(0, Ordering::Relaxed);
+                            let playing = matches!(
+                                &snap_watch.read().await.playback,
+                                Some(ServerMessage::Playback { state, .. }) if state == "playing"
+                            );
+                            if playing {
+                                let _ = media_watch.send(MediaCommand::PlayPause);
+                            }
+                            push_log(&logs_watch, "info", "Sleep timer finished — paused playback");
+                            notify_watch();
+                        }
+                    }
+                });
+            }
+
+            // 2s Live PC System Telemetry Sampler (CPU, GPU, RAM, Thermals, Network, Drives, Monitors)
+            {
+                let snap_tel = snapshot.clone();
+                let bcast_tel = broadcast_tx.clone();
+                let logs_tel = logs.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut collector = tokio::task::spawn_blocking(system_telemetry::FullTelemetryCollector::new)
+                        .await
+                        .ok();
+                    let mut last_windows: Vec<protocol::WindowItem> = Vec::new();
+                    let mut clip_history: Vec<ClipboardEntry> = Vec::new();
+                    let mut last_notif_len: usize = 0;
+                    let mut tick: u64 = 0;
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+                    loop {
+                        interval.tick().await;
+                        tick = tick.wrapping_add(1);
+
+                        // Sample CPU/GPU/RAM/Net/Drives/Monitors on blocking pool
+                        if let Some(mut col) = collector.take() {
+                            let (col_back, stats_msg) = tokio::task::spawn_blocking(move || {
+                                let msg = col.sample_message();
+                                (col, msg)
+                            })
+                            .await
+                            .unwrap_or_else(|_| (system_telemetry::FullTelemetryCollector::new(), ServerMessage::Pong { client_ts_ms: 0, server_ts_ms: 0 }));
+                            collector = Some(col_back);
+                            if matches!(stats_msg, ServerMessage::SystemStats { .. }) {
+                                snap_tel.write().await.system_stats = Some(stats_msg.clone());
+                                let _ = bcast_tel.send(stats_msg);
+                            }
+                        }
+
+                        // Every 4s: refresh open windows + clipboard + notification feed
+                        if tick % 2 == 1 {
+                            let (wins, clip_opt) = tokio::task::spawn_blocking(|| {
+                                (
+                                    system_telemetry::list_open_windows(),
+                                    system_telemetry::read_pc_clipboard_text(),
+                                )
+                            })
+                            .await
+                            .unwrap_or_default();
+
+                            if wins != last_windows {
+                                last_windows = wins.clone();
+                                let msg = ServerMessage::WindowsList { windows: wins };
+                                snap_tel.write().await.windows_list = Some(msg.clone());
+                                let _ = bcast_tel.send(msg);
+                            }
+
+                            if let Some(txt) = clip_opt {
+                                if system_telemetry::push_clipboard_history(&mut clip_history, txt) {
+                                    let msg = ServerMessage::ClipboardSync {
+                                        items: clip_history.clone(),
+                                    };
+                                    snap_tel.write().await.clipboard_sync = Some(msg.clone());
+                                    let _ = bcast_tel.send(msg);
+                                }
+                            }
+
+                            let notif_items: Vec<NotificationItem> = logs_tel
+                                .read()
+                                .map(|g| {
+                                    g.iter()
+                                        .rev()
+                                        .take(15)
+                                        .map(|e| NotificationItem {
+                                            title: if e.level == "warn" {
+                                                "Warning".into()
+                                            } else {
+                                                "Solenne PC".into()
+                                            },
+                                            body: e.message.clone(),
+                                            ts_ms: e.ts_ms,
+                                            level: e.level.clone(),
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if notif_items.len() != last_notif_len || tick == 1 {
+                                last_notif_len = notif_items.len();
+                                let msg = ServerMessage::NotificationFeed { items: notif_items };
+                                snap_tel.write().await.notification_feed = Some(msg.clone());
+                                let _ = bcast_tel.send(msg);
+                            }
+                        }
+                    }
+                });
+            }
+
+            // 1s Live App Resource Usage Sampler (emits lightweight solenne://metrics)
+            {
+                let res_m = resource_usage.clone();
+                let app_m = app_handle.clone();
+                std::thread::spawn(move || {
+                    let mut sampler = ProcessMetricsSampler::new();
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        let usage = sampler.sample();
+                        if let Ok(mut g) = res_m.write() {
+                            *g = usage.clone();
+                        }
+                        let _ = app_m.emit("solenne://metrics", usage);
+                    }
+                });
+            }
+
+            // Seed initial Deck & Clock/Weather snapshot + startup live weather fetch
+            {
+                let snap_seed = snapshot.clone();
+                let set_seed = settings.clone();
+                let w_boot = weather.clone();
+                let bcast_boot = broadcast_tx.clone();
+                let city_boot = loaded_settings.weather_city.clone();
+                let notify_w = notify_ui.clone();
+                tauri::async_runtime::spawn(async move {
+                    let deck_msg = set_seed.read().ok().map(|cur_s| build_deck_sync_msg(&cur_s));
+                    if let Some(deck_msg) = deck_msg {
+                        snap_seed.write().await.deck_sync = Some(deck_msg);
+                    }
+                    let fetched = tokio::task::spawn_blocking(move || fetch_weather(&city_boot))
+                        .await
+                        .unwrap_or_default();
+                    if let Ok(mut g) = w_boot.write() {
+                        *g = fetched.clone();
+                    }
+                    let cw_msg = set_seed.read().ok().map(|cur_s| build_clock_weather_msg(&cur_s, &fetched));
+                    if let Some(cw_msg) = cw_msg {
+                        snap_seed.write().await.clock_weather = Some(cw_msg.clone());
+                        let _ = bcast_boot.send(cw_msg);
+                    }
+                    notify_w();
+                });
+            }
+
+            // Phone Touch Deck command executor
+            {
+                let set_deck = settings.clone();
+                let audio_deck = audio_cmd_tx.clone();
+                let logs_deck = logs.clone();
+                let snap_deck = snapshot.clone();
+                let bcast_deck = broadcast_tx.clone();
+                let notify_deck = notify_ui.clone();
+                tauri::async_runtime::spawn(async move {
+                    while let Some(cmd) = deck_cmd_rx.recv().await {
+                        match cmd {
+                            PhoneDeckCommand::Trigger { button_id, confirmed } => {
+                                let cur = set_deck.read().map(|g| g.clone()).unwrap_or_default();
+                                if let Err(err) = execute_deck_action_core(
+                                    &button_id,
+                                    confirmed,
+                                    &cur,
+                                    &audio_deck,
+                                    &logs_deck,
+                                ) {
+                                    push_log(&logs_deck, "warn", format!("Phone Deck: {err}"));
+                                }
+                                notify_deck();
+                            }
+                            PhoneDeckCommand::SetProfile(profile) => {
+                                let clean = profile.trim().to_string();
+                                if !clean.is_empty() {
+                                    let deck_msg = if let Ok(mut g) = set_deck.write() {
+                                        g.active_profile = clean.clone();
+                                        g.save();
+                                        Some(build_deck_sync_msg(&g))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(msg) = deck_msg {
+                                        snap_deck.write().await.deck_sync = Some(msg.clone());
+                                        let _ = bcast_deck.send(msg);
+                                    }
+                                    push_log(&logs_deck, "info", format!("Phone switched active profile to {clean}"));
+                                    notify_deck();
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Optional USB ADB Auto-Bridge loop
+            {
+                let set_usb = settings.clone();
+                let ustat_usb = usb_status.clone();
+                let notify_usb = notify_ui.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+                    loop {
+                        interval.tick().await;
+                        let (enabled, adb_bin) = set_usb
+                            .read()
+                            .map(|g| (g.usb_auto_bridge, g.adb_path.clone()))
+                            .unwrap_or((false, "adb".into()));
+                        if !enabled {
+                            continue;
+                        }
+                        let res = tokio::task::spawn_blocking(move || run_adb_reverse(&adb_bin, WS_PORT))
+                            .await
+                            .ok();
+                        if let Some(Ok(msg)) = res {
+                            let mut changed = false;
+                            if let Ok(mut g) = ustat_usb.write() {
+                                if *g != msg {
+                                    *g = msg;
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                notify_usb();
+                            }
+                        }
+                    }
+                });
+            }
+
+            let discord_tx = spawn_discord_rpc_thread(
+                loaded_settings.discord_rpc_enabled,
+                loaded_settings.discord_client_id.clone(),
+                discord_status.clone(),
+                notify_ui.clone(),
+            );
+
+            // Native Windows Global Hotkeys (Open Window, Pair Device, Pause Sharing)
+            let hotkey_tx = {
+                let app_hk = app_handle.clone();
+                let sec_hk = security.clone();
+                let pause_hk = sharing_paused.clone();
+                let logs_hk = logs.clone();
+                let notify_hk = notify_ui.clone();
+                let init_hk = HotkeyConfig {
+                    open: loaded_settings.hotkey_open.clone(),
+                    pair: loaded_settings.hotkey_pair.clone(),
+                    pause: loaded_settings.hotkey_pause.clone(),
+                };
+                spawn_hotkey_thread(init_hk, move |action| match action {
+                    HotkeyAction::OpenWindow => {
+                        if let Some(w) = app_hk.get_webview_window("main") {
+                            if w.is_visible().unwrap_or(false) {
+                                let _ = w.hide();
+                            } else {
+                                let _ = w.show();
+                                let _ = w.unminimize();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    }
+                    HotkeyAction::PairDevice => {
+                        if let Some(w) = app_hk.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                        let _ = app_hk.emit("solenne://navigate", "devices");
+                        let sec_p = sec_hk.clone();
+                        let logs_p = logs_hk.clone();
+                        let notify_p = notify_hk.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let (code, _) = sec_p.lock().await.generate_pairing_code();
+                            push_log(&logs_p, "info", format!("Pairing code {code} (hotkey)"));
+                            notify_p();
+                        });
+                    }
+                    HotkeyAction::TogglePause => {
+                        let next = !pause_hk.load(Ordering::Relaxed);
+                        pause_hk.store(next, Ordering::Relaxed);
+                        push_log(
+                            &logs_hk,
+                            "info",
+                            if next { "Paused sharing (hotkey)" } else { "Resumed sharing (hotkey)" },
+                        );
+                        notify_hk();
+                    }
+                })
+            };
+
+            app.manage(AppState {
+                security: security.clone(),
+                snapshot: snapshot.clone(),
+                connected: connected.clone(),
+                sharing_paused: sharing_paused.clone(),
+                mic_muted: mic_muted.clone(),
+                sleep_timer_end_epoch: sleep_timer_end_epoch.clone(),
+                settings: settings.clone(),
+                media_filter: media_filter.clone(),
+                discord_status: discord_status.clone(),
+                usb_status: usb_status.clone(),
+                firewall_status: firewall_status.clone(),
+                local_lyrics: local_lyrics.clone(),
+                resource_usage: resource_usage.clone(),
+                weather: weather.clone(),
+                logs: logs.clone(),
+                tray_handles: tray_handles.clone(),
+                broadcast_tx: broadcast_tx.clone(),
+                media_cmd_tx: media_cmd_tx.clone(),
+                audio_cmd_tx: audio_cmd_tx.clone(),
+                discord_tx: discord_tx.clone(),
+                hotkey_tx,
+                _mdns: mdns_daemon,
+            });
+
+            // 1. Event bridge
+            {
+                let bcast_clone = broadcast_tx.clone();
+                let snap_bcast = snapshot.clone();
+                let set_bcast = settings.clone();
+                let notify_c = notify_ui.clone();
+                let discord_c = discord_tx.clone();
+                let lyr_c = local_lyrics.clone();
+                tauri::async_runtime::spawn(async move {
+                    while let Some(msg) = event_rx.recv().await {
+                        let is_media_evt = matches!(
+                            msg,
+                            ServerMessage::Track { .. } | ServerMessage::Playback { .. }
+                        );
+                        let is_private_media = matches!(
+                            msg,
+                            ServerMessage::Track { .. }
+                                | ServerMessage::ArtworkThumb { .. }
+                                | ServerMessage::LocalLyrics { .. }
+                        );
+                        let track_for_local_lyrics = match &msg {
+                            ServerMessage::Track { id, title, artist, .. } => {
+                                Some((id.clone(), title.clone(), artist.clone()))
+                            }
+                            _ => None,
+                        };
+                        if matches!(msg, ServerMessage::Volume { .. }) {
+                            snap_bcast.write().await.volume = Some(msg.clone());
+                        }
+                        if matches!(msg, ServerMessage::AudioMixer { .. }) {
+                            snap_bcast.write().await.audio_mixer = Some(msg.clone());
+                        }
+                        if track_for_local_lyrics.is_some() {
+                            snap_bcast.write().await.local_lyrics = None;
+                        }
+                        let share = set_bcast.read().map(|g| g.share_song_info).unwrap_or(true);
+                        if share || !is_private_media {
+                            let _ = bcast_clone.send(msg);
+                        }
+                        if let Some((id, title, artist)) = track_for_local_lyrics {
+                            if !title.trim().is_empty() {
+                                spawn_local_lyrics_lookup(
+                                    id, title, artist, lyr_c.clone(), snap_bcast.clone(),
+                                    set_bcast.clone(), bcast_clone.clone(), notify_c.clone(),
+                                );
+                            }
+                        }
+                        if is_media_evt {
+                            let cur_snap = snap_bcast.read().await.clone();
+                            sync_discord_from_snapshot(&cur_snap, &discord_c);
+                        }
+                        notify_c();
+                    }
+                });
+            }
+
+            // 2. Windows GSMTC Media Loop
+            {
+                let snap_media = snapshot.clone();
+                let filter_media = media_filter.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = run_media_loop(event_tx, snap_media, filter_media, media_cmd_rx).await {
+                        eprintln!("[Media] Loop error: {e}");
+                    }
+                });
+            }
+
+            // 3. TLS WebSocket Server
+            {
+                let sec_srv = security.clone();
+                let snap_srv = snapshot.clone();
+                let conn_srv = connected.clone();
+                let pause_srv = sharing_paused.clone();
+                let set_dock = settings.clone();
+                let media_dock = media_cmd_tx.clone();
+                let audio_dock = audio_cmd_tx.clone();
+                let logs_dock = logs.clone();
+                let app_dock = app_handle.clone();
+                let notify_c = notify_ui.clone();
+
+                let on_clients_changed: Arc<dyn Fn(Option<bool>) + Send + Sync> =
+                    Arc::new(move |dock_evt| {
+                        if let Some(is_connect) = dock_evt {
+                            let cur = set_dock.read().map(|g| g.clone()).unwrap_or_default();
+                            if is_connect {
+                                push_log(&logs_dock, "info", "Phone connected");
+                                if cur.notify_connected {
+                                    let _ = app_dock.emit("solenne://toast", "Phone connected");
+                                }
+                                match cur.on_connect_action.as_str() {
+                                    "profile_music" => {
+                                        if let Ok(mut g) = set_dock.write() {
+                                            g.active_profile = "Music".into();
+                                            g.save();
+                                        }
+                                    }
+                                    "vol_50" => { let _ = audio_dock.send(AudioCommand::SetMaster(50)); }
+                                    _ => {}
+                                }
+                            } else {
+                                push_log(&logs_dock, "info", "Phone disconnected");
+                                if cur.notify_disconnected {
+                                    let _ = app_dock.emit("solenne://toast", "Phone disconnected");
+                                }
+                                match cur.on_disconnect_action.as_str() {
+                                    "pause_media" => { let _ = media_dock.send(MediaCommand::PlayPause); }
+                                    "mute_audio" => { let _ = audio_dock.send(AudioCommand::ToggleMute); }
+                                    "lock_pc" => lock_windows_workstation(),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        notify_c();
+                    });
+
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = run_ws_server(
+                        tls_config, sec_srv, snap_srv, conn_srv, pause_srv, on_clients_changed,
+                        broadcast_tx, media_cmd_tx, audio_cmd_tx, deck_cmd_tx,
+                    )
+                    .await
+                    {
+                        eprintln!("[Server] Fatal error: {e}");
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_ui_state,
+            generate_pair_code,
+            rename_device,
+            revoke_device,
+            toggle_sharing_paused,
+            set_theme_mode,
+            set_glass_tint,
+            set_active_profile,
+            set_sleep_timer,
+            rescan_local_lyrics,
+            check_firewall,
+            open_data_folder,
+            export_settings_json,
+            import_settings_json,
+            reset_settings_defaults,
+            bridge_usb_now,
+            clear_logs,
+            media_command,
+            set_volume,
+            toggle_mute,
+            toggle_mic_mute,
+            set_app_volume,
+            toggle_app_mute,
+            refresh_weather,
+            execute_deck_action,
+            update_pc_settings,
+            minimize_window,
+            toggle_maximize_window,
+            close_or_hide_window,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Error running Solenne PC");
 }

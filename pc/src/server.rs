@@ -2,9 +2,14 @@ use crate::audio::AudioCommand;
 use crate::media::{MediaCommand, MediaSnapshot};
 use crate::protocol::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
 use crate::security::{is_private_or_loopback, SecurityState};
+use crate::system_telemetry;
 use futures_util::{SinkExt, StreamExt};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
+use serde::Serialize;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 use std::sync::{mpsc as std_mpsc, Arc};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpStream};
@@ -13,6 +18,23 @@ use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 pub const WS_PORT: u16 = 9443;
+
+#[derive(Debug, Clone)]
+pub enum PhoneDeckCommand {
+    Trigger { button_id: String, confirmed: bool },
+    SetProfile(String),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectedDevice {
+    #[serde(skip)]
+    pub conn_id: u64,
+    pub name: String,
+    pub ip: String,
+    pub connection_type: String, // "USB" | "Wi-Fi"
+    pub battery_pct: Option<u8>,
+    pub battery_charging: Option<bool>,
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -44,13 +66,18 @@ pub fn start_mdns(cert_fp: &str) -> Option<ServiceDaemon> {
     Some(mdns)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_ws_server(
     tls_config: Arc<rustls::ServerConfig>,
     security: Arc<Mutex<SecurityState>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
+    connected: Arc<RwLock<Vec<ConnectedDevice>>>,
+    sharing_paused: Arc<AtomicBool>,
+    on_clients_changed: Arc<dyn Fn(Option<bool>) + Send + Sync>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
+    deck_cmd_tx: mpsc::UnboundedSender<PhoneDeckCommand>,
 ) -> std::io::Result<()> {
     let addr = format!("0.0.0.0:{WS_PORT}");
     let listener = TcpListener::bind(&addr).await?;
@@ -75,23 +102,47 @@ pub async fn run_ws_server(
         let acceptor = acceptor.clone();
         let security = security.clone();
         let snapshot = snapshot.clone();
+        let connected = connected.clone();
+        let sharing_paused = sharing_paused.clone();
+        let on_clients_changed = on_clients_changed.clone();
         let rx = broadcast_tx.subscribe();
         let media_cmd_tx = media_cmd_tx.clone();
         let audio_cmd_tx = audio_cmd_tx.clone();
+        let deck_cmd_tx = deck_cmd_tx.clone();
 
         tokio::spawn(async move {
-            if let Err(e) = handle_client(
+            let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
+            let res = handle_client(
+                conn_id,
                 stream,
                 peer,
                 acceptor,
                 security,
                 snapshot,
+                connected.clone(),
+                sharing_paused,
+                on_clients_changed.clone(),
                 rx,
                 media_cmd_tx,
                 audio_cmd_tx,
+                deck_cmd_tx,
             )
-            .await
+            .await;
+
+            // Remove ONLY this specific socket's entry (never clobber a newer reconnect from the same IP!)
             {
+                let mut list = connected.write().await;
+                let before = list.len();
+                list.retain(|d| d.conn_id != conn_id);
+                let after = list.len();
+                if after != before {
+                    drop(list);
+                    let disconnected_all = if after == 0 { Some(false) } else { None };
+                    on_clients_changed(disconnected_all);
+                }
+            }
+
+            if let Err(e) = res {
                 eprintln!("[Client {peer}] disconnected: {e}");
             }
         });
@@ -100,14 +151,19 @@ pub async fn run_ws_server(
 
 #[allow(clippy::too_many_arguments)]
 async fn handle_client(
+    conn_id: u64,
     stream: TcpStream,
     peer: SocketAddr,
     acceptor: TlsAcceptor,
     security: Arc<Mutex<SecurityState>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
+    connected: Arc<RwLock<Vec<ConnectedDevice>>>,
+    sharing_paused: Arc<AtomicBool>,
+    on_clients_changed: Arc<dyn Fn(Option<bool>) + Send + Sync>,
     mut broadcast_rx: broadcast::Receiver<ServerMessage>,
     media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
+    deck_cmd_tx: mpsc::UnboundedSender<PhoneDeckCommand>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let tls_stream = acceptor.accept(stream).await?;
     let mut ws = tokio_tungstenite::accept_async(tls_stream).await?;
@@ -126,6 +182,12 @@ async fn handle_client(
     ws.send(Message::Text(hello.into())).await?;
 
     let mut authed = false;
+    let peer_ip = peer.ip().to_string();
+    let conn_type = if peer.ip().is_loopback() {
+        "USB".to_string()
+    } else {
+        "Wi-Fi".to_string()
+    };
 
     loop {
         tokio::select! {
@@ -142,10 +204,26 @@ async fn handle_client(
                             match res {
                                 Ok(token) => {
                                     authed = true;
-                                    println!("[Pair] Paired device '{device_name}' ({peer})");
+                                    let was_empty = {
+                                        let mut list = connected.write().await;
+                                        let empty = list.is_empty();
+                                        list.retain(|d| d.conn_id != conn_id);
+                                        list.push(ConnectedDevice {
+                                            conn_id,
+                                            name: device_name.clone(),
+                                            ip: peer_ip.clone(),
+                                            connection_type: conn_type.clone(),
+                                            battery_pct: None,
+                                            battery_charging: None,
+                                        });
+                                        empty
+                                    };
+                                    on_clients_changed(if was_empty { Some(true) } else { None });
                                     let reply = serde_json::to_string(&ServerMessage::PairOk { token })?;
                                     ws.send(Message::Text(reply.into())).await?;
-                                    send_initial_snapshot(&mut ws, &snapshot).await?;
+                                    if !sharing_paused.load(Ordering::Relaxed) {
+                                        send_initial_snapshot(&mut ws, &snapshot).await?;
+                                    }
                                 }
                                 Err(err_msg) => {
                                     let reply = serde_json::to_string(&ServerMessage::Error {
@@ -157,13 +235,37 @@ async fn handle_client(
                             }
                         }
                         Ok(ClientMessage::Auth { token }) => {
-                            let ok = security.lock().await.is_valid_token(&token);
-                            if ok {
+                            let dev_name = {
+                                let mut sec = security.lock().await;
+                                if sec.is_valid_token(&token) {
+                                    sec.touch_device(&token);
+                                    Some(sec.device_name_for_token(&token).unwrap_or_else(|| "Android".into()))
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(name) = dev_name {
                                 authed = true;
-                                println!("[Auth] Connected {peer}");
+                                let was_empty = {
+                                    let mut list = connected.write().await;
+                                    let empty = list.is_empty();
+                                    list.retain(|d| d.conn_id != conn_id);
+                                    list.push(ConnectedDevice {
+                                        conn_id,
+                                        name,
+                                        ip: peer_ip.clone(),
+                                        connection_type: conn_type.clone(),
+                                        battery_pct: None,
+                                        battery_charging: None,
+                                    });
+                                    empty
+                                };
+                                on_clients_changed(if was_empty { Some(true) } else { None });
                                 let ack = serde_json::to_string(&ServerMessage::Ack { ref_type: "auth".into() })?;
                                 ws.send(Message::Text(ack.into())).await?;
-                                send_initial_snapshot(&mut ws, &snapshot).await?;
+                                if !sharing_paused.load(Ordering::Relaxed) {
+                                    send_initial_snapshot(&mut ws, &snapshot).await?;
+                                }
                             } else {
                                 let err = serde_json::to_string(&ServerMessage::Error {
                                     code: "unauthorized".into(),
@@ -205,6 +307,105 @@ async fn handle_client(
                                     .map(|d| audio_cmd_tx.send(AudioCommand::StepMaster(d.clamp(-50, 50) as i8)).is_ok())
                                     .unwrap_or(false),
                                 "volume_toggle_mute" => audio_cmd_tx.send(AudioCommand::ToggleMute).is_ok(),
+                                "mic_toggle_mute" => audio_cmd_tx.send(AudioCommand::ToggleMicMute).is_ok(),
+                                "app_volume_set" => value
+                                    .as_ref()
+                                    .and_then(|v| {
+                                        let app_id = v.get("id")?.as_str()?.to_string();
+                                        let vol = v.get("volume")?.as_u64()?.min(100) as u8;
+                                        Some(
+                                            audio_cmd_tx
+                                                .send(AudioCommand::SetAppVolume {
+                                                    id: app_id,
+                                                    volume: vol,
+                                                })
+                                                .is_ok(),
+                                        )
+                                    })
+                                    .unwrap_or(false),
+                                "app_toggle_mute" => value
+                                    .as_ref()
+                                    .and_then(|v| {
+                                        v.as_str()
+                                            .or_else(|| v.get("id").and_then(|x| x.as_str()))
+                                            .map(|s| s.to_string())
+                                    })
+                                    .map(|app_id| {
+                                        audio_cmd_tx
+                                            .send(AudioCommand::ToggleAppMute { id: app_id })
+                                            .is_ok()
+                                    })
+                                    .unwrap_or(false),
+                                "deck_trigger" => value
+                                    .as_ref()
+                                    .and_then(|v| {
+                                        if let Some(s) = v.as_str() {
+                                            Some((s.to_string(), false))
+                                        } else {
+                                            let bid = v.get("button_id")?.as_str()?.to_string();
+                                            let conf = v
+                                                .get("confirmed")
+                                                .and_then(|c| c.as_bool())
+                                                .unwrap_or(false);
+                                            Some((bid, conf))
+                                        }
+                                    })
+                                    .map(|(button_id, confirmed)| {
+                                        deck_cmd_tx
+                                            .send(PhoneDeckCommand::Trigger {
+                                                button_id,
+                                                confirmed,
+                                            })
+                                            .is_ok()
+                                    })
+                                    .unwrap_or(false),
+                                "deck_set_profile" => value
+                                    .as_ref()
+                                    .and_then(|v| {
+                                        v.as_str()
+                                            .or_else(|| v.get("profile").and_then(|x| x.as_str()))
+                                            .map(|s| s.to_string())
+                                    })
+                                    .map(|profile| {
+                                        deck_cmd_tx
+                                            .send(PhoneDeckCommand::SetProfile(profile))
+                                            .is_ok()
+                                    })
+                                    .unwrap_or(false),
+                                "display_mode" => value
+                                    .as_ref()
+                                    .and_then(|v| v.as_str())
+                                    .map(|m| system_telemetry::switch_display_mode(m).is_ok())
+                                    .unwrap_or(false),
+                                "window_focus" => value
+                                    .as_ref()
+                                    .and_then(|v| v.as_i64())
+                                    .map(|h| {
+                                        system_telemetry::focus_window(h as isize);
+                                        true
+                                    })
+                                    .unwrap_or(false),
+                                "window_close" => value
+                                    .as_ref()
+                                    .and_then(|v| v.as_i64())
+                                    .map(|h| {
+                                        system_telemetry::close_window(h as isize);
+                                        true
+                                    })
+                                    .unwrap_or(false),
+                                "numpad_key" => value
+                                    .as_ref()
+                                    .and_then(|v| v.as_str())
+                                    .map(system_telemetry::send_numpad_key)
+                                    .unwrap_or(false),
+                                "clipboard_set" => value
+                                    .as_ref()
+                                    .and_then(|v| v.as_str())
+                                    .map(|txt| {
+                                        system_telemetry::set_pc_clipboard_text(txt);
+                                        true
+                                    })
+                                    .unwrap_or(false),
                                 _ => false,
                             };
 
@@ -218,6 +419,27 @@ async fn handle_client(
                             };
                             ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
                         }
+                        Ok(ClientMessage::DeviceStatus { battery_pct, charging }) => {
+                            if !authed {
+                                continue;
+                            }
+                            let clamped = battery_pct.map(|p| p.min(100));
+                            let mut changed = false;
+                            {
+                                let mut list = connected.write().await;
+                                if let Some(dev) = list.iter_mut().find(|d| d.conn_id == conn_id) {
+                                    let next_charging = clamped.map(|_| charging);
+                                    if dev.battery_pct != clamped || dev.battery_charging != next_charging {
+                                        dev.battery_pct = clamped;
+                                        dev.battery_charging = next_charging;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if changed {
+                                on_clients_changed(None);
+                            }
+                        }
                         Err(_) => {}
                     }
                 } else if matches!(msg, Message::Close(_)) {
@@ -226,8 +448,10 @@ async fn handle_client(
             }
             evt = broadcast_rx.recv(), if authed => {
                 if let Ok(server_msg) = evt {
-                    let json = serde_json::to_string(&server_msg)?;
-                    ws.send(Message::Text(json.into())).await?;
+                    if !sharing_paused.load(Ordering::Relaxed) {
+                        let json = serde_json::to_string(&server_msg)?;
+                        ws.send(Message::Text(json.into())).await?;
+                    }
                 }
             }
         }
@@ -244,17 +468,68 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let snap = snapshot.read().await.clone();
+    let track_dur_ms = match &snap.track {
+        Some(ServerMessage::Track { duration_ms, .. }) => *duration_ms,
+        _ => 0,
+    };
     if let Some(t) = snap.track {
         ws.send(Message::Text(serde_json::to_string(&t)?.into())).await?;
     }
     if let Some(th) = snap.thumb {
         ws.send(Message::Text(serde_json::to_string(&th)?.into())).await?;
     }
-    if let Some(pb) = snap.playback {
+    if let Some(mut pb) = snap.playback {
+        if let ServerMessage::Playback {
+            ref state,
+            ref mut position_ms,
+            rate,
+            ref mut updated_at_ms,
+            ..
+        } = pb
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            if state == "playing" && *updated_at_ms > 0 && now > *updated_at_ms {
+                let elapsed = (now - *updated_at_ms) as f64;
+                let eff_rate = if rate > 0.0 { rate } else { 1.0 };
+                let mut next_pos = position_ms.saturating_add((elapsed * eff_rate).round() as u64);
+                if track_dur_ms > 0 && next_pos > track_dur_ms {
+                    next_pos = track_dur_ms;
+                }
+                *position_ms = next_pos;
+                *updated_at_ms = now;
+            }
+        }
         ws.send(Message::Text(serde_json::to_string(&pb)?.into())).await?;
     }
     if let Some(vol) = snap.volume {
         ws.send(Message::Text(serde_json::to_string(&vol)?.into())).await?;
+    }
+    if let Some(mixer) = snap.audio_mixer {
+        ws.send(Message::Text(serde_json::to_string(&mixer)?.into())).await?;
+    }
+    if let Some(deck) = snap.deck_sync {
+        ws.send(Message::Text(serde_json::to_string(&deck)?.into())).await?;
+    }
+    if let Some(cw) = snap.clock_weather {
+        ws.send(Message::Text(serde_json::to_string(&cw)?.into())).await?;
+    }
+    if let Some(st) = snap.system_stats {
+        ws.send(Message::Text(serde_json::to_string(&st)?.into())).await?;
+    }
+    if let Some(wl) = snap.windows_list {
+        ws.send(Message::Text(serde_json::to_string(&wl)?.into())).await?;
+    }
+    if let Some(cb) = snap.clipboard_sync {
+        ws.send(Message::Text(serde_json::to_string(&cb)?.into())).await?;
+    }
+    if let Some(nf) = snap.notification_feed {
+        ws.send(Message::Text(serde_json::to_string(&nf)?.into())).await?;
+    }
+    if let Some(lyr) = snap.local_lyrics {
+        ws.send(Message::Text(serde_json::to_string(&lyr)?.into())).await?;
     }
     Ok(())
 }

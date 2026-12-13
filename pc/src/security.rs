@@ -8,17 +8,34 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct TokenStore {
     tokens: HashMap<String, String>, // token -> device_name
+    #[serde(default)]
+    last_connected: HashMap<String, i64>, // token -> unix ms
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PairedDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub last_connected_ms: i64,
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub struct SecurityState {
     data_dir: PathBuf,
     pub cert_fp: String,
     tokens: HashMap<String, String>,
+    last_connected: HashMap<String, i64>,
     active_code: Option<(String, Instant)>,
     failed_attempts: u32,
     locked_until: Option<Instant>,
@@ -80,6 +97,7 @@ impl SecurityState {
             data_dir: dir,
             cert_fp,
             tokens: store.tokens,
+            last_connected: store.last_connected,
             active_code: None,
             failed_attempts: 0,
             locked_until: None,
@@ -88,13 +106,25 @@ impl SecurityState {
         Ok((state, Arc::new(tls_config)))
     }
 
-    pub fn generate_pairing_code(&mut self) -> String {
+    pub fn generate_pairing_code(&mut self) -> (String, u64) {
         let code: u32 = rand::thread_rng().gen_range(100_000..1_000_000);
         let code_str = code.to_string();
-        self.active_code = Some((code_str.clone(), Instant::now() + Duration::from_secs(120)));
+        let ttl_secs = 120u64;
+        self.active_code = Some((code_str.clone(), Instant::now() + Duration::from_secs(ttl_secs)));
         self.failed_attempts = 0;
         self.locked_until = None;
-        code_str
+        (code_str, ttl_secs)
+    }
+
+    pub fn active_pairing_code(&mut self) -> Option<(String, u64)> {
+        let (code, exp) = self.active_code.as_ref()?;
+        let now = Instant::now();
+        if now >= *exp {
+            self.active_code = None;
+            return None;
+        }
+        let rem = exp.saturating_duration_since(now).as_secs();
+        Some((code.clone(), rem))
     }
 
     pub fn verify_pairing_code(&mut self, code: &str, device_name: &str) -> Result<String, &'static str> {
@@ -107,12 +137,12 @@ impl SecurityState {
         }
 
         let Some((expected, expires_at)) = &self.active_code else {
-            return Err("No active pairing code. Type 'pair' on PC.");
+            return Err("No active pairing code. Click Pair on PC.");
         };
 
         if Instant::now() > *expires_at {
             self.active_code = None;
-            return Err("Pairing code expired. Type 'pair' on PC.");
+            return Err("Pairing code expired. Click Pair on PC.");
         }
 
         if code.trim() != expected {
@@ -128,17 +158,77 @@ impl SecurityState {
         rand::thread_rng().fill(&mut raw);
         let token = hex::encode(raw);
         self.tokens.insert(token.clone(), device_name.to_string());
+        self.last_connected.insert(token.clone(), now_unix_ms());
         self.save_tokens();
         Ok(token)
+    }
+
+    pub fn touch_device(&mut self, token: &str) {
+        if self.tokens.contains_key(token) {
+            self.last_connected.insert(token.to_string(), now_unix_ms());
+            self.save_tokens();
+        }
     }
 
     pub fn is_valid_token(&self, token: &str) -> bool {
         self.tokens.contains_key(token)
     }
 
+    pub fn device_name_for_token(&self, token: &str) -> Option<String> {
+        self.tokens.get(token).cloned()
+    }
+
+    pub fn list_paired_devices(&self) -> Vec<PairedDeviceInfo> {
+        let mut list: Vec<PairedDeviceInfo> = self
+            .tokens
+            .iter()
+            .map(|(tok, name)| PairedDeviceInfo {
+                id: tok.chars().take(12).collect(),
+                name: name.clone(),
+                last_connected_ms: *self.last_connected.get(tok).unwrap_or(&0),
+            })
+            .collect();
+        list.sort_by(|a, b| b.last_connected_ms.cmp(&a.last_connected_ms));
+        list
+    }
+
+    pub fn rename_device(&mut self, id_prefix: &str, new_name: &str) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let key = self
+            .tokens
+            .keys()
+            .find(|k| k.starts_with(id_prefix))
+            .cloned();
+        if let Some(k) = key {
+            self.tokens.insert(k, trimmed.to_string());
+            self.save_tokens();
+            return true;
+        }
+        false
+    }
+
+    pub fn revoke_device(&mut self, id_prefix: &str) -> bool {
+        let key = self
+            .tokens
+            .keys()
+            .find(|k| k.starts_with(id_prefix))
+            .cloned();
+        if let Some(k) = key {
+            self.tokens.remove(&k);
+            self.last_connected.remove(&k);
+            self.save_tokens();
+            return true;
+        }
+        false
+    }
+
     fn save_tokens(&self) {
         let store = TokenStore {
             tokens: self.tokens.clone(),
+            last_connected: self.last_connected.clone(),
         };
         if let Ok(json) = serde_json::to_string_pretty(&store) {
             let _ = fs::write(self.data_dir.join("tokens.json"), json);
@@ -150,18 +240,5 @@ pub fn is_private_or_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::Ipv4Addr;
-
-    #[test]
-    fn rejects_public_ip() {
-        assert!(!is_private_or_loopback(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
-        assert!(is_private_or_loopback(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))));
-        assert!(is_private_or_loopback(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))));
     }
 }

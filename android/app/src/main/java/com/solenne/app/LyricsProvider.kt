@@ -1,12 +1,23 @@
 package com.solenne.app
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -40,12 +51,21 @@ data class LyricsResult(
  * 2. SimpMusic (YouTube Music / Hindi / Indie synced LRC)
  * 3. LRCLIB (exact /api/get + duration-matched /api/search fallback)
  */
-class LyricsProvider {
+class LyricsProvider(
+    private val context: Context? = null,
+) {
+    private val diskCacheDir: File? by lazy {
+        context?.let { File(it.filesDir, "lyrics_cache").apply { mkdirs() } }
+    }
     private val http = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(3500, TimeUnit.MILLISECONDS)
+        .callTimeout(4500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
+
+    // Skip slow/dead LyricsPlus mirrors for 5 minutes so they never stall subsequent songs
+    private val deadHostUntilMs = ConcurrentHashMap<String, Long>()
 
     private val cache = object : LinkedHashMap<String, LyricsResult>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsResult>?): Boolean {
@@ -59,6 +79,18 @@ class LyricsProvider {
         "https://lyricsplus.prjktla.workers.dev",
     )
 
+    fun getCachedLyrics(track: TrackInfo): LyricsResult? {
+        val rawTitle = track.title.trim()
+        if (rawTitle.isBlank()) return null
+        val cacheKey = "${rawTitle.lowercase()}|${track.artist.trim().lowercase()}"
+        synchronized(cache) {
+            cache[cacheKey]?.let { return if (it.isEmpty) null else it }
+        }
+        return loadFromDiskCache(cacheKey)?.also { cached ->
+            synchronized(cache) { cache[cacheKey] = cached }
+        }
+    }
+
     suspend fun fetchLyrics(track: TrackInfo): LyricsResult? = withContext(Dispatchers.IO) {
         val rawTitle = track.title.trim()
         if (rawTitle.isBlank()) return@withContext null
@@ -68,50 +100,274 @@ class LyricsProvider {
             cache[cacheKey]?.let { return@withContext if (it.isEmpty) null else it }
         }
 
+        // Persistent on-device disk cache (instant, 100% offline)
+        loadFromDiskCache(cacheKey)?.let { cached ->
+            synchronized(cache) { cache[cacheKey] = cached }
+            return@withContext cached
+        }
+
         val cleanTitle = cleanTrackTitle(rawTitle)
         val cleanArtist = cleanArtistName(track.artist)
         val cleanAlbum = track.album.trim()
         val durationSec = (track.durationMs / 1000L).toInt()
 
-        var bestPlainFallback: LyricsResult? = null
+        // Race LyricsPlus (word-sync), LRCLIB (fast synced), and SimpMusic in parallel!
+        // Never wait sequentially on a dead or slow mirror.
+        val winner: LyricsResult? = coroutineScope {
+            val lpDeferred = async(Dispatchers.IO) {
+                runCatching { fetchLyricsPlusParallel(cleanTitle, cleanArtist, cleanAlbum, durationSec) }.getOrNull()
+            }
+            val lrcDeferred = async(Dispatchers.IO) {
+                runCatching {
+                    val exact = async(Dispatchers.IO) { fetchLrclibExact(cleanTitle, cleanArtist, cleanAlbum, durationSec) }
+                    val search = async(Dispatchers.IO) { fetchLrclibSearch(cleanTitle, cleanArtist, durationSec) }
+                    val ex = exact.await()
+                    if (ex != null && ex.synced.isNotEmpty()) ex
+                    else search.await()?.takeIf { it.synced.isNotEmpty() } ?: ex ?: search.await()
+                }.getOrNull()
+            }
+            val simpDeferred = async(Dispatchers.IO) {
+                runCatching { fetchSimpMusic(cleanTitle, cleanArtist, durationSec) }.getOrNull()
+            }
 
-        // 1. LyricsPlus (best quality: real word-by-word syllable timestamps!)
-        val lpResult = runCatching {
-            fetchLyricsPlus(cleanTitle, cleanArtist, cleanAlbum, durationSec)
-        }.getOrNull()
-        if (lpResult != null && lpResult.synced.isNotEmpty()) {
-            synchronized(cache) { cache[cacheKey] = lpResult }
-            return@withContext lpResult
-        } else if (lpResult != null && !lpResult.isEmpty && bestPlainFallback == null) {
-            bestPlainFallback = lpResult
+            // Channel emits (providerId, result) as each finishes
+            val ch = Channel<Pair<Int, LyricsResult?>>(3)
+            val j1 = launch { ch.send(0 to lpDeferred.await()) }
+            val j2 = launch { ch.send(1 to lrcDeferred.await()) }
+            val j3 = launch { ch.send(2 to simpDeferred.await()) }
+
+            var bestSynced: LyricsResult? = null
+            var bestPlain: LyricsResult? = null
+            var lpDone = false
+            var received = 0
+
+            while (received < 3) {
+                val item = if (bestSynced != null && !lpDone) {
+                    // We already have synced lyrics from LRCLIB/SimpMusic!
+                    // Give LyricsPlus a tiny 450ms grace window for syllable-sync, then return instantly.
+                    withTimeoutOrNull(450L) { ch.receive() } ?: break
+                } else {
+                    ch.receive()
+                }
+                received++
+                val (pid, res) = item
+                if (pid == 0) lpDone = true
+
+                if (res != null && res.synced.isNotEmpty()) {
+                    if (pid == 0 && res.hasWordSync) {
+                        bestSynced = res
+                        break // Best possible result (word-by-word sync), return immediately!
+                    }
+                    if (bestSynced == null || pid == 0) {
+                        bestSynced = res
+                    }
+                    if (lpDone) break // Already have synced and LyricsPlus finished
+                } else if (res != null && !res.isEmpty && bestPlain == null) {
+                    bestPlain = res
+                }
+            }
+
+            j1.cancel(); j2.cancel(); j3.cancel()
+            lpDeferred.cancel(); lrcDeferred.cancel(); simpDeferred.cancel()
+            ch.close()
+            bestSynced ?: bestPlain
         }
 
-        // 2. SimpMusic (excellent YouTube Music / Hindi / Bollywood / Indie synced LRC)
-        val simpResult = runCatching {
-            fetchSimpMusic(cleanTitle, cleanArtist, durationSec)
-        }.getOrNull()
-        if (simpResult != null && simpResult.synced.isNotEmpty()) {
-            synchronized(cache) { cache[cacheKey] = simpResult }
-            return@withContext simpResult
-        } else if (simpResult != null && !simpResult.isEmpty && bestPlainFallback == null) {
-            bestPlainFallback = simpResult
+        if (winner != null && !winner.isEmpty) {
+            synchronized(cache) { cache[cacheKey] = winner }
+            saveToDiskCache(cacheKey, winner)
+            return@withContext winner
+        }
+        null
+    }
+
+    private suspend fun fetchLyricsPlusParallel(
+        title: String,
+        artist: String,
+        album: String,
+        durationSec: Int,
+    ): LyricsResult? = coroutineScope {
+        val now = System.currentTimeMillis()
+        val healthy = lyricsPlusHosts.filter { (deadHostUntilMs[it] ?: 0L) <= now }
+        val hosts = if (healthy.isNotEmpty()) healthy else lyricsPlusHosts
+
+        val ch = Channel<Pair<Boolean, LyricsResult?>>(hosts.size)
+        val jobs = hosts.map { host ->
+            launch(Dispatchers.IO) {
+                val sb = StringBuilder("$host/v1/ttml/get?title=${enc(title)}")
+                if (artist.isNotBlank()) sb.append("&artist=").append(enc(artist))
+                if (album.isNotBlank()) sb.append("&album=").append(enc(album))
+                if (durationSec > 0) sb.append("&duration=").append(durationSec)
+
+                val body = httpGet(
+                    sb.toString(),
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                )
+                if (body == null) {
+                    deadHostUntilMs[host] = System.currentTimeMillis() + 5L * 60_000L
+                    ch.send(false to null)
+                } else {
+                    val parsed = parseLyricsPlusJson(body)
+                    ch.send(true to parsed)
+                }
+            }
         }
 
-        // 3. LRCLIB (exact match -> search fallback)
-        val lrcResult = runCatching {
-            fetchLrclibExact(cleanTitle, cleanArtist, cleanAlbum, durationSec)
-                ?: fetchLrclibSearch(cleanTitle, cleanArtist, durationSec)
-        }.getOrNull()
-
-        val finalResult = when {
-            lrcResult != null && lrcResult.synced.isNotEmpty() -> lrcResult
-            bestPlainFallback != null -> bestPlainFallback
-            lrcResult != null && !lrcResult.isEmpty -> lrcResult
-            else -> LyricsResult()
+        var winner: LyricsResult? = null
+        for (i in hosts.indices) {
+            val reply = withTimeoutOrNull(4500L) { ch.receive() } ?: break
+            val res = reply.second
+            if (res != null && !res.isEmpty) {
+                winner = res
+                break
+            }
         }
+        jobs.forEach { it.cancel() }
+        ch.close()
+        winner
+    }
 
-        synchronized(cache) { cache[cacheKey] = finalResult }
-        if (finalResult.isEmpty) null else finalResult
+    /**
+     * Parses local/embedded lyrics pushed directly from the Solenne PC daemon over LAN.
+     * Supports both synced LRC timestamps and plain unsynced lyrics, with offline romanization.
+     */
+    fun parseLocalLyrics(
+        syncedLrc: String?,
+        plainRaw: String?,
+        source: String = "Local File",
+    ): LyricsResult? {
+        val synced = if (!syncedLrc.isNullOrBlank()) parseLrc(syncedLrc) else emptyList()
+        val plain = if (!plainRaw.isNullOrBlank()) {
+            plainRaw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        } else emptyList()
+        if (synced.isEmpty() && plain.isEmpty()) return null
+        return LyricsResult(
+            synced = synced,
+            plain = plain,
+            source = source.ifBlank { "Local File" },
+            hasWordSync = false,
+        )
+    }
+
+    private fun diskCacheFile(cacheKey: String): File? {
+        val dir = diskCacheDir ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(cacheKey.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }.take(32)
+        return File(dir, "$hex.json")
+    }
+
+    private fun loadFromDiskCache(cacheKey: String): LyricsResult? {
+        val file = diskCacheFile(cacheKey) ?: return null
+        if (!file.isFile) return null
+        return runCatching {
+            val obj = JSONObject(file.readText(Charsets.UTF_8))
+            val source = obj.optString("source", "Offline Cache")
+            val hasWordSync = obj.optBoolean("hasWordSync", false)
+
+            val synced = mutableListOf<LyricLine>()
+            val syncedArr = obj.optJSONArray("synced")
+            if (syncedArr != null) {
+                for (i in 0 until syncedArr.length()) {
+                    val item = syncedArr.optJSONObject(i) ?: continue
+                    val words = mutableListOf<LyricWord>()
+                    val wordsArr = item.optJSONArray("words")
+                    if (wordsArr != null) {
+                        for (w in 0 until wordsArr.length()) {
+                            val wo = wordsArr.optJSONObject(w) ?: continue
+                            words.add(
+                                LyricWord(
+                                    startMs = wo.optLong("s", 0L),
+                                    endMs = wo.optLong("e", 0L),
+                                    charStart = wo.optInt("cs", 0),
+                                    charEnd = wo.optInt("ce", 0),
+                                ),
+                            )
+                        }
+                    }
+                    val rom = item.optString("rom", "").ifBlank { null }
+                    synced.add(
+                        LyricLine(
+                            timeMs = item.optLong("t", 0L),
+                            endMs = item.optLong("e", 0L),
+                            text = item.optString("x", ""),
+                            words = words,
+                            romanized = rom,
+                        ),
+                    )
+                }
+            }
+
+            val plain = mutableListOf<String>()
+            val plainArr = obj.optJSONArray("plain")
+            if (plainArr != null) {
+                for (i in 0 until plainArr.length()) {
+                    val line = plainArr.optString(i, "").trim()
+                    if (line.isNotEmpty()) plain.add(line)
+                }
+            }
+
+            val res = LyricsResult(
+                synced = synced,
+                plain = plain,
+                source = source,
+                hasWordSync = hasWordSync,
+            )
+            if (res.isEmpty) null else res
+        }.getOrNull()
+    }
+
+    private fun saveToDiskCache(cacheKey: String, result: LyricsResult) {
+        if (result.isEmpty) return
+        val file = diskCacheFile(cacheKey) ?: return
+        runCatching {
+            val obj = JSONObject()
+                .put("source", result.source)
+                .put("hasWordSync", result.hasWordSync)
+
+            val syncedArr = JSONArray()
+            for (line in result.synced) {
+                val lo = JSONObject()
+                    .put("t", line.timeMs)
+                    .put("e", line.endMs)
+                    .put("x", line.text)
+                if (!line.romanized.isNullOrBlank()) {
+                    lo.put("rom", line.romanized)
+                }
+                if (line.words.isNotEmpty()) {
+                    val wa = JSONArray()
+                    for (w in line.words) {
+                        wa.put(
+                            JSONObject()
+                                .put("s", w.startMs)
+                                .put("e", w.endMs)
+                                .put("cs", w.charStart)
+                                .put("ce", w.charEnd),
+                        )
+                    }
+                    lo.put("words", wa)
+                }
+                syncedArr.put(lo)
+            }
+            obj.put("synced", syncedArr)
+
+            val plainArr = JSONArray()
+            for (p in result.plain) plainArr.put(p)
+            obj.put("plain", plainArr)
+
+            file.writeText(obj.toString(), Charsets.UTF_8)
+
+            // Keep disk cache tidy (max 250 tracks)
+            val dir = diskCacheDir
+            if (dir != null) {
+                val files = dir.listFiles()
+                if (files != null && files.size > 250) {
+                    files.sortedBy { it.lastModified() }
+                        .take(files.size - 220)
+                        .forEach { it.delete() }
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -11,14 +11,16 @@ private val Context.settingsDataStore by preferencesDataStore(name = "solenne_se
 
 data class SolenneSettings(
     // Look & Layout
-    val layoutMode: Int = 1,                      // 1=Classic, 2=Split, 3=Lyrics, 4=StandBy, 5=Center, 6=Cinema
+    val layoutMode: Int = 1,                      // 1=Classic, 2=Split, 3=Lyrics, 4=StandBy, 5=Center, 6=Cinema, 7=Video
+    val retroDeckStyle: String = "vinyl",         // "vinyl", "cassette", "cd"
     val autoFallbackNoLyrics: Boolean = true,     // Auto-switch to Classic/StandBy when track/local media has no lyrics
     val noLyricsFallbackLayout: Int = 1,          // 1=Classic, 4=StandBy
-    val coverStyle: String = "minimal",           // "minimal", "glass", "vinyl"
+    val coverStyle: String = "minimal",           // "minimal", "glass", "vinyl", "cassette", "cd"
     val animatedArtEnabled: Boolean = true,       // Apple Music animated album covers
     val highResArtEnabled: Boolean = true,
     val artCornerDp: Int = 22,
     val useBlurredBg: Boolean = true,
+    val bgStyle: String = "mesh",                 // "mesh", "blur", "black"
     val bgDimAlpha: Float = 0.72f,
     val dynamicAccentEnabled: Boolean = true,
     val showSourceLabel: Boolean = true,
@@ -38,6 +40,12 @@ data class SolenneSettings(
     val lyricsHideUnplayed: Boolean = false,      // LYRICS_HIDE_UNPLAYED
     val lyricsGapDots: Boolean = true,            // LYRICS_GAP_DOTS
     val lyricsTapToSeek: Boolean = true,          // LYRICS_TAP_TO_SEEK
+    val lyricsFontMode: String = "random",        // "single" (1 of 12), "random", "custom" (.ttf/.otf)
+    val lyricsCustomFont: String = "audex",       // chosen single font id from SOLENNE_KINETIC_FONTS
+    val lyricsCustomFontName: String = "",        // display name of imported .ttf/.otf file
+    val lyricsColorMode: String = "single",       // "single" (swatch), "random", "custom" (HSL picker)
+    val lyricsSingleColorHex: Long = 0xFFFFFFFFL, // chosen single swatch hex
+    val lyricsCustomColorHex: Long = 0xFF5EEAD4L, // chosen custom HSL hex
 
     // Controls & Gestures
     val showShuffleRepeat: Boolean = true,
@@ -60,11 +68,41 @@ data class SolenneSettings(
     val idleAutoDimSec: Int = 0,                  // 0=Off, 15, 30, 60
     val nightClockModeEnabled: Boolean = true,    // Pure-black desk clock + date + battery when idle/paused
     val nightClockDelaySec: Int = 12,             // 12, 30, 60, 120s
+
+    // Swipeable Screens & Scratchpad (v6.0)
+    val enabledPages: String = SolennePage.DEFAULT_CSV,
+    val scratchpadNote: String = "",
+
+    // Lock Screen & StandBy Clock Studio (v6.3)
+    val clockFaceLocal: String = "",
+    val clockBgModeLocal: String = "",
+    val clockBgPresetLocal: String = "",
+    val clockFontLocal: String = "",
+    val clockDigitStyleLocal: String = "",
+    val clockAccentLocal: String = "",
+    val clockCustomHue: Float = -1f,          // -1 = use swatch/auto, 0..360 = custom hue
+    val clockOpacity: Int = 100,              // 15..100
+    val clockWeight: Int = 700,               // 100..900
+    val clockScale: Float = 1.0f,             // 0.55..1.85
+    val clockStretchY: Float = 1.0f,          // 0.75..1.85
+    val clockOffsetX: Float = 0f,             // dp
+    val clockOffsetY: Float = 0f,             // dp
+    val clockBgDimLocal: Int = -1,            // -1 = use PC, 0..85
+    val clockBgBlurDp: Int = 0,               // 0..24dp
+    val clockDepthEnabled: Boolean = false,
+    val clockDepthThreshold: Int = 52,        // 10..90
+    val clockShowDate: Boolean = true,
+    val clockShowWeather: Boolean = true,
+    val clockShowHourlyLocal: Boolean = true,
+    val clockShowNowPlayingLocal: Boolean = true,
+    val clockNightRedLocal: Boolean = true,
+
 )
 
 class SettingsStore(private val context: Context) {
     private object Keys {
         val LAYOUT_MODE = intPreferencesKey("ui_layout_mode")
+        val RETRO_DECK_STYLE = stringPreferencesKey("ui_retro_deck_style")
         val AUTO_FALLBACK_NO_LYRICS = booleanPreferencesKey("ui_auto_fallback_no_lyrics")
         val NO_LYRICS_FALLBACK_LAYOUT = intPreferencesKey("ui_no_lyrics_fallback_layout")
         val COVER_STYLE = stringPreferencesKey("ui_cover_style")
@@ -72,6 +110,7 @@ class SettingsStore(private val context: Context) {
         val HIGH_RES_ART = booleanPreferencesKey("ui_high_res_art")
         val ART_CORNER = intPreferencesKey("ui_art_corner_dp")
         val BLUR_BG = booleanPreferencesKey("ui_use_blurred_bg")
+        val BG_STYLE = stringPreferencesKey("ui_bg_style")
         val BG_DIM = floatPreferencesKey("ui_bg_dim_alpha")
         val DYNAMIC_ACCENT = booleanPreferencesKey("ui_dynamic_accent")
         val SHOW_SOURCE_LABEL = booleanPreferencesKey("ui_show_source_label")
@@ -90,6 +129,12 @@ class SettingsStore(private val context: Context) {
         val LYRICS_HIDE_UNPLAYED = booleanPreferencesKey("ui_lyrics_hide_unplayed")
         val LYRICS_GAP_DOTS = booleanPreferencesKey("ui_lyrics_gap_dots")
         val LYRICS_TAP_SEEK = booleanPreferencesKey("ui_lyrics_tap_seek")
+        val LYRICS_FONT_MODE = stringPreferencesKey("ui_lyrics_font_mode")
+        val LYRICS_CUSTOM_FONT = stringPreferencesKey("ui_lyrics_custom_font")
+        val LYRICS_CUSTOM_FONT_NAME = stringPreferencesKey("ui_lyrics_custom_font_name")
+        val LYRICS_COLOR_MODE = stringPreferencesKey("ui_lyrics_color_mode")
+        val LYRICS_SINGLE_COLOR = longPreferencesKey("ui_lyrics_single_color")
+        val LYRICS_CUSTOM_COLOR = longPreferencesKey("ui_lyrics_custom_color")
 
         val SHOW_SHUFFLE_REPEAT = booleanPreferencesKey("ui_show_shuffle_repeat")
         val PAUSE_WHEN_MUTED = booleanPreferencesKey("ui_pause_when_muted")
@@ -110,18 +155,45 @@ class SettingsStore(private val context: Context) {
         val IDLE_DIM_SEC = intPreferencesKey("ui_idle_auto_dim_sec")
         val NIGHT_CLOCK_MODE = booleanPreferencesKey("ui_night_clock_mode")
         val NIGHT_CLOCK_DELAY_SEC = intPreferencesKey("ui_night_clock_delay_sec")
+        val ENABLED_PAGES = stringPreferencesKey("ui_enabled_pages")
+        val SCRATCHPAD_NOTE = stringPreferencesKey("ui_scratchpad_note")
+        val CW_FACE = stringPreferencesKey("cw_face_local")
+        val CW_BG_MODE = stringPreferencesKey("cw_bg_mode_local")
+        val CW_BG_PRESET = stringPreferencesKey("cw_bg_preset_local")
+        val CW_FONT = stringPreferencesKey("cw_font_local")
+        val CW_DIGIT = stringPreferencesKey("cw_digit_style_local")
+        val CW_ACCENT = stringPreferencesKey("cw_accent_local")
+        val CW_HUE = floatPreferencesKey("cw_custom_hue")
+        val CW_OPACITY = intPreferencesKey("cw_opacity")
+        val CW_WEIGHT = intPreferencesKey("cw_weight")
+        val CW_SCALE = floatPreferencesKey("cw_scale")
+        val CW_STRETCH_Y = floatPreferencesKey("cw_stretch_y")
+        val CW_OFFSET_X = floatPreferencesKey("cw_offset_x")
+        val CW_OFFSET_Y = floatPreferencesKey("cw_offset_y")
+        val CW_BG_DIM = intPreferencesKey("cw_bg_dim_local")
+        val CW_BG_BLUR = intPreferencesKey("cw_bg_blur_dp")
+        val CW_DEPTH_ON = booleanPreferencesKey("cw_depth_enabled")
+        val CW_DEPTH_TH = intPreferencesKey("cw_depth_threshold")
+        val CW_SHOW_DATE = booleanPreferencesKey("cw_show_date")
+        val CW_SHOW_WEATHER = booleanPreferencesKey("cw_show_weather")
+        val CW_SHOW_HOURLY = booleanPreferencesKey("cw_show_hourly_local")
+        val CW_SHOW_NP = booleanPreferencesKey("cw_show_np_local")
+        val CW_NIGHT_RED = booleanPreferencesKey("cw_night_red_local")
+
     }
 
     val flow: Flow<SolenneSettings> = context.settingsDataStore.data.map { p ->
         val rawAnim = p[Keys.LYRICS_ANIM] ?: "smooth"
         val normalizedAnim = when (rawAnim) {
-            "smooth", "karaoke", "character", "sharp" -> rawAnim
+            "smooth", "karaoke", "character", "sharp", "typography", "links" -> rawAnim
+            "mograph", "kinetic_test" -> "links"
             "sweep", "aurora" -> "smooth"
             "type" -> "sharp"
             else -> "smooth"
         }
         SolenneSettings(
-            layoutMode = (p[Keys.LAYOUT_MODE] ?: 1).coerceIn(1, 6),
+            layoutMode = (p[Keys.LAYOUT_MODE] ?: 1).let { if (it in 1..7) it else 1 },
+            retroDeckStyle = (p[Keys.RETRO_DECK_STYLE] ?: "vinyl").let { if (it in listOf("vinyl", "cassette", "cd")) it else "vinyl" },
             autoFallbackNoLyrics = p[Keys.AUTO_FALLBACK_NO_LYRICS] ?: true,
             noLyricsFallbackLayout = if ((p[Keys.NO_LYRICS_FALLBACK_LAYOUT] ?: 1) == 4) 4 else 1,
             coverStyle = p[Keys.COVER_STYLE] ?: "minimal",
@@ -129,6 +201,7 @@ class SettingsStore(private val context: Context) {
             highResArtEnabled = p[Keys.HIGH_RES_ART] ?: true,
             artCornerDp = (p[Keys.ART_CORNER] ?: 22).coerceIn(0, 36),
             useBlurredBg = p[Keys.BLUR_BG] ?: true,
+            bgStyle = (p[Keys.BG_STYLE] ?: if (p[Keys.BLUR_BG] == false) "black" else "mesh").let { if (it in listOf("mesh", "blur", "black")) it else "mesh" },
             bgDimAlpha = (p[Keys.BG_DIM] ?: 0.72f).coerceIn(0.35f, 0.92f),
             dynamicAccentEnabled = p[Keys.DYNAMIC_ACCENT] ?: true,
             showSourceLabel = p[Keys.SHOW_SOURCE_LABEL] ?: true,
@@ -147,6 +220,12 @@ class SettingsStore(private val context: Context) {
             lyricsHideUnplayed = p[Keys.LYRICS_HIDE_UNPLAYED] ?: false,
             lyricsGapDots = p[Keys.LYRICS_GAP_DOTS] ?: true,
             lyricsTapToSeek = p[Keys.LYRICS_TAP_SEEK] ?: true,
+            lyricsFontMode = (p[Keys.LYRICS_FONT_MODE] ?: "random").let { if (it in listOf("single", "random", "custom")) it else "random" },
+            lyricsCustomFont = p[Keys.LYRICS_CUSTOM_FONT]?.takeIf { it.isNotBlank() } ?: "audex",
+            lyricsCustomFontName = p[Keys.LYRICS_CUSTOM_FONT_NAME] ?: "",
+            lyricsColorMode = (p[Keys.LYRICS_COLOR_MODE] ?: "single").let { if (it in listOf("single", "random", "custom")) it else "single" },
+            lyricsSingleColorHex = p[Keys.LYRICS_SINGLE_COLOR] ?: 0xFFFFFFFFL,
+            lyricsCustomColorHex = p[Keys.LYRICS_CUSTOM_COLOR] ?: 0xFF5EEAD4L,
 
             showShuffleRepeat = p[Keys.SHOW_SHUFFLE_REPEAT] ?: true,
             pauseWhenMutedEnabled = p[Keys.PAUSE_WHEN_MUTED] ?: false,
@@ -167,6 +246,30 @@ class SettingsStore(private val context: Context) {
             idleAutoDimSec = p[Keys.IDLE_DIM_SEC] ?: 0,
             nightClockModeEnabled = p[Keys.NIGHT_CLOCK_MODE] ?: true,
             nightClockDelaySec = (p[Keys.NIGHT_CLOCK_DELAY_SEC] ?: 12).let { if (it in listOf(12, 30, 60, 120)) it else 12 },
+            enabledPages = p[Keys.ENABLED_PAGES]?.takeIf { it.isNotBlank() } ?: SolennePage.DEFAULT_CSV,
+            scratchpadNote = p[Keys.SCRATCHPAD_NOTE] ?: "",
+            clockFaceLocal = p[Keys.CW_FACE] ?: "",
+            clockBgModeLocal = p[Keys.CW_BG_MODE] ?: "",
+            clockBgPresetLocal = p[Keys.CW_BG_PRESET] ?: "",
+            clockFontLocal = p[Keys.CW_FONT] ?: "",
+            clockDigitStyleLocal = p[Keys.CW_DIGIT] ?: "",
+            clockAccentLocal = p[Keys.CW_ACCENT] ?: "",
+            clockCustomHue = p[Keys.CW_HUE] ?: -1f,
+            clockOpacity = (p[Keys.CW_OPACITY] ?: 100).coerceIn(15, 100),
+            clockWeight = (p[Keys.CW_WEIGHT] ?: 700).coerceIn(100, 900),
+            clockScale = (p[Keys.CW_SCALE] ?: 1.0f).coerceIn(0.55f, 1.85f),
+            clockStretchY = (p[Keys.CW_STRETCH_Y] ?: 1.0f).coerceIn(0.75f, 1.85f),
+            clockOffsetX = (p[Keys.CW_OFFSET_X] ?: 0f).coerceIn(-220f, 220f),
+            clockOffsetY = (p[Keys.CW_OFFSET_Y] ?: 0f).coerceIn(-220f, 220f),
+            clockBgDimLocal = p[Keys.CW_BG_DIM] ?: -1,
+            clockBgBlurDp = (p[Keys.CW_BG_BLUR] ?: 0).coerceIn(0, 24),
+            clockDepthEnabled = p[Keys.CW_DEPTH_ON] ?: false,
+            clockDepthThreshold = (p[Keys.CW_DEPTH_TH] ?: 52).coerceIn(10, 90),
+            clockShowDate = p[Keys.CW_SHOW_DATE] ?: true,
+            clockShowWeather = p[Keys.CW_SHOW_WEATHER] ?: true,
+            clockShowHourlyLocal = p[Keys.CW_SHOW_HOURLY] ?: true,
+            clockShowNowPlayingLocal = p[Keys.CW_SHOW_NP] ?: true,
+            clockNightRedLocal = p[Keys.CW_NIGHT_RED] ?: true,
         )
     }
 
@@ -174,14 +277,16 @@ class SettingsStore(private val context: Context) {
         val current = flow.first()
         val s = transform(current)
         context.settingsDataStore.edit { p ->
-            p[Keys.LAYOUT_MODE] = s.layoutMode.coerceIn(1, 6)
+            p[Keys.LAYOUT_MODE] = s.layoutMode.coerceIn(1, 8)
+            p[Keys.RETRO_DECK_STYLE] = s.retroDeckStyle
             p[Keys.AUTO_FALLBACK_NO_LYRICS] = s.autoFallbackNoLyrics
             p[Keys.NO_LYRICS_FALLBACK_LAYOUT] = if (s.noLyricsFallbackLayout == 4) 4 else 1
             p[Keys.COVER_STYLE] = s.coverStyle
             p[Keys.ANIMATED_ART] = s.animatedArtEnabled
             p[Keys.HIGH_RES_ART] = s.highResArtEnabled
             p[Keys.ART_CORNER] = s.artCornerDp
-            p[Keys.BLUR_BG] = s.useBlurredBg
+            p[Keys.BLUR_BG] = s.bgStyle != "black"
+            p[Keys.BG_STYLE] = s.bgStyle
             p[Keys.BG_DIM] = s.bgDimAlpha
             p[Keys.DYNAMIC_ACCENT] = s.dynamicAccentEnabled
             p[Keys.SHOW_SOURCE_LABEL] = s.showSourceLabel
@@ -200,6 +305,12 @@ class SettingsStore(private val context: Context) {
             p[Keys.LYRICS_HIDE_UNPLAYED] = s.lyricsHideUnplayed
             p[Keys.LYRICS_GAP_DOTS] = s.lyricsGapDots
             p[Keys.LYRICS_TAP_SEEK] = s.lyricsTapToSeek
+            p[Keys.LYRICS_FONT_MODE] = s.lyricsFontMode
+            p[Keys.LYRICS_CUSTOM_FONT] = s.lyricsCustomFont
+            p[Keys.LYRICS_CUSTOM_FONT_NAME] = s.lyricsCustomFontName
+            p[Keys.LYRICS_COLOR_MODE] = s.lyricsColorMode
+            p[Keys.LYRICS_SINGLE_COLOR] = s.lyricsSingleColorHex
+            p[Keys.LYRICS_CUSTOM_COLOR] = s.lyricsCustomColorHex
 
             p[Keys.SHOW_SHUFFLE_REPEAT] = s.showShuffleRepeat
             p[Keys.PAUSE_WHEN_MUTED] = s.pauseWhenMutedEnabled
@@ -220,6 +331,31 @@ class SettingsStore(private val context: Context) {
             p[Keys.IDLE_DIM_SEC] = s.idleAutoDimSec
             p[Keys.NIGHT_CLOCK_MODE] = s.nightClockModeEnabled
             p[Keys.NIGHT_CLOCK_DELAY_SEC] = s.nightClockDelaySec
+            p[Keys.ENABLED_PAGES] = s.enabledPages.ifBlank { SolennePage.DEFAULT_CSV }
+            p[Keys.SCRATCHPAD_NOTE] = s.scratchpadNote
+            p[Keys.CW_FACE] = s.clockFaceLocal
+            p[Keys.CW_BG_MODE] = s.clockBgModeLocal
+            p[Keys.CW_BG_PRESET] = s.clockBgPresetLocal
+            p[Keys.CW_FONT] = s.clockFontLocal
+            p[Keys.CW_DIGIT] = s.clockDigitStyleLocal
+            p[Keys.CW_ACCENT] = s.clockAccentLocal
+            p[Keys.CW_HUE] = s.clockCustomHue
+            p[Keys.CW_OPACITY] = s.clockOpacity
+            p[Keys.CW_WEIGHT] = s.clockWeight
+            p[Keys.CW_SCALE] = s.clockScale
+            p[Keys.CW_STRETCH_Y] = s.clockStretchY
+            p[Keys.CW_OFFSET_X] = s.clockOffsetX
+            p[Keys.CW_OFFSET_Y] = s.clockOffsetY
+            p[Keys.CW_BG_DIM] = s.clockBgDimLocal
+            p[Keys.CW_BG_BLUR] = s.clockBgBlurDp
+            p[Keys.CW_DEPTH_ON] = s.clockDepthEnabled
+            p[Keys.CW_DEPTH_TH] = s.clockDepthThreshold
+            p[Keys.CW_SHOW_DATE] = s.clockShowDate
+            p[Keys.CW_SHOW_WEATHER] = s.clockShowWeather
+            p[Keys.CW_SHOW_HOURLY] = s.clockShowHourlyLocal
+            p[Keys.CW_SHOW_NP] = s.clockShowNowPlayingLocal
+            p[Keys.CW_NIGHT_RED] = s.clockNightRedLocal
+
         }
     }
 }

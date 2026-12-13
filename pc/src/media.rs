@@ -1,4 +1,6 @@
 use crate::protocol::ServerMessage;
+use serde::Serialize;
+use std::sync::{Arc, RwLock as StdRwLock};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,6 +33,22 @@ pub enum MediaCommand {
     Seek(u64),
     ToggleShuffle,
     CycleRepeat,
+    RefreshFilter,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DetectedSession {
+    pub app_id: String,
+    pub label: String,
+    pub is_playing: bool,
+    pub is_followed: bool,
+    pub is_ignored: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MediaFilterConfig {
+    pub pinned_source: String,
+    pub ignored_apps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -39,6 +57,15 @@ pub struct MediaSnapshot {
     pub playback: Option<ServerMessage>,
     pub thumb: Option<ServerMessage>,
     pub volume: Option<ServerMessage>,
+    pub audio_mixer: Option<ServerMessage>,
+    pub deck_sync: Option<ServerMessage>,
+    pub clock_weather: Option<ServerMessage>,
+    pub system_stats: Option<ServerMessage>,
+    pub windows_list: Option<ServerMessage>,
+    pub clipboard_sync: Option<ServerMessage>,
+    pub notification_feed: Option<ServerMessage>,
+    pub local_lyrics: Option<ServerMessage>,
+    pub detected_sessions: Vec<DetectedSession>,
 }
 
 struct ActiveSession {
@@ -212,7 +239,73 @@ fn app_priority_score(app_id_lower: &str) -> i32 {
     10
 }
 
-fn pick_best_session(manager: &SessionManager) -> Option<MediaSession> {
+fn clean_app_label(raw: &str) -> String {
+    let low = raw.to_lowercase();
+    if low.contains("spotify") { return "Spotify".into(); }
+    if low.contains("brave") { return "Brave".into(); }
+    if low.contains("chrome") { return "Chrome".into(); }
+    if low.contains("msedge") || low.contains("edge") { return "Edge".into(); }
+    if low.contains("firefox") { return "Firefox".into(); }
+    if low.contains("vlc") { return "VLC".into(); }
+    if low.contains("foobar") { return "foobar2000".into(); }
+    if low.contains("musicbee") { return "MusicBee".into(); }
+    if low.contains("applemusic") || low.contains("itunes") { return "Apple Music".into(); }
+    if low.contains("tidal") { return "TIDAL".into(); }
+    if low.contains("discord") { return "Discord".into(); }
+    let base = raw.trim_end_matches(".exe").rsplit('!').next().unwrap_or(raw);
+    let short = base.rsplit('.').next().unwrap_or(base);
+    if short.is_empty() { "Media App".into() } else { short.chars().take(22).collect() }
+}
+
+fn is_app_ignored(app_id_lower: &str, ignored: &[String]) -> bool {
+    ignored.iter().any(|pat| {
+        let p = pat.trim().to_lowercase();
+        !p.is_empty() && app_id_lower.contains(&p)
+    })
+}
+
+fn collect_detected_sessions(
+    manager: &SessionManager,
+    followed_app_id: Option<&str>,
+    filter: &MediaFilterConfig,
+) -> Vec<DetectedSession> {
+    let mut out = Vec::new();
+    let Ok(sessions) = manager.GetSessions() else { return out; };
+    let Ok(count) = sessions.Size() else { return out; };
+    let followed_low = followed_app_id.map(|s| s.to_lowercase()).unwrap_or_default();
+
+    for i in 0..count {
+        if let Ok(s) = sessions.GetAt(i) {
+            if session_status(&s) == Some(PlaybackStatus::Closed) {
+                continue;
+            }
+            let app_id = s
+                .SourceAppUserModelId()
+                .map(|id| id.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if app_id.is_empty() {
+                continue;
+            }
+            let low = app_id.to_lowercase();
+            let is_playing = session_status(&s) == Some(PlaybackStatus::Playing);
+            let is_ignored = is_app_ignored(&low, &filter.ignored_apps);
+            let is_followed = !followed_low.is_empty() && low == followed_low;
+            out.push(DetectedSession {
+                label: clean_app_label(&app_id),
+                app_id,
+                is_playing,
+                is_followed,
+                is_ignored,
+            });
+        }
+    }
+    out
+}
+
+fn pick_best_session(
+    manager: &SessionManager,
+    filter: &MediaFilterConfig,
+) -> Option<MediaSession> {
     let sessions = manager.GetSessions().ok()?;
     let count = sessions.Size().ok()?;
     let mut best_alive: Option<MediaSession> = None;
@@ -220,12 +313,23 @@ fn pick_best_session(manager: &SessionManager) -> Option<MediaSession> {
     let mut best_any: Option<MediaSession> = None;
     let mut best_any_score = i32::MIN;
 
+    let pinned = filter.pinned_source.trim().to_lowercase();
+    let has_pin = !pinned.is_empty() && pinned != "auto";
+
     for i in 0..count {
         if let Ok(s) = sessions.GetAt(i) {
             let app_id = s
                 .SourceAppUserModelId()
                 .map(|id| id.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
+
+            if is_app_ignored(&app_id, &filter.ignored_apps) {
+                continue;
+            }
+            if has_pin && !app_id.contains(&pinned) {
+                continue;
+            }
+
             let base_score = app_priority_score(&app_id);
 
             if session_status(&s) != Some(PlaybackStatus::Closed) && base_score > best_any_score {
@@ -248,9 +352,15 @@ fn pick_best_session(manager: &SessionManager) -> Option<MediaSession> {
         return best_alive;
     }
 
-    if let Ok(cur) = manager.GetCurrentSession() {
-        if is_session_alive(&cur) {
-            return Some(cur);
+    if !has_pin {
+        if let Ok(cur) = manager.GetCurrentSession() {
+            let app_id = cur
+                .SourceAppUserModelId()
+                .map(|id| id.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if !is_app_ignored(&app_id, &filter.ignored_apps) && is_session_alive(&cur) {
+                return Some(cur);
+            }
         }
     }
 
@@ -285,11 +395,36 @@ fn build_playback_msg(session: &MediaSession) -> Option<(ServerMessage, bool, bo
         .and_then(|r| r.Value())
         .unwrap_or(1.0);
 
-    let position_ms = session
-        .GetTimelineProperties()
-        .and_then(|tl| tl.Position())
-        .map(|d| (d.Duration / 10_000).max(0) as u64)
-        .unwrap_or(0);
+    let now = now_ms();
+    let position_ms = if let Ok(tl) = session.GetTimelineProperties() {
+        let raw_pos = tl
+            .Position()
+            .map(|d| (d.Duration / 10_000).max(0) as u64)
+            .unwrap_or(0);
+        let end_ms = tl
+            .EndTime()
+            .map(|d| (d.Duration / 10_000).max(0) as u64)
+            .unwrap_or(0);
+        let mut extrapolated = raw_pos;
+        if is_playing {
+            if let Ok(dt) = tl.LastUpdatedTime() {
+                // Windows FILETIME (100ns ticks since 1601-01-01) -> Unix ms
+                const FILETIME_EPOCH_DIFF_MS: i64 = 11_644_473_600_000;
+                let updated_unix_ms = (dt.UniversalTime / 10_000) - FILETIME_EPOCH_DIFF_MS;
+                if updated_unix_ms > 0 && now > updated_unix_ms {
+                    let delta_ms = (now - updated_unix_ms) as f64;
+                    let eff_rate = if rate > 0.0 { rate } else { 1.0 };
+                    extrapolated = raw_pos.saturating_add((delta_ms * eff_rate).round() as u64);
+                    if end_ms > 0 && extrapolated > end_ms {
+                        extrapolated = end_ms;
+                    }
+                }
+            }
+        }
+        extrapolated
+    } else {
+        0
+    };
 
     let shuffle = info
         .IsShuffleActive()
@@ -312,7 +447,7 @@ fn build_playback_msg(session: &MediaSession) -> Option<(ServerMessage, bool, bo
             state,
             position_ms,
             rate: if is_playing { rate } else { 0.0 },
-            updated_at_ms: now_ms(),
+            updated_at_ms: now,
             shuffle,
             repeat,
         },
@@ -480,6 +615,7 @@ async fn publish_session_state(
 pub async fn run_media_loop(
     out_tx: mpsc::UnboundedSender<ServerMessage>,
     shared_state: std::sync::Arc<tokio::sync::RwLock<MediaSnapshot>>,
+    filter_cfg: Arc<StdRwLock<MediaFilterConfig>>,
     mut cmd_rx: mpsc::UnboundedReceiver<MediaCommand>,
 ) -> windows::core::Result<()> {
     let manager = SessionManager::RequestAsync()?.join()?;
@@ -502,7 +638,7 @@ pub async fn run_media_loop(
     let mut stopped_sent = true;
     let mut closing_since: Option<Instant> = None;
 
-    if let Some(session) = pick_best_session(&manager) {
+    if let Some(session) = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()) {
         let _ = publish_session_state(
             &session,
             &out_tx,
@@ -516,6 +652,14 @@ pub async fn run_media_loop(
     }
 
     loop {
+        {
+            let cur_filter = filter_cfg.read().map(|g| g.clone()).unwrap_or_default();
+            let followed_id = active.as_ref().and_then(|a| {
+                a.session.SourceAppUserModelId().ok().map(|s| s.to_string_lossy().to_string())
+            });
+            let detected = collect_detected_sessions(&manager, followed_id.as_deref(), &cur_filter);
+            shared_state.write().await.detected_sessions = detected;
+        }
         // Lightweight watchdog: runs ONLY while actively playing OR confirming a tab close.
         // Zero wakeups (0% CPU) when paused or stopped.
         let need_tick = is_playing || closing_since.is_some();
@@ -568,7 +712,7 @@ pub async fn run_media_loop(
                     }
                 } else {
                     // Session appears closed or missing -> check if another live session exists
-                    let best = pick_best_session(&manager).filter(|s| is_session_alive(s));
+                    let best = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()).filter(|s| is_session_alive(s));
                     if let Some(session) = best {
                         let same = active.as_ref().map(|c| c.session == session).unwrap_or(false);
                         if !same {
@@ -608,7 +752,7 @@ pub async fn run_media_loop(
             Some(evt) = rx.recv() => {
                 match evt {
                     MediaEvent::SessionsChanged => {
-                        let next = pick_best_session(&manager);
+                        let next = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default());
                         let same_session = match (&active, &next) {
                             (Some(cur), Some(n)) => cur.session == *n,
                             _ => false,
@@ -700,9 +844,13 @@ pub async fn run_media_loop(
                 }
             }
             Some(cmd) = cmd_rx.recv() => {
+                if matches!(cmd, MediaCommand::RefreshFilter) {
+                    let _ = tx.send(MediaEvent::SessionsChanged);
+                    continue;
+                }
                 // If active was dropped earlier, try re-acquiring before executing command
                 if active.is_none() {
-                    if let Some(session) = pick_best_session(&manager) {
+                    if let Some(session) = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()) {
                         active = ActiveSession::attach(session, &tx).ok();
                     }
                 }
@@ -729,6 +877,7 @@ pub async fn run_media_loop(
                                 .unwrap_or(false);
                             let _ = cur.session.TryChangeShuffleActiveAsync(!current).and_then(|op| op.join());
                         }
+                        MediaCommand::RefreshFilter => {}
                         MediaCommand::CycleRepeat => {
                             let current = cur.session
                                 .GetPlaybackInfo()
