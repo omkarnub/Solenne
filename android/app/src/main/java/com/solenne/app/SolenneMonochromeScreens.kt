@@ -1457,3 +1457,9 @@ fun NotificationsPage(
         }
     }
 }
+
+
+internal object SolenneFocusTimerStore {
+    var running by mutableStateOf(false)
+    var remainingSec by mutableIntStateOf(0)
+}

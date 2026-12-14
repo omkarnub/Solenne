@@ -2448,3 +2448,10 @@
 
   init().catch((err) => console.error("Solenne init failed:", err));
 })();
+
+// On-demand Face Studio window launcher (spawns window on click; destroys on close)
+document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
+  window.__TAURI__?.core?.invoke("open_face_studio").catch((err) => {
+    console.error("[Solenne] Failed to open Face Studio:", err);
+  });
+});

@@ -38,7 +38,7 @@ use std::sync::{mpsc as std_mpsc, Arc, RwLock as StdRwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
 
@@ -1330,6 +1330,86 @@ fn close_or_hide_window(app: AppHandle, state: State<'_, AppState>) {
     }
 }
 
+fn spawn_or_focus_face_studio(app: &AppHandle, theme_mode: &str, glass_tint: u8) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("face-studio") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let win = WebviewWindowBuilder::new(
+        app,
+        "face-studio",
+        WebviewUrl::App("face-studio.html".into()),
+    )
+    .title("Solenne Face Studio")
+    .inner_size(1120.0, 720.0)
+    .min_inner_size(900.0, 600.0)
+    .resizable(true)
+    .maximizable(true)
+    .decorations(false)
+    .transparent(true)
+    .shadow(true)
+    .center()
+    .build()
+    .map_err(|e| format!("Failed to open Face Studio: {e}"))?;
+    apply_window_theme(&win, theme_mode, glass_tint);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let (theme, tint) = state
+        .settings
+        .read()
+        .map(|g| (g.theme_mode.clone(), g.glass_tint))
+        .unwrap_or_else(|_| ("blurred_glass".to_string(), 72));
+    spawn_or_focus_face_studio(&app, &theme, tint)
+}
+
+#[tauri::command]
+fn minimize_face_studio(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("face-studio") {
+        let _ = w.minimize();
+    }
+}
+
+#[tauri::command]
+fn toggle_maximize_face_studio(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("face-studio") {
+        if w.is_maximized().unwrap_or(false) {
+            let _ = w.unmaximize();
+        } else {
+            let _ = w.maximize();
+        }
+    }
+}
+
+#[tauri::command]
+fn close_face_studio(app: AppHandle) {
+    // Destroy the WebView2 window completely so it uses 0 RAM / 0 CPU when closed.
+    if let Some(w) = app.get_webview_window("face-studio") {
+        let _ = w.close();
+    }
+}
+
+#[tauri::command]
+fn save_face_studio_draft(json: String) -> Result<(), String> {
+    let dir = SecurityState::data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
+    let path = dir.join("face_studio_draft.json");
+    std::fs::write(&path, json).map_err(|e| format!("Failed to save Face Studio draft: {e}"))
+}
+
+#[tauri::command]
+fn load_face_studio_draft() -> Result<String, String> {
+    let path = SecurityState::data_dir().join("face_studio_draft.json");
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => Ok(raw),
+        Err(_) => Ok(String::new()),
+    }
+}
+
 fn main() {
     let (sec_state, tls_config) =
         SecurityState::load_or_init().expect("Failed to initialize Solenne TLS/Security");
@@ -1389,6 +1469,7 @@ fn main() {
             let status_item = MenuItem::with_id(app, "status", "○ Disconnected", false, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let show_item = MenuItem::with_id(app, "show", "Open Solenne", true, None::<&str>)?;
+            let studio_item = MenuItem::with_id(app, "face_studio", "Face Studio", true, None::<&str>)?;
             let pair_item = MenuItem::with_id(app, "pair", "Pair Device", true, None::<&str>)?;
             let prof_music = CheckMenuItem::with_id(app, "prof_music", "Music", true, loaded_settings.active_profile == "Music", None::<&str>)?;
             let prof_study = CheckMenuItem::with_id(app, "prof_study", "Study", true, loaded_settings.active_profile == "Study", None::<&str>)?;
@@ -1399,7 +1480,7 @@ fn main() {
             let quit_item = MenuItem::with_id(app, "quit", "Quit Solenne", true, None::<&str>)?;
             let tray_menu = Menu::with_items(
                 app,
-                &[&status_item, &sep1, &show_item, &pair_item, &profile_submenu, &pause_item, &sep2, &quit_item],
+                &[&status_item, &sep1, &show_item, &studio_item, &pair_item, &profile_submenu, &pause_item, &sep2, &quit_item],
             )?;
 
             let tray_handles = Arc::new(TrayHandles {
@@ -1460,6 +1541,13 @@ fn main() {
                             let _ = w.unminimize();
                             let _ = w.set_focus();
                         }
+                    }
+                    "face_studio" => {
+                        let (theme, tint) = set_tray
+                            .read()
+                            .map(|g| (g.theme_mode.clone(), g.glass_tint))
+                            .unwrap_or_else(|_| ("blurred_glass".to_string(), 72));
+                        let _ = spawn_or_focus_face_studio(app, &theme, tint);
                     }
                     "pair" => {
                         let sec_c = sec_tray.clone();
@@ -2030,6 +2118,12 @@ fn main() {
             minimize_window,
             toggle_maximize_window,
             close_or_hide_window,
+            open_face_studio,
+            minimize_face_studio,
+            toggle_maximize_face_studio,
+            close_face_studio,
+            save_face_studio_draft,
+            load_face_studio_draft,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Solenne PC");
