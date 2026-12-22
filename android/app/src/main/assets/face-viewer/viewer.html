@@ -22,7 +22,7 @@
     #layersStage {
       position: fixed; inset: 0; width: 100vw; height: 100vh;
       overflow: hidden; z-index: 10; isolation: isolate;
-      pointer-events: none;
+      pointer-events: none; will-change: transform;
     }
     #bgIframe, #bgImageMedia, #bgVideoMedia {
       position: absolute; inset: 0; width: 100%; height: 100%;
@@ -33,6 +33,7 @@
       cursor: default !important;
       outline: none !important;
       box-shadow: none !important;
+      contain: layout style;
     }
   </style>
 </head>
@@ -355,7 +356,12 @@
             clearTimeout(tickTimeout);
             tickTimeout = null;
           }
+          try { SFM.Background.setPlayback({ paused: true }); } catch (_) {}
         } else {
+          try {
+            const pb = (currentPreset && currentPreset.background && currentPreset.background.playback) || { paused: false, speed: 1 };
+            SFM.Background.setPlayback(pb);
+          } catch (_) {}
           updateChangedLayers(true);
           scheduleNextTick();
         }

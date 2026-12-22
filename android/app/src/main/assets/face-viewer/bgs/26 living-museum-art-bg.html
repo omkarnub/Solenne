@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script id="solenne-perf-shim">(function(){if(window.__SOLENNE_PERF__)return;window.__SOLENNE_PERF__=1;var r=window.requestAnimationFrame.bind(window),q=[],h=false;function flush(){while(q.length&&!document.hidden){var c=q.shift();r(c);}h=false;}document.addEventListener("visibilitychange",function(){if(!document.hidden&&q.length&&!h){h=true;r(flush);}});window.requestAnimationFrame=function(cb){if(document.hidden){q.push(cb);return 0;}return r(cb);};})();</script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Solenne — Living Museum (Auto-Updating Famous Artworks)</title>

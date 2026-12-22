@@ -262,7 +262,13 @@ fun SolenneFacesPage(
                                 viewerReady = true
                                 val json = currentItem?.presetJson.orEmpty()
                                 if (json.isNotBlank()) {
-                                    val quoted = JSONObject.quote(json)
+                                    val slimJson = runCatching {
+                                        JSONObject(json).apply {
+                                            remove("thumbnailDataUrl")
+                                            remove("thumbnailLandscapeDataUrl")
+                                        }.toString()
+                                    }.getOrDefault(json)
+                                    val quoted = JSONObject.quote(slimJson)
                                     view?.evaluateJavascript(
                                         "window.renderFacePreset && window.renderFacePreset($quoted);",
                                         null,

@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script id="solenne-perf-shim">(function(){if(window.__SOLENNE_PERF__)return;window.__SOLENNE_PERF__=1;var r=window.requestAnimationFrame.bind(window),q=[],h=false;function flush(){while(q.length&&!document.hidden){var c=q.shift();r(c);}h=false;}document.addEventListener("visibilitychange",function(){if(!document.hidden&&q.length&&!h){h=true;r(flush);}});window.requestAnimationFrame=function(cb){if(document.hidden){q.push(cb);return 0;}return r(cb);};})();</script>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Lakeside Wildflower Meadow — Pixel Art Background</title>
@@ -87,7 +88,7 @@ const motes = Array.from({ length: 16 }, (_, i) => ({
 }));
 
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   canvas.width = Math.max(1, Math.round(window.innerWidth * dpr));
   canvas.height = Math.max(1, Math.round(window.innerHeight * dpr));
   ctx.imageSmoothingEnabled = false;
