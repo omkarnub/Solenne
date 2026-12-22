@@ -8,7 +8,7 @@
     "Step 2 of 5 · Style your clock",
     "Step 3 of 5 · Configure or skip the date",
     "Step 4 of 5 · Add an optional minimal widget",
-    "Step 5 of 5 · Name & export your face"
+    "Step 5 of 5 · Save or push to phone"
   ];
   const SWATCHES = ["#ffffff", "#f5f0e6", "#93c5fd", "#fde68a", "#fca5a5", "#1a1a1a"];
   const STORAGE_KEY = "solenne_wz_library_v1";
@@ -211,7 +211,7 @@
     $("wzStageHint").textContent = STEP_HINTS[step];
     $("wzBtnBack").disabled = step === 0;
     $("wzBtnBack").style.opacity = step === 0 ? "0.35" : "1";
-    $("wzBtnNext").textContent = step === 4 ? "Export JSON" : "Next →";
+    $("wzBtnNext").textContent = step === 4 ? "Save" : "Next →";
     if (step === 4) renderSavedList();
   }
 
@@ -281,15 +281,29 @@
     });
   }
 
-  function downloadExport() {
+  function saveCurrentFace(statusMsg) {
+    const list = loadLibrary();
     const obj = exportPresetObject();
-    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = (obj.name.toLowerCase().replace(/[^a-z0-9]+/g, "_") || "solenne_face") + ".json";
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    $("wzStatus").textContent = "Exported " + a.download;
+    list.unshift(obj);
+    saveLibrary(list);
+    renderSavedList();
+    $("wzStatus").textContent = statusMsg || "Saved!";
+    return obj;
+  }
+
+  function pushToPhone() {
+    const obj = saveCurrentFace("Saving & preparing for phone…");
+    if (window.__TAURI__?.core?.invoke) {
+      window.__TAURI__.core.invoke("push_faces_to_phone", { facesJson: JSON.stringify([obj]) })
+        .then((n) => {
+          $("wzStatus").textContent = n > 0 ? `Pushed to ${n} phone(s)!` : "Saved for phone — connects automatically.";
+        })
+        .catch(() => {
+          $("wzStatus").textContent = "Saved locally — open Solenne PC app to push to phone.";
+        });
+    } else {
+      $("wzStatus").textContent = "Saved locally — open Solenne PC app to push to phone.";
+    }
   }
 
   // Bind UI
@@ -307,7 +321,7 @@
 
   document.querySelectorAll(".wz-step").forEach((b) => b.onclick = () => setStep(Number(b.dataset.step)));
   $("wzBtnBack").onclick = () => setStep(step - 1);
-  $("wzBtnNext").onclick = () => { if (step === 4) downloadExport(); else setStep(step + 1); };
+  $("wzBtnNext").onclick = () => { if (step === 4) saveCurrentFace("Saved!"); else setStep(step + 1); };
 
   $("wzOrientLand").onclick = () => {
     orient = "landscape";
@@ -384,22 +398,8 @@
   $("wzWidgetW").oninput = (e) => { state.widget.w = Number(e.target.value); $("wzWidgetWVal").textContent = state.widget.w + "%"; renderPreview(); };
 
   $("wzFaceName").oninput = (e) => { state.name = e.target.value; };
-  $("wzBtnExport").onclick = downloadExport;
-  $("wzBtnSaveLocal").onclick = () => {
-    const list = loadLibrary();
-    list.unshift(exportPresetObject());
-    saveLibrary(list);
-    renderSavedList();
-    $("wzStatus").textContent = "Saved to local library!";
-  };
-  $("wzBtnReset").onclick = () => {
-    Object.assign(state, createDefaultState());
-    lastBgKey = "";
-    syncControlsFromState();
-    renderSceneGrid();
-    setStep(0);
-    renderPreview();
-  };
+  $("wzBtnPush").onclick = pushToPhone;
+  $("wzBtnSaveLocal").onclick = () => saveCurrentFace("Saved!");
 
   window.addEventListener("resize", () => renderPreview());
   setInterval(() => {
