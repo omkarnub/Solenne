@@ -946,12 +946,15 @@ class SolenneClient(
             }
             "faces_deck_sync" -> {
                 val raw = obj.optString("faces_json", "")
-                val hydrated = hydrateFacesDeckAssets(raw)
-                val items = parseFacesDeck(hydrated)
-                // Persist loaded clock faces permanently on the phone unless the user clears them manually.
-                if (items.isNotEmpty()) {
-                    saveCachedFacesDeck(raw)
-                    _state.update { it.copy(facesDeck = items) }
+                if (raw.isNotBlank()) {
+                    scope.launch(Dispatchers.Default) {
+                        val items = parseFacesDeck(raw)
+                        // Persist loaded clock faces permanently on the phone unless the user clears them manually.
+                        if (items.isNotEmpty()) {
+                            saveCachedFacesDeck(raw)
+                            _state.update { it.copy(facesDeck = items) }
+                        }
+                    }
                 }
             }
             "artwork_thumb" -> {
@@ -1113,13 +1116,15 @@ class SolenneClient(
             val arr = org.json.JSONArray(hydrated)
             for (i in 0 until arr.length()) {
                 val f = arr.optJSONObject(i) ?: continue
+                f.remove("thumbnailDataUrl")
+                f.remove("thumbnailLandscapeDataUrl")
                 items.add(
                     FaceDeckItem(
                         id = f.optString("id", "face_$i"),
                         name = f.optString("name", "Untitled Face"),
                         badge = f.optString("badge", ""),
                         background = f.optString("backgroundFile", f.optString("background", "")),
-                        thumbnailDataUrl = f.optString("thumbnailDataUrl", ""),
+                        thumbnailDataUrl = "",
                         presetJson = f.toString(),
                     ),
                 )

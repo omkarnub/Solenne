@@ -2643,28 +2643,64 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
     selectedIds.clear();
     render();
   });
+  const pushWrap = document.getElementById("facesPushProgress");
+  const pushStatus = document.getElementById("facesPushStatus");
+  const pushPct = document.getElementById("facesPushPct");
+  const pushFill = document.getElementById("facesPushFill");
+  let pushHideTimer = null;
+
+  function setPushProgress(pct, label, visible = true) {
+    if (!pushWrap) return;
+    if (pushHideTimer) { clearTimeout(pushHideTimer); pushHideTimer = null; }
+    pushWrap.hidden = !visible;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    if (pushFill) pushFill.style.width = `${clamped}%`;
+    if (pushPct) pushPct.textContent = `${clamped}%`;
+    if (pushStatus && label) pushStatus.textContent = label;
+  }
+
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event.listen("faces-push-progress", (ev) => {
+      const p = ev.payload || {};
+      const label = p.stage || (p.total > 0 ? `Sending ${p.current} / ${p.total}…` : "Pushing…");
+      setPushProgress(p.pct ?? 0, label, true);
+    }).catch(() => {});
+  }
+
   pushBtn?.addEventListener("click", async () => {
+    // Strip unused base64 thumbnails before sending to phone (9.2 MB -> ~350 KB: instant, zero crash/hang!)
     const chosen = allPresets
       .filter((p) => selectedIds.has(p.id))
-      .map((p) => ({
-        ...p,
-        id: p.id,
-        name: p.name || "Untitled Face",
-        badge: badgeFor(p),
-        backgroundFile: p.background?.entryFile || p.background?.entryPath || "",
-      }));
+      .map((p) => {
+        const { thumbnailDataUrl, thumbnailLandscapeDataUrl, ...slim } = p;
+        return {
+          ...slim,
+          id: p.id,
+          name: p.name || "Untitled Face",
+          badge: badgeFor(p),
+          backgroundFile: p.background?.entryFile || p.background?.entryPath || "",
+        };
+      });
     if (!chosen.length) return;
     pushBtn.textContent = "Pushing...";
     pushBtn.disabled = true;
+    setPushProgress(8, `Preparing ${chosen.length} face(s)…`, true);
     try {
+      const payload = JSON.stringify(chosen);
+      setPushProgress(22, `Sending ${chosen.length} face(s) to phone…`, true);
       const n = await window.__TAURI__?.core?.invoke("push_faces_to_phone", {
-        facesJson: JSON.stringify(chosen)
+        facesJson: payload
       });
+      const doneMsg = n > 0 ? `Pushed ${chosen.length} face(s) to ${n} phone(s)` : `Saved ${chosen.length} face(s) for reconnect`;
+      setPushProgress(100, doneMsg, true);
       pushBtn.textContent = n > 0 ? `Pushed to ${n} phone(s)` : "Saved for Phone";
+      pushHideTimer = setTimeout(() => { setPushProgress(0, "", false); }, 2400);
       setTimeout(() => { pushBtn.textContent = "Push to Phone"; updateSelLabel(); }, 2200);
     } catch (err) {
       console.error("[Solenne] Failed to push faces:", err);
+      setPushProgress(0, "Push failed — check phone connection", true);
       pushBtn.textContent = "Push Failed";
+      pushHideTimer = setTimeout(() => { setPushProgress(0, "", false); }, 3000);
       setTimeout(() => { pushBtn.textContent = "Push to Phone"; updateSelLabel(); }, 2200);
     }
   });

@@ -246,6 +246,16 @@ pub fn build_faces_deck_messages(faces_json: &str) -> Vec<ServerMessage> {
         }];
     };
 
+    // Strip unused gallery thumbnails so the phone never downloads/hydrates megabytes of base64 PNGs.
+    if let Value::Array(ref mut arr) = val {
+        for item in arr.iter_mut() {
+            if let Value::Object(map) = item {
+                map.remove("thumbnailDataUrl");
+                map.remove("thumbnailLandscapeDataUrl");
+            }
+        }
+    }
+
     let mut extracted: Vec<(String, String)> = Vec::new();
     let mut seen_hashes = std::collections::HashSet::<String>::new();
 

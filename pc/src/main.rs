@@ -1445,7 +1445,7 @@ fn load_face_studio_draft() -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn push_faces_to_phone(state: State<'_, AppState>, faces_json: String) -> Result<usize, String> {
+async fn push_faces_to_phone(app: AppHandle, state: State<'_, AppState>, faces_json: String) -> Result<usize, String> {
     let dir = SecurityState::data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(dir.join("faces_deck.json"), &faces_json);
@@ -1453,9 +1453,26 @@ async fn push_faces_to_phone(state: State<'_, AppState>, faces_json: String) -> 
         .map(|v| v.len())
         .unwrap_or(0);
     let msgs = crate::protocol::build_faces_deck_messages(&faces_json);
+    let total = msgs.len().max(1);
     let mut receivers = 0usize;
-    for msg in msgs {
+    for (idx, msg) in msgs.into_iter().enumerate() {
         receivers = receivers.max(state.broadcast_tx.send(msg).unwrap_or(0));
+        let current = idx + 1;
+        let pct = ((current * 100) / total).min(100);
+        let stage = if current == total {
+            format!("Finalizing {count} face(s)…")
+        } else {
+            format!("Sending chunk {current} / {total}…")
+        };
+        let _ = app.emit(
+            "faces-push-progress",
+            serde_json::json!({
+                "current": current,
+                "total": total,
+                "pct": pct,
+                "stage": stage
+            }),
+        );
     }
     push_log(
         &state.logs,
