@@ -192,15 +192,45 @@ void main() {
     col += sunCol * (glow * 0.55 + disc * 1.15) * clamp(day + golden, 0.0, 1.0);
   }
 
-  // Night stars
+  // Realistic 2-layer circular night starfield with organic atmospheric scintillation
   float night = 1.0 - clamp(day + golden * 0.6, 0.0, 1.0);
-  if (night > 0.05 && gloomy < 0.7) {
-    vec2 sp = floor(uv * vec2(140.0 * aspect, 140.0));
-    float st = hash(sp);
-    if (st > 0.992) {
-      float tw = 0.55 + 0.45 * sin(u_time * 2.4 + st * 90.0);
-      col += vec3(0.85, 0.92, 1.0) * tw * night * (1.0 - gloomy) * smoothstep(0.15, 0.5, uv.y);
+  if (night > 0.04 && gloomy < 0.75) {
+    float horizonFade = smoothstep(0.14, 0.56, uv.y);
+    float atm = mix(1.0, 0.35, smoothstep(0.15, 0.85, uv.y)); // stronger twinkle near horizon
+    float vis = night * (1.0 - gloomy) * horizonFade;
+    vec3 starAccum = vec3(0.0);
+
+    // Layer 1: fine distant pinprick stars
+    vec2 g1 = uv * vec2(85.0 * aspect, 85.0);
+    vec2 id1 = floor(g1);
+    vec2 f1 = fract(g1) - 0.5;
+    float h1 = hash(id1);
+    if (h1 > 0.88) {
+      vec2 jitter = vec2(hash(id1 + 13.7), hash(id1 + 41.3)) - 0.5;
+      float d1 = length(f1 - jitter * 0.72);
+      float core1 = smoothstep(0.085, 0.0, d1);
+      float tw1 = 0.82 + 0.18 * atm * (0.6 * sin(u_time * (0.65 + h1 * 1.1) + h1 * 90.0) + 0.4 * sin(u_time * (1.3 + h1 * 1.7) + h1 * 43.0));
+      float mag1 = smoothstep(0.88, 1.0, h1);
+      vec3 tint1 = mix(vec3(1.0, 0.93, 0.84), vec3(0.84, 0.91, 1.0), hash(id1 + 7.1));
+      starAccum += tint1 * core1 * tw1 * (0.28 + 0.52 * mag1);
     }
+
+    // Layer 2: sparse crisp hero stars with subtle Airy halo
+    vec2 g2 = uv * vec2(32.0 * aspect, 32.0) + 19.4;
+    vec2 id2 = floor(g2);
+    vec2 f2 = fract(g2) - 0.5;
+    float h2 = hash(id2 + 5.2);
+    if (h2 > 0.915) {
+      vec2 jitter2 = vec2(hash(id2 + 23.1), hash(id2 + 67.8)) - 0.5;
+      float d2 = length(f2 - jitter2 * 0.65);
+      float core2 = exp(-d2 * d2 * 260.0);
+      float halo2 = exp(-d2 * 14.0) * 0.22;
+      float tw2 = 0.78 + 0.22 * atm * (0.55 * sin(u_time * (0.85 + h2 * 1.4) + h2 * 120.0) + 0.45 * sin(u_time * (1.75 + h2 * 2.1) + h2 * 51.0));
+      vec3 tint2 = mix(vec3(1.0, 0.88, 0.74), vec3(0.78, 0.88, 1.0), hash(id2 + 11.4));
+      starAccum += tint2 * (core2 + halo2) * tw2 * (0.55 + 0.55 * smoothstep(0.915, 1.0, h2));
+    }
+
+    col += starAccum * vis;
   }
 
   // Volumetric FBM Cloud Deck
