@@ -16,10 +16,18 @@ pub struct DeckButton {
     #[serde(default = "default_btn_color")]
     pub color: String,
     #[serde(default = "default_btn_size")]
-    pub size: String, // "1x1" | "2x1"
-    pub action: String, // "open_app" | "open_website" | "open_folder" | "custom_command" | "custom_webhook" | "volume_set" | "volume_up" | "volume_down" | "mute_audio" | "mic_mute" | "lock" | "sleep" | "shutdown" | "restart"
+    pub size: String, // "1x1" | "2x1" | "1x2" | "1x3" | "4x1"
+    pub action: String,
     #[serde(default)]
     pub target: String,
+    #[serde(default = "default_grid_pos")]
+    pub col: i32, // 0..3 (-1 = auto-place)
+    #[serde(default = "default_grid_pos")]
+    pub row: i32, // 0..2 (-1 = auto-place)
+}
+
+fn default_grid_pos() -> i32 {
+    -1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,78 +58,48 @@ fn default_btn_size() -> String {
     "1x1".to_string()
 }
 
+fn mk_btn(
+    id: &str,
+    name: &str,
+    icon: &str,
+    size: &str,
+    action: &str,
+    target: &str,
+    col: i32,
+    row: i32,
+) -> DeckButton {
+    DeckButton {
+        id: id.into(),
+        name: name.into(),
+        icon: icon.into(),
+        color: "neutral".into(),
+        size: size.into(),
+        action: action.into(),
+        target: target.into(),
+        col,
+        row,
+    }
+}
+
 pub fn default_deck_profiles() -> Vec<DeckProfile> {
     vec![
         DeckProfile {
-            id: "prof-music".into(),
-            name: "Music".into(),
+            id: "prof-general".into(),
+            name: "General".into(),
             pages: vec![DeckPage {
-                id: "page-music-1".into(),
+                id: "page-general-1".into(),
                 name: "Page 1".into(),
                 buttons: vec![
-                    DeckButton {
-                        id: "btn-m1".into(),
-                        name: "Mute Audio".into(),
-                        icon: "vol".into(),
-                        color: "neutral".into(),
-                        size: "1x1".into(),
-                        action: "mute_audio".into(),
-                        target: String::new(),
-                    },
-                    DeckButton {
-                        id: "btn-m2".into(),
-                        name: "Vol 50%".into(),
-                        icon: "vol".into(),
-                        color: "sage".into(),
-                        size: "1x1".into(),
-                        action: "volume_set".into(),
-                        target: "50".into(),
-                    },
-                    DeckButton {
-                        id: "btn-m3".into(),
-                        name: "Vol +10%".into(),
-                        icon: "vol".into(),
-                        color: "neutral".into(),
-                        size: "1x1".into(),
-                        action: "volume_up".into(),
-                        target: String::new(),
-                    },
-                    DeckButton {
-                        id: "btn-m4".into(),
-                        name: "Vol -10%".into(),
-                        icon: "vol".into(),
-                        color: "neutral".into(),
-                        size: "1x1".into(),
-                        action: "volume_down".into(),
-                        target: String::new(),
-                    },
-                    DeckButton {
-                        id: "btn-m5".into(),
-                        name: "YouTube Music".into(),
-                        icon: "globe".into(),
-                        color: "rose".into(),
-                        size: "2x1".into(),
-                        action: "open_website".into(),
-                        target: "https://music.youtube.com".into(),
-                    },
-                    DeckButton {
-                        id: "btn-m6".into(),
-                        name: "Mic Mute".into(),
-                        icon: "mic".into(),
-                        color: "amber".into(),
-                        size: "1x1".into(),
-                        action: "mic_mute".into(),
-                        target: String::new(),
-                    },
-                    DeckButton {
-                        id: "btn-m7".into(),
-                        name: "Lock PC".into(),
-                        icon: "lock".into(),
-                        color: "slate".into(),
-                        size: "1x1".into(),
-                        action: "lock".into(),
-                        target: String::new(),
-                    },
+                    mk_btn("w-bright", "Brightness", "sun", "2x1", "widget_brightness", "", 0, 0),
+                    mk_btn("w-vol", "Master Volume", "vol", "2x1", "widget_volume", "", 2, 0),
+                    mk_btn("btn-g1", "Displays", "monitor", "1x1", "display_mode", "", 0, 1),
+                    mk_btn("btn-g2", "Windows", "windows", "1x1", "open_windows", "", 1, 1),
+                    mk_btn("btn-g3", "Clipboard", "clipboard", "1x1", "open_clipboard", "", 2, 1),
+                    mk_btn("btn-g4", "Mic Mute", "mic", "1x1", "mic_mute", "", 3, 1),
+                    mk_btn("btn-g5", "Show Desktop", "desktop", "1x1", "show_desktop", "", 0, 2),
+                    mk_btn("btn-g6", "Screen Snip", "camera", "1x1", "screen_snip", "", 1, 2),
+                    mk_btn("btn-g7", "Night Light", "moon", "1x1", "night_light", "", 2, 2),
+                    mk_btn("btn-g8", "Lock PC", "lock", "1x1", "lock", "", 3, 2),
                 ],
             }],
         },
@@ -132,51 +110,15 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
                 id: "page-study-1".into(),
                 name: "Page 1".into(),
                 buttons: vec![
-                    DeckButton {
-                        id: "btn-s1".into(),
-                        name: "Mic Mute".into(),
-                        icon: "mic".into(),
-                        color: "amber".into(),
-                        size: "1x1".into(),
-                        action: "mic_mute".into(),
-                        target: String::new(),
-                    },
-                    DeckButton {
-                        id: "btn-s2".into(),
-                        name: "Focus Vol 25%".into(),
-                        icon: "vol".into(),
-                        color: "sage".into(),
-                        size: "1x1".into(),
-                        action: "volume_set".into(),
-                        target: "25".into(),
-                    },
-                    DeckButton {
-                        id: "btn-s3".into(),
-                        name: "GitHub".into(),
-                        icon: "globe".into(),
-                        color: "slate".into(),
-                        size: "2x1".into(),
-                        action: "open_website".into(),
-                        target: "https://github.com".into(),
-                    },
-                    DeckButton {
-                        id: "btn-s4".into(),
-                        name: "Terminal".into(),
-                        icon: "terminal".into(),
-                        color: "neutral".into(),
-                        size: "1x1".into(),
-                        action: "open_app".into(),
-                        target: "wt.exe".into(),
-                    },
-                    DeckButton {
-                        id: "btn-s5".into(),
-                        name: "Notepad".into(),
-                        icon: "app".into(),
-                        color: "neutral".into(),
-                        size: "1x1".into(),
-                        action: "open_app".into(),
-                        target: "notepad.exe".into(),
-                    },
+                    mk_btn("w-s-bright", "Brightness", "sun", "2x1", "widget_brightness", "", 0, 0),
+                    mk_btn("w-s-vol", "Master Volume", "vol", "2x1", "widget_volume", "", 2, 0),
+                    mk_btn("btn-s1", "Mic Mute", "mic", "1x1", "mic_mute", "", 0, 1),
+                    mk_btn("btn-s2", "DND", "bell_off", "1x1", "dnd_toggle", "", 1, 1),
+                    mk_btn("btn-s3", "GitHub", "globe", "2x1", "open_website", "https://github.com", 2, 1),
+                    mk_btn("btn-s4", "Terminal", "terminal", "1x1", "terminal", "", 0, 2),
+                    mk_btn("btn-s5", "Explorer", "folder", "1x1", "file_explorer", "", 1, 2),
+                    mk_btn("btn-s6", "Screen Snip", "camera", "1x1", "screen_snip", "", 2, 2),
+                    mk_btn("btn-s7", "Battery Saver", "battery_saver", "1x1", "power_saver", "", 3, 2),
                 ],
             }],
         },
@@ -187,33 +129,15 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
                 id: "page-gaming-1".into(),
                 name: "Page 1".into(),
                 buttons: vec![
-                    DeckButton {
-                        id: "btn-g1".into(),
-                        name: "Mic Mute".into(),
-                        icon: "mic".into(),
-                        color: "rose".into(),
-                        size: "2x1".into(),
-                        action: "mic_mute".into(),
-                        target: String::new(),
-                    },
-                    DeckButton {
-                        id: "btn-g2".into(),
-                        name: "Vol 80%".into(),
-                        icon: "vol".into(),
-                        color: "violet".into(),
-                        size: "1x1".into(),
-                        action: "volume_set".into(),
-                        target: "80".into(),
-                    },
-                    DeckButton {
-                        id: "btn-g3".into(),
-                        name: "Mute Audio".into(),
-                        icon: "vol".into(),
-                        color: "neutral".into(),
-                        size: "1x1".into(),
-                        action: "mute_audio".into(),
-                        target: String::new(),
-                    },
+                    mk_btn("w-gm-vol", "Master Volume", "vol", "1x3", "widget_volume", "", 3, 0),
+                    mk_btn("btn-gm1", "Mic Mute", "mic", "2x1", "mic_mute", "", 0, 0),
+                    mk_btn("btn-gm2", "High Perf", "battery_perf", "1x1", "power_performance", "", 2, 0),
+                    mk_btn("btn-gm3", "Audio Out", "headphones", "1x1", "audio_cycle", "", 0, 1),
+                    mk_btn("btn-gm4", "Play / Pause", "play", "1x1", "media_play_pause", "", 1, 1),
+                    mk_btn("btn-gm5", "Next Track", "skip_next", "1x1", "media_next", "", 2, 1),
+                    mk_btn("btn-gm6", "DND", "bell_off", "1x1", "dnd_toggle", "", 0, 2),
+                    mk_btn("btn-gm7", "Screen Snip", "camera", "1x1", "screen_snip", "", 1, 2),
+                    mk_btn("btn-gm8", "Task Mgr", "activity", "1x1", "task_manager", "", 2, 2),
                 ],
             }],
         },

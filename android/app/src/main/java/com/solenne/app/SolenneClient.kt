@@ -57,6 +57,8 @@ data class DeckButtonInfo(
     val size: String = "1x1",
     val action: String = "",
     val target: String = "",
+    val col: Int = -1,
+    val row: Int = -1,
 )
 
 data class DeckPageInfo(
@@ -143,6 +145,15 @@ data class MonitorInfoItem(
     val width: Int,
     val height: Int,
     val primary: Boolean,
+    val brightness: Int = 75,
+    val backend: String = "DDC/CI",
+    val isInternal: Boolean = false,
+)
+
+data class TopProcessInfo(
+    val name: String,
+    val value: Float,
+    val display: String,
 )
 
 data class SystemStatsInfo(
@@ -159,6 +170,8 @@ data class SystemStatsInfo(
     val cpuTempC: Float? = null,
     val netDownMbps: Float = 0f,
     val netUpMbps: Float = 0f,
+    val diskReadMbps: Float = 0f,
+    val diskWriteMbps: Float = 0f,
     val drives: List<DriveInfoItem> = emptyList(),
     val monitors: List<MonitorInfoItem> = emptyList(),
 )
@@ -212,6 +225,11 @@ data class SolenneUiState(
     val deckProfiles: List<DeckProfileInfo> = emptyList(),
     val deckPowerEnabled: Boolean = false,
     val deckConfirmPower: Boolean = true,
+    val autoContextEnabled: Boolean = true,
+    val autoContextLockedManual: Boolean = false,
+    val autoContextApp: String = "",
+    val autoContextProfile: String = "",
+    val autoContextReason: String = "",
     val audioSessions: List<AppAudioSessionInfo> = emptyList(),
     val syncedWeather: SyncedWeatherInfo? = null,
     val systemStats: SystemStatsInfo? = null,
@@ -220,6 +238,10 @@ data class SolenneUiState(
     val ramHistory: List<Float> = emptyList(),
     val netDownHistory: List<Float> = emptyList(),
     val netUpHistory: List<Float> = emptyList(),
+    val diskReadHistory: List<Float> = emptyList(),
+    val diskWriteHistory: List<Float> = emptyList(),
+    val topProcessesMetric: String = "",
+    val topProcesses: List<TopProcessInfo> = emptyList(),
     val openWindows: List<WindowItemInfo> = emptyList(),
     val clipboardItems: List<ClipboardEntryInfo> = emptyList(),
     val notifications: List<NotificationItemInfo> = emptyList(),
@@ -445,8 +467,27 @@ class SolenneClient(
     }
 
     fun setDeckProfile(profile: String) = sendCommand("deck_set_profile", profile)
+    fun setAutoContextEnabled(enabled: Boolean) = sendCommand("auto_context_toggle", enabled)
+    fun resumeAutoContext() = sendCommand("auto_context_resume", true)
 
     fun switchDisplayMode(mode: String) = sendCommand("display_mode", mode)
+
+    fun setMonitorBrightness(target: String, pct: Int, linkedMode: String = "offset") {
+        val payload = JSONObject()
+            .put("target", target)
+            .put("value", pct.coerceIn(0, 100))
+            .put("linked_mode", linkedMode)
+        sendCommand("display_brightness", payload)
+    }
+
+    fun sendDeckSystemCommand(action: String) {
+        sendCommand(action)
+    }
+
+    fun requestTopProcesses(metric: String) {
+        _state.update { it.copy(topProcessesMetric = "", topProcesses = emptyList()) }
+        sendCommand("top_processes", metric)
+    }
     fun focusWindow(hwnd: Long) = sendCommand("window_focus", hwnd)
     fun closeWindow(hwnd: Long) = sendCommand("window_close", hwnd)
     fun sendNumpadKey(key: String) = sendCommand("numpad_key", key)
@@ -783,6 +824,8 @@ class SolenneClient(
                                                 size = bObj.optString("size", "1x1"),
                                                 action = bObj.optString("action"),
                                                 target = bObj.optString("target"),
+                                                col = bObj.optInt("col", -1),
+                                                row = bObj.optInt("row", -1),
                                             ),
                                         )
                                     }
@@ -811,6 +854,22 @@ class SolenneClient(
                         deckProfiles = profiles,
                         deckPowerEnabled = powerEnabled,
                         deckConfirmPower = confirmPower,
+                    )
+                }
+            }
+            "auto_context_state" -> {
+                val en = obj.optBoolean("enabled", true)
+                val locked = obj.optBoolean("locked_manual", false)
+                val app = obj.optString("app_name", "")
+                val prof = obj.optString("matched_profile", "")
+                val reason = obj.optString("reason", "")
+                _state.update {
+                    it.copy(
+                        autoContextEnabled = en,
+                        autoContextLockedManual = locked,
+                        autoContextApp = app,
+                        autoContextProfile = prof,
+                        autoContextReason = reason,
                     )
                 }
             }
@@ -848,6 +907,9 @@ class SolenneClient(
                                 width = m.optInt("width", 0),
                                 height = m.optInt("height", 0),
                                 primary = m.optBoolean("primary", false),
+                                brightness = m.optInt("brightness", 75),
+                                backend = m.optString("backend", "DDC/CI"),
+                                isInternal = m.optBoolean("is_internal", false),
                             ),
                         )
                     }
@@ -866,6 +928,8 @@ class SolenneClient(
                     cpuTempC = if (obj.isNull("cpu_temp_c")) null else obj.optDouble("cpu_temp_c").toFloat(),
                     netDownMbps = obj.optDouble("net_down_mbps", 0.0).toFloat().coerceAtLeast(0f),
                     netUpMbps = obj.optDouble("net_up_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    diskReadMbps = obj.optDouble("disk_read_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    diskWriteMbps = obj.optDouble("disk_write_mbps", 0.0).toFloat().coerceAtLeast(0f),
                     drives = drives,
                     monitors = monitors,
                 )
@@ -877,7 +941,29 @@ class SolenneClient(
                         ramHistory = (cur.ramHistory + stats.ramPct).takeLast(40),
                         netDownHistory = (cur.netDownHistory + stats.netDownMbps).takeLast(40),
                         netUpHistory = (cur.netUpHistory + stats.netUpMbps).takeLast(40),
+                        diskReadHistory = (cur.diskReadHistory + stats.diskReadMbps).takeLast(40),
+                        diskWriteHistory = (cur.diskWriteHistory + stats.diskWriteMbps).takeLast(40),
                     )
+                }
+            }
+            "top_processes" -> {
+                val metric = obj.optString("metric", "cpu")
+                val arr = obj.optJSONArray("items")
+                val items = mutableListOf<TopProcessInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val itObj = arr.optJSONObject(i) ?: continue
+                        items.add(
+                            TopProcessInfo(
+                                name = itObj.optString("name", "Process"),
+                                value = itObj.optDouble("value", 0.0).toFloat(),
+                                display = itObj.optString("display", ""),
+                            ),
+                        )
+                    }
+                }
+                _state.update { cur ->
+                    cur.copy(topProcessesMetric = metric, topProcesses = items)
                 }
             }
             "windows_list" -> {

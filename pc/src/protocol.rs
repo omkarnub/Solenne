@@ -21,12 +21,28 @@ pub struct DriveInfo {
     pub total_gb: f32,
 }
 
+fn default_brightness() -> u8 { 75 }
+fn default_backend() -> String { "DDC/CI".to_string() }
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MonitorInfo {
     pub name: String,
     pub width: u32,
     pub height: u32,
     pub primary: bool,
+    #[serde(default = "default_brightness")]
+    pub brightness: u8,
+    #[serde(default = "default_backend")]
+    pub backend: String,
+    #[serde(default)]
+    pub is_internal: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TopProcessItem {
+    pub name: String,
+    pub value: f32,
+    pub display: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -175,8 +191,24 @@ pub enum ServerMessage {
         cpu_temp_c: Option<f32>,
         net_down_mbps: f32,
         net_up_mbps: f32,
+        #[serde(default)]
+        disk_read_mbps: f32,
+        #[serde(default)]
+        disk_write_mbps: f32,
         drives: Vec<DriveInfo>,
         monitors: Vec<MonitorInfo>,
+    },
+    TopProcesses {
+        metric: String,
+        items: Vec<TopProcessItem>,
+    },
+    AutoContextState {
+        enabled: bool,
+        locked_manual: bool,
+        app_name: String,
+        process_name: String,
+        matched_profile: String,
+        reason: String,
     },
     WindowsList {
         windows: Vec<WindowItem>,

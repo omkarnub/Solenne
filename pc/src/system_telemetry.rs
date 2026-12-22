@@ -243,8 +243,12 @@ $mons = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
                 width: item.get("width").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
                 height: item.get("height").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
                 primary: item.get("primary").and_then(|x| x.as_bool()).unwrap_or(false),
+                brightness: 75,
+                backend: "DDC/CI".to_string(),
+                is_internal: false,
             });
         }
+        crate::deck_controls::enrich_monitors(&mut res);
         res
     };
 
@@ -286,32 +290,28 @@ impl FullTelemetryCollector {
         let cpu_pct = (self.cpu.sample_pct() * 10.0).round() / 10.0;
         let gpu = sample_nvidia_gpu();
 
-        let mut down_mbps = 0.0_f32;
-        let mut up_mbps = 0.0_f32;
+        // Native Win32 RAM (<0.01ms) + Native PDH Network & Disk Read/Write (<0.2ms) EVERY tick (zero sawtooth!)
+        let (ram_used_gb, ram_total_gb, ram_pct) = crate::deck_controls::sample_ram_native();
+        let (down_mbps, up_mbps, disk_read_mbps, disk_write_mbps) =
+            crate::deck_controls::sample_io_rates_native();
 
-        // Refresh RAM, Network bytes, Drives, Monitors every 2 ticks (~4s)
-        if self.tick_count % 2 == 1 {
+        // Only refresh slow fixed-drive capacity every 15 ticks (~30s)
+        if self.tick_count % 15 == 1 {
             let next = sample_host_snapshot();
-            let dt = self.last_net_wall.elapsed().as_secs_f64().max(0.5);
-            if next.rx_bytes >= self.last_rx && self.last_rx > 0 {
-                let d_rx = (next.rx_bytes - self.last_rx) as f64;
-                down_mbps = ((d_rx * 8.0) / (dt * 1_000_000.0)) as f32;
-            }
-            if next.tx_bytes >= self.last_tx && self.last_tx > 0 {
-                let d_tx = (next.tx_bytes - self.last_tx) as f64;
-                up_mbps = ((d_tx * 8.0) / (dt * 1_000_000.0)) as f32;
-            }
             self.last_rx = next.rx_bytes;
             self.last_tx = next.tx_bytes;
             self.last_net_wall = Instant::now();
             self.cached_host = next;
         }
 
+        let mut monitors = self.cached_host.monitors.clone();
+        crate::deck_controls::enrich_monitors(&mut monitors);
+
         ServerMessage::SystemStats {
             cpu_pct,
-            ram_used_gb: self.cached_host.ram_used_gb,
-            ram_total_gb: self.cached_host.ram_total_gb,
-            ram_pct: (self.cached_host.ram_pct * 10.0).round() / 10.0,
+            ram_used_gb: if ram_total_gb > 0.0 { ram_used_gb } else { self.cached_host.ram_used_gb },
+            ram_total_gb: if ram_total_gb > 0.0 { ram_total_gb } else { self.cached_host.ram_total_gb },
+            ram_pct: if ram_total_gb > 0.0 { ram_pct } else { (self.cached_host.ram_pct * 10.0).round() / 10.0 },
             gpu_name: if gpu.name.is_empty() {
                 "GPU".into()
             } else {
@@ -323,10 +323,12 @@ impl FullTelemetryCollector {
             gpu_vram_total_mb: gpu.vram_total_mb,
             gpu_power_w: gpu.power_w,
             cpu_temp_c: None,
-            net_down_mbps: (down_mbps * 100.0).round() / 100.0,
-            net_up_mbps: (up_mbps * 100.0).round() / 100.0,
+            net_down_mbps: down_mbps,
+            net_up_mbps: up_mbps,
+            disk_read_mbps,
+            disk_write_mbps,
             drives: self.cached_host.drives.clone(),
-            monitors: self.cached_host.monitors.clone(),
+            monitors,
         }
     }
 }

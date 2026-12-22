@@ -1398,12 +1398,24 @@
       deckEditTargetRow.classList.remove("hidden");
       deckEditTargetLabel.textContent = "Webhook URL (POST default, or prefix with GET )";
       deckEditTarget.placeholder = "e.g. https://hooks.example.com/trigger or GET http://localhost:8080/ping";
+    } else if (act === "hotkey") {
+      deckEditTargetRow.classList.remove("hidden");
+      deckEditTargetLabel.textContent = "Keyboard Hotkey Combo";
+      deckEditTarget.placeholder = "e.g. ctrl+shift+m, win+alt+r, alt+f4, f12";
+    } else if (act === "macro_chain") {
+      deckEditTargetRow.classList.remove("hidden");
+      deckEditTargetLabel.textContent = "Multi-Step Macro (semicolon separated)";
+      deckEditTarget.placeholder = "e.g. brightness:65; dnd; night_light; open_app:code";
     } else if (act === "volume_set") {
       deckEditTargetRow.classList.remove("hidden");
       deckEditTargetLabel.textContent = "Volume Percentage (0 - 100)";
       deckEditTarget.placeholder = "50";
     } else {
       deckEditTargetRow.classList.add("hidden");
+    }
+    const runPick = document.getElementById("deckRunningAppPick");
+    if (runPick) {
+      runPick.classList.toggle("hidden", act !== "open_app");
     }
   }
 
@@ -1549,6 +1561,11 @@
   }
 
   function renderDeckView(state) {
+    if (window.__solenneRenderDeckStudio) {
+      window.__solenneRenderDeckStudio(state);
+      return;
+    }
+    if (!deckGrid || !deckProfileTabs) return;
     const s = state.settings || {};
     const profiles = Array.isArray(s.deck_profiles) && s.deck_profiles.length > 0
       ? s.deck_profiles
@@ -1728,10 +1745,10 @@
   }
 
   // Deck event bindings
-  btnDeckAddBtn.addEventListener("click", () => openDeckEditor(null));
-  btnDeckEditorClose.addEventListener("click", closeDeckEditor);
-  btnDeckCancel.addEventListener("click", closeDeckEditor);
-  deckEditAction.addEventListener("change", updateEditorTargetVisibility);
+  btnDeckAddBtn?.addEventListener("click", () => openDeckEditor(null));
+  btnDeckEditorClose?.addEventListener("click", closeDeckEditor);
+  btnDeckCancel?.addEventListener("click", closeDeckEditor);
+  deckEditAction?.addEventListener("change", updateEditorTargetVisibility);
   deckSizeButtons.forEach((b) => {
     b.addEventListener("click", () => {
       editorSize = b.dataset.deckSize || "1x1";
@@ -1739,7 +1756,7 @@
     });
   });
 
-  btnDeckSave.addEventListener("click", () => {
+  btnDeckSave?.addEventListener("click", () => {
     const name = deckEditName.value.trim();
     if (!name) {
       deckEditName.focus();
@@ -1774,14 +1791,14 @@
     saveSettingsPatch({ deck_profiles: profiles });
   });
 
-  btnDeckDuplicate.addEventListener("click", () => {
+  btnDeckDuplicate?.addEventListener("click", () => {
     if (editingButtonId) duplicateDeckButton(editingButtonId);
   });
-  btnDeckDelete.addEventListener("click", () => {
+  btnDeckDelete?.addEventListener("click", () => {
     if (editingButtonId) deleteDeckButton(editingButtonId);
   });
 
-  btnDeckNewProfile.addEventListener("click", () => {
+  btnDeckNewProfile?.addEventListener("click", () => {
     const name = window.prompt("New profile name (e.g. Coding, Editing, Stream):");
     if (!name || !name.trim()) return;
     const clean = name.trim();
@@ -1800,7 +1817,7 @@
     saveSettingsPatch({ deck_profiles: profiles, active_profile: clean });
   });
 
-  btnDeckRenameProfile.addEventListener("click", () => {
+  btnDeckRenameProfile?.addEventListener("click", () => {
     const profiles = cloneProfiles();
     const pIdx = getActiveProfileIndex(profiles);
     const cur = profiles[pIdx];
@@ -1812,7 +1829,7 @@
     saveSettingsPatch({ deck_profiles: profiles, active_profile: clean });
   });
 
-  btnDeckDeleteProfile.addEventListener("click", () => {
+  btnDeckDeleteProfile?.addEventListener("click", () => {
     const profiles = cloneProfiles();
     if (profiles.length <= 1) return;
     const pIdx = getActiveProfileIndex(profiles);
@@ -1825,7 +1842,7 @@
     saveSettingsPatch({ deck_profiles: profiles, active_profile: profiles[0].name });
   });
 
-  btnDeckAddPage.addEventListener("click", () => {
+  btnDeckAddPage?.addEventListener("click", () => {
     const profiles = cloneProfiles();
     const pIdx = getActiveProfileIndex(profiles);
     const prof = profiles[pIdx];
@@ -1837,7 +1854,7 @@
     saveSettingsPatch({ deck_profiles: profiles });
   });
 
-  btnDeckDelPage.addEventListener("click", () => {
+  btnDeckDelPage?.addEventListener("click", () => {
     const profiles = cloneProfiles();
     const pIdx = getActiveProfileIndex(profiles);
     const prof = profiles[pIdx];
@@ -1849,20 +1866,20 @@
     saveSettingsPatch({ deck_profiles: profiles });
   });
 
-  btnDeckModeRun.addEventListener("click", () => {
+  btnDeckModeRun?.addEventListener("click", () => {
     deckEditMode = false;
     closeDeckEditor();
     if (currentState) renderDeckView(currentState);
   });
-  btnDeckModeEdit.addEventListener("click", () => {
+  btnDeckModeEdit?.addEventListener("click", () => {
     deckEditMode = true;
     if (currentState) renderDeckView(currentState);
   });
 
-  toggleDeckPower.addEventListener("change", () =>
+  toggleDeckPower?.addEventListener("change", () =>
     saveSettingsPatch({ deck_power_actions_enabled: toggleDeckPower.checked }),
   );
-  toggleDeckConfirmPower.addEventListener("change", () =>
+  toggleDeckConfirmPower?.addEventListener("change", () =>
     saveSettingsPatch({ deck_confirm_power: toggleDeckConfirmPower.checked }),
   );
 

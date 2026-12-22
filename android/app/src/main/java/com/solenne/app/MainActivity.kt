@@ -1,6 +1,7 @@
 package com.solenne.app
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -75,6 +76,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         enableImmersiveMode()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         Thread { SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext) }.start()
@@ -372,32 +374,27 @@ fun SolennePagedWorkspace(
                     ui = ui,
                     onTriggerDeck = { id, conf -> client.triggerDeckButton(id, conf) },
                     onSelectProfile = { prof -> client.setDeckProfile(prof) },
+                    onSetVolume = { pct -> client.setVolume(pct) },
+                    onToggleMute = { client.toggleMute() },
+                    onToggleMicMute = { client.toggleMicMute() },
+                    onSetAppVolume = { id, pct -> client.setAppVolume(id, pct) },
+                    onToggleAppMute = { id -> client.toggleAppMute(id) },
+                    onSetMonitorBrightness = { target, pct, mode -> client.setMonitorBrightness(target, pct, mode) },
+                    onSwitchDisplayMode = { mode -> client.switchDisplayMode(mode) },
+                    onSystemToggle = { cmd -> client.sendDeckSystemCommand(cmd) },
+                    initialNote = settings.scratchpadNote,
+                    onSaveNote = { note -> onCommitSettings(settings.copy(scratchpadNote = note)) },
+                    onSendClipboardToPc = { txt -> client.setPcClipboard(txt) },
+                    onFocusWindow = { client.focusWindow(it) },
+                    onCloseWindow = { client.closeWindow(it) },
+                    onToggleAutoContext = { en -> client.setAutoContextEnabled(en) },
+                    onResumeAutoContext = { client.resumeAutoContext() },
                     onOpenSettings = { showSettings = true },
                 )
                 SolennePage.STATS -> PcStatsPage(
                     isLandscape = isLandscape,
                     ui = ui,
-                    onOpenSettings = { showSettings = true },
-                )
-                SolennePage.MIXER -> MonochromeMixerPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
-                    onSetMasterVolume = { client.setVolume(it) },
-                    onToggleMasterMute = { client.toggleMute() },
-                    onToggleMicMute = { client.toggleMicMute() },
-                    onSetAppVolume = { id, pct -> client.setAppVolume(id, pct) },
-                    onToggleAppMute = { id -> client.toggleAppMute(id) },
-                    onOpenSettings = { showSettings = true },
-                )
-                SolennePage.DISPLAY -> DisplaySwitcherPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
-                    onSwitchDisplay = { client.switchDisplayMode(it) },
-                    onOpenSettings = { showSettings = true },
-                )
-                SolennePage.NETWORK -> NetworkDiskPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
+                    onRequestTopProcesses = { metric -> client.requestTopProcesses(metric) },
                     onOpenSettings = { showSettings = true },
                 )
                 SolennePage.FOCUS -> FocusPomodoroPage(
@@ -407,30 +404,10 @@ fun SolennePagedWorkspace(
                     onPauseMusic = { if (ui.playback.state == "playing") client.playPause() },
                     onOpenSettings = { showSettings = true },
                 )
-                SolennePage.CLIPBOARD -> ClipboardScratchpadPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
-                    initialNote = settings.scratchpadNote,
-                    onSaveNote = { note -> onCommitSettings(settings.copy(scratchpadNote = note)) },
-                    onSendClipboardToPc = { txt -> client.setPcClipboard(txt) },
-                    onOpenSettings = { showSettings = true },
-                )
-                SolennePage.WINDOWS -> WindowSwitcherPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
-                    onFocusWindow = { client.focusWindow(it) },
-                    onCloseWindow = { client.closeWindow(it) },
-                    onOpenSettings = { showSettings = true },
-                )
                 SolennePage.NUMPAD -> QuickNumpadPage(
                     isLandscape = isLandscape,
                     ui = ui,
                     onSendKey = { client.sendNumpadKey(it) },
-                    onOpenSettings = { showSettings = true },
-                )
-                SolennePage.NOTIFICATIONS -> NotificationsPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
                     onOpenSettings = { showSettings = true },
                 )
             }

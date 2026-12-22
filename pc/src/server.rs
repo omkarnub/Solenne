@@ -23,6 +23,8 @@ pub const WS_PORT: u16 = 9443;
 pub enum PhoneDeckCommand {
     Trigger { button_id: String, confirmed: bool },
     SetProfile(String),
+    SetAutoContextEnabled(bool),
+    ResumeAutoContext,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -288,6 +290,23 @@ async fn handle_client(
                             if !authed {
                                 continue;
                             }
+                            if id == "top_processes" {
+                                let metric = value
+                                    .as_ref()
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("cpu")
+                                    .to_string();
+                                let m_clone = metric.clone();
+                                let items = tokio::task::spawn_blocking(move || {
+                                    crate::deck_controls::sample_top_processes(&m_clone)
+                                })
+                                .await
+                                .unwrap_or_default();
+                                let msg = ServerMessage::TopProcesses { metric, items };
+                                ws.send(Message::Text(serde_json::to_string(&msg)?.into())).await?;
+                                continue;
+                            }
+
                             let handled = match id.as_str() {
                                 "media_play_pause" => media_cmd_tx.send(MediaCommand::PlayPause).is_ok(),
                                 "media_next" => media_cmd_tx.send(MediaCommand::Next).is_ok(),
@@ -372,11 +391,53 @@ async fn handle_client(
                                             .is_ok()
                                     })
                                     .unwrap_or(false),
+                                "auto_context_toggle" => {
+                                    let next_en = value
+                                        .as_ref()
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(true);
+                                    deck_cmd_tx
+                                        .send(PhoneDeckCommand::SetAutoContextEnabled(next_en))
+                                        .is_ok()
+                                }
+                                "auto_context_resume" => deck_cmd_tx
+                                    .send(PhoneDeckCommand::ResumeAutoContext)
+                                    .is_ok(),
                                 "display_mode" => value
                                     .as_ref()
                                     .and_then(|v| v.as_str())
-                                    .map(|m| system_telemetry::switch_display_mode(m).is_ok())
+                                    .map(|m| {
+                                        let ok = system_telemetry::switch_display_mode(m).is_ok();
+                                        if ok {
+                                            crate::deck_controls::invalidate_display_cache();
+                                            std::thread::spawn(|| {
+                                                std::thread::sleep(std::time::Duration::from_millis(1200));
+                                                crate::deck_controls::invalidate_display_cache();
+                                            });
+                                        }
+                                        ok
+                                    })
                                     .unwrap_or(false),
+                                "display_brightness" => value
+                                    .as_ref()
+                                    .and_then(|v| {
+                                        let target = v.get("target")?.as_str()?;
+                                        let pct = v.get("value")?.as_u64()?.min(100) as u8;
+                                        let mode = v
+                                            .get("linked_mode")
+                                            .and_then(|x| x.as_str())
+                                            .unwrap_or("offset");
+                                        Some(crate::deck_controls::set_monitor_brightness(
+                                            target, pct, mode,
+                                        ))
+                                    })
+                                    .unwrap_or(false),
+                                "night_light_toggle"
+                                | "dnd_toggle"
+                                | "power_mode_cycle"
+                                | "audio_output_cycle"
+                                | "screen_snip"
+                                | "lock_pc" => crate::deck_controls::handle_deck_system_command(&id),
                                 "window_focus" => value
                                     .as_ref()
                                     .and_then(|v| v.as_i64())
@@ -530,6 +591,9 @@ where
     }
     if let Some(lyr) = snap.local_lyrics {
         ws.send(Message::Text(serde_json::to_string(&lyr)?.into())).await?;
+    }
+    if let Some(ac) = crate::auto_context::latest_state_msg() {
+        ws.send(Message::Text(serde_json::to_string(&ac)?.into())).await?;
     }
     // Resend the persisted Faces deck automatically whenever a phone connects/reconnects.
     let deck_path = SecurityState::data_dir().join("faces_deck.json");
