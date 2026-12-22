@@ -461,7 +461,8 @@ SFM.Glass = (() => {
 
   function hexToRgba(hex, alpha) {
     const clean = (hex || "#ffffff").replace("#", "");
-    const n = parseInt(clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean, 16) || 0xffffff;
+    const parsed = parseInt(clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean, 16);
+    const n = Number.isNaN(parsed) ? 0xffffff : parsed;
     const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
