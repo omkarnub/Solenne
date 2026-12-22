@@ -1358,6 +1358,41 @@ fn spawn_or_focus_face_studio(app: &AppHandle, _theme_mode: &str, _glass_tint: u
 
 #[tauri::command]
 async fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    // Prefer the standalone peak-optimized Rust Face Studio binary (0% idle RAM in Solenne PC).
+    let mut candidates = Vec::<std::path::PathBuf>::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("solenne-face-studio.exe"));
+            candidates.push(dir.join("face-studio").join("solenne-face-studio.exe"));
+            // Dev layout: pc/target/{debug,release}/solenne-pc.exe -> ../../../face-studio/target/release/
+            if let Some(root) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+                candidates.push(
+                    root.join("face-studio")
+                        .join("target")
+                        .join("release")
+                        .join("solenne-face-studio.exe"),
+                );
+            }
+        }
+    }
+    candidates.push(std::path::PathBuf::from(
+        "face-studio/target/release/solenne-face-studio.exe",
+    ));
+
+    for bin in candidates {
+        if bin.is_file() {
+            if std::process::Command::new(&bin).spawn().is_ok() {
+                push_log(
+                    &state.logs,
+                    "info",
+                    format!("Launched standalone Face Studio: {}", bin.display()),
+                );
+                return Ok(());
+            }
+        }
+    }
+
+    // Fallback to built-in Tauri window if standalone binary isn't present.
     let (theme, tint) = state
         .settings
         .read()
