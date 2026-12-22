@@ -664,7 +664,8 @@
       nextBtn.addEventListener("click", () => loadSceneFromQueue(activeSceneIdx + 1));
 
       const folderBtn = document.createElement("button");
-      folderBtn.type = "button"; folderBtn.className = "btn sm"; folderBtn.textContent = "Open Folder";
+      folderBtn.type = "button"; folderBtn.className = "btn sm"; folderBtn.textContent = "Folder";
+      folderBtn.title = "Open folder of HTML backgrounds";
       folderBtn.addEventListener("click", () => $("folderFileInput").click());
 
       gScene.append(prevBtn, nextBtn, folderBtn);
@@ -680,7 +681,8 @@
       const pickBtn = document.createElement("button");
       pickBtn.type = "button";
       pickBtn.className = `btn sm ${pickerActive ? "active" : ""}`;
-      pickBtn.textContent = pickerActive ? "✓ Done Picking" : "Hide Scene Clock/HUD";
+      pickBtn.textContent = pickerActive ? "Done" : "Hide HUD";
+      pickBtn.title = "Hide Scene Clock / HUD elements";
       pickBtn.addEventListener("click", () => togglePicker(!pickerActive));
       gTools.appendChild(pickBtn);
       bottomDock.appendChild(gTools);

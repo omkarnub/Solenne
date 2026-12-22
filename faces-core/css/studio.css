@@ -402,7 +402,7 @@ select.ctrl-select:focus, input.ctrl-input:focus { border-color: var(--white); b
   background: var(--panel);
   border-top: 1px solid var(--border);
   padding: 0 10px;
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
   flex-wrap: nowrap;
   overflow-x: auto; overflow-y: hidden;
   min-width: 0;
@@ -411,12 +411,14 @@ select.ctrl-select:focus, input.ctrl-input:focus { border-color: var(--white); b
 .bottom-dock::-webkit-scrollbar-thumb { background: var(--surface-3); }
 
 .dock-group {
-  display: flex; align-items: center; gap: 5px; flex-shrink: 0;
-  padding-right: 8px; border-right: 1px solid var(--border);
+  display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+  padding-right: 6px; border-right: 1px solid var(--border);
 }
 .dock-group:last-child { border-right: none; padding-right: 0; }
+.dock-slider { display: flex; align-items: center; gap: 4px; }
+.dock-slider input[type="range"] { width: 58px; }
 .dock-label {
-  font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em;
+  font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
   color: var(--text-3); white-space: nowrap;
 }
 .pill-strip { display: flex; flex-wrap: nowrap; gap: 4px; }
