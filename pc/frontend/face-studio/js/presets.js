@@ -353,7 +353,22 @@ SFM.Presets = (() => {
     return preset;
   }
 
+  async function getDeletedDefaultIds() {
+    const rec = await idbGet(STORE_META, "deletedDefaultIds");
+    return Array.isArray(rec && rec.value) ? rec.value : [];
+  }
+
+  async function addDeletedDefaultId(id) {
+    if (!id) return;
+    const list = await getDeletedDefaultIds();
+    if (!list.includes(id)) {
+      list.push(id);
+      await idbPut(STORE_META, { key: "deletedDefaultIds", value: list });
+    }
+  }
+
   async function deletePreset(id) {
+    await addDeletedDefaultId(id);
     return idbDelete(STORE_PRESETS, id);
   }
 
@@ -370,12 +385,31 @@ SFM.Presets = (() => {
     return idbPut(STORE_META, { key: "autosave", value: preset });
   }
 
-  async function loadAutosave() {
-    const rec = await idbGet(STORE_META, "autosave");
-    return rec ? rec.value : null;
+  function migratePreset(p) {
+    if (!p || typeof p !== "object") return p;
+    if (p.background && p.background.entryPath === "samples/01_fluid_morph.html") {
+      p.background.entryPath = "bgs/01 fluid_morph.html";
+    }
+    if (p.background && typeof p.background.entryPath === "string" && p.background.entryPath.startsWith("samples/")) {
+      const base = p.background.entryPath.split("/").pop();
+      const map = {
+        "01_fluid_morph.html": "bgs/01 fluid_morph.html",
+        "02_tlou_part1_window.html": "bgs/02 tlou-part1-window-bg.html",
+        "03_holo_mosaic.html": "bgs/03 holo_mosaic.html",
+        "04_tlou_part2_boat.html": "bgs/04 tlou-part2-boat-bg.html",
+        "05_gradient_ascii.html": "bgs/05 gradient_ascii.html"
+      };
+      if (map[base]) p.background.entryPath = map[base];
+    }
+    return p;
   }
 
-  /* Seed built-in default presets without ever overwriting user-saved faces */
+  async function loadAutosave() {
+    const rec = await idbGet(STORE_META, "autosave");
+    return rec && rec.value ? migratePreset(rec.value) : null;
+  }
+
+  /* Seed built-in default presets without ever overwriting user-saved faces or re-adding deleted defaults */
   async function seedDefaults() {
     try {
       const res = await fetch("presets/default_presets.json");
@@ -384,10 +418,11 @@ SFM.Presets = (() => {
       if (!Array.isArray(defaults) || !defaults.length) return 0;
       const existing = await idbGetAll(STORE_PRESETS);
       const existingIds = new Set(existing.map((p) => p.id));
+      const deletedIds = new Set(await getDeletedDefaultIds());
       let added = 0;
       for (const p of defaults) {
-        if (p && p.id && !existingIds.has(p.id)) {
-          await idbPut(STORE_PRESETS, p);
+        if (p && p.id && !existingIds.has(p.id) && !deletedIds.has(p.id)) {
+          await idbPut(STORE_PRESETS, migratePreset(p));
           added++;
         }
       }
@@ -400,6 +435,8 @@ SFM.Presets = (() => {
   return {
     loadLibrary,
     seedDefaults,
+    getDeletedDefaultIds,
+    migratePreset,
     savePreset,
     deletePreset,
     loadStylePresets,

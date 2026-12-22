@@ -531,5 +531,13 @@ where
     if let Some(lyr) = snap.local_lyrics {
         ws.send(Message::Text(serde_json::to_string(&lyr)?.into())).await?;
     }
+    // Resend the persisted Faces deck automatically whenever a phone connects/reconnects.
+    let deck_path = SecurityState::data_dir().join("faces_deck.json");
+    if let Ok(faces_json) = std::fs::read_to_string(&deck_path) {
+        if faces_json.trim().starts_with('[') {
+            let msg = ServerMessage::FacesDeckSync { faces_json };
+            ws.send(Message::Text(serde_json::to_string(&msg)?.into())).await?;
+        }
+    }
     Ok(())
 }

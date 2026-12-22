@@ -43,7 +43,8 @@
         <button id="undoBtn" class="btn icon-btn" type="button" title="Undo (Ctrl+Z)">↶</button>
         <button id="redoBtn" class="btn icon-btn" type="button" title="Redo (Ctrl+Y)">↷</button>
         <div class="divider-v"></div>
-        <button id="savePresetBtn" class="btn" type="button" title="Save as a new face (never overwrites other faces)">Save</button>
+        <button id="savePresetBtn" class="btn" type="button" title="Save changes to this face">Save</button>
+        <button id="saveAsNewBtn" class="btn" type="button" title="Save as a new face (Face_No_N)">Save New</button>
         <button id="saveNextBtn" class="btn primary" type="button" title="Save this face and automatically load the next HTML background">Save &amp; Next →</button>
         <button id="exportZipBtn" class="btn" type="button" title="Export current face as ZIP">ZIP</button>
       </div>
@@ -148,7 +149,7 @@
           <div class="phone-bezel" id="phoneBezel">
             <div class="phone-screen" id="phoneScreen">
               <div class="bg-stage" id="bgStage">
-                <iframe id="bgIframe" class="bg-iframe" sandbox="allow-scripts allow-same-origin" title="HTML Background Scene"></iframe>
+                <iframe id="bgIframe" class="bg-iframe" sandbox="allow-scripts" title="HTML Background Scene"></iframe>
                 <img id="bgImageMedia" class="bg-media hidden" alt="" draggable="false" />
                 <video id="bgVideoMedia" class="bg-media hidden" autoplay loop muted playsinline></video>
                 <div class="bg-ov bg-ov-warmth"></div>

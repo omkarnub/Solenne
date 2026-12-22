@@ -96,8 +96,14 @@
     showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2300);
   }
 
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
   function showBanner(msg, isWarn) {
-    stageBannerText.textContent = msg;
+    let text = String(msg || "");
+    if (text.length > 110) text = text.slice(0, 72) + "…" + text.slice(-28);
+    stageBannerText.textContent = text;
     stageBanner.classList.toggle("warn", Boolean(isWarn));
     stageBanner.classList.add("show");
   }
@@ -111,9 +117,51 @@
 
   function hideHud() { sizeHud.classList.remove("show"); }
 
-  /* Undo / Redo */
+  /* Undo / Redo — keep heavy base64 assets outside history snapshots */
+  const assetVault = new Map();
+  let assetSeq = 1;
+  function stashAssets(p) {
+    const clone = JSON.parse(JSON.stringify(p));
+    if (clone.background && clone.background.files) {
+      const key = "files_" + (assetSeq++);
+      assetVault.set(key, clone.background.files);
+      clone.background.__filesRef = key;
+      clone.background.files = null;
+    }
+    if (clone.background && clone.background.dataUrl) {
+      const key = "data_" + (assetSeq++);
+      assetVault.set(key, clone.background.dataUrl);
+      clone.background.__dataRef = key;
+      clone.background.dataUrl = null;
+    }
+    if (Array.isArray(clone.customFonts) && clone.customFonts.length) {
+      const key = "fonts_" + (assetSeq++);
+      assetVault.set(key, clone.customFonts);
+      clone.__fontsRef = key;
+      clone.customFonts = [];
+    }
+    return JSON.stringify({ preset: clone, orientation, selectedId });
+  }
+  function restoreAssets(raw) {
+    const snap = JSON.parse(raw);
+    const p = snap.preset;
+    if (p && p.background && p.background.__filesRef) {
+      p.background.files = assetVault.get(p.background.__filesRef) || null;
+      delete p.background.__filesRef;
+    }
+    if (p && p.background && p.background.__dataRef) {
+      p.background.dataUrl = assetVault.get(p.background.__dataRef) || null;
+      delete p.background.__dataRef;
+    }
+    if (p && p.__fontsRef) {
+      p.customFonts = assetVault.get(p.__fontsRef) || [];
+      delete p.__fontsRef;
+    }
+    return snap;
+  }
+
   function pushUndo() {
-    undoStack.push(JSON.stringify({ preset, orientation, selectedId }));
+    undoStack.push(stashAssets(preset));
     if (undoStack.length > 50) undoStack.shift();
     redoStack = [];
     scheduleAutosave();
@@ -121,8 +169,8 @@
 
   function undo() {
     if (!undoStack.length) return showToast("Nothing to undo");
-    redoStack.push(JSON.stringify({ preset, orientation, selectedId }));
-    const snap = JSON.parse(undoStack.pop());
+    redoStack.push(stashAssets(preset));
+    const snap = restoreAssets(undoStack.pop());
     preset = snap.preset;
     orientation = snap.orientation;
     selectedId = snap.selectedId;
@@ -132,8 +180,8 @@
 
   function redo() {
     if (!redoStack.length) return showToast("Nothing to redo");
-    undoStack.push(JSON.stringify({ preset, orientation, selectedId }));
-    const snap = JSON.parse(redoStack.pop());
+    undoStack.push(stashAssets(preset));
+    const snap = restoreAssets(redoStack.pop());
     preset = snap.preset;
     orientation = snap.orientation;
     selectedId = snap.selectedId;
@@ -790,8 +838,8 @@
       const item = document.createElement("div");
       item.className = `layer-item ${layer.id === selectedId ? "selected" : ""} ${!layer.visible ? "is-hidden" : ""}`;
       item.innerHTML = `
-        <span class="layer-badge">${layer.type === "widget" ? "WDG" : layer.type.slice(0, 3)}</span>
-        <span class="layer-title">${layer.name}</span>
+        <span class="layer-badge">${layer.type === "widget" ? "WDG" : escHtml(layer.type.slice(0, 3))}</span>
+        <span class="layer-title">${escHtml(layer.name)}</span>
         <div class="layer-actions">
           <button type="button" data-act="up" title="Move Up">↑</button>
           <button type="button" data-act="down" title="Move Down">↓</button>
@@ -827,7 +875,7 @@
 
     const bgItem = document.createElement("div");
     bgItem.className = `layer-item ${selectedId === "background" ? "selected" : ""}`;
-    bgItem.innerHTML = `<span class="layer-badge">BG</span><span class="layer-title">${preset.background.displayName || "HTML Background"}</span>`;
+    bgItem.innerHTML = `<span class="layer-badge">BG</span><span class="layer-title">${escHtml(preset.background.displayName || "HTML Background")}</span>`;
     bgItem.addEventListener("click", () => { selectedId = "background"; syncAll(false); });
     layerList.appendChild(bgItem);
   }
@@ -840,13 +888,13 @@
     sceneQueue.forEach((sc, i) => {
       const el = document.createElement("div");
       el.className = `scene-item ${i === activeSceneIdx ? "active" : ""} ${sc.done ? "done" : ""}`;
-      el.innerHTML = `<span class="scene-status">${sc.done ? "✓" : (i + 1)}</span><span class="scene-name">${sc.name}</span>`;
+      el.innerHTML = `<span class="scene-status">${sc.done ? "✓" : (i + 1)}</span><span class="scene-name">${escHtml(sc.name)}</span>`;
       el.addEventListener("click", () => loadSceneFromQueue(i));
       sceneQueueList.appendChild(el);
     });
   }
 
-  /* Switch to a scene from the queue — ALWAYS mints a fresh preset.id so saving NEVER overwrites previous faces! */
+  /* Switch to a scene from the queue — starts from a clean known state (no style bleed) */
   async function loadSceneFromQueue(idx) {
     if (!sceneQueue.length) return;
     const wrapped = (idx + sceneQueue.length) % sceneQueue.length;
@@ -854,15 +902,26 @@
     const sc = sceneQueue[wrapped];
 
     pushUndo();
-    // Mint fresh ID & clean name so saving creates a new face and never overwrites the previous one
+    hideBanner();
+    const fresh = SFM.createDefaultPreset ? SFM.createDefaultPreset() : preset;
     preset.id = "preset_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
     preset.name = cleanSceneTitle(sc.name);
     preset.createdAt = new Date().toISOString();
-    preset.background.sourceType = sc.sourceType;
-    preset.background.entryPath = sc.entryPath;
-    preset.background.displayName = sc.name;
-    preset.background.files = sc.files;
-    preset.background.hiddenSelectors = [];
+    preset.customFonts = [];
+    preset.background = {
+      sourceType: sc.sourceType,
+      entryPath: sc.entryPath,
+      displayName: sc.name,
+      files: sc.files || null,
+      dataUrl: null,
+      adjust: SFM.defaultBgAdjust(),
+      overlays: SFM.defaultBgOverlays(),
+      playback: { paused: false, speed: 1 },
+      hiddenSelectors: []
+    };
+    if (fresh && fresh.layouts) {
+      preset.layouts = fresh.layouts;
+    }
 
     selectedId = "background";
     await syncBackground(true);
@@ -968,8 +1027,13 @@
     const inp = document.createElement("input"); inp.type = "color"; inp.value = value || "#ffffff";
     const hex = document.createElement("input"); hex.type = "text"; hex.className = "ctrl-input";
     hex.value = value || "#ffffff";
-    inp.addEventListener("input", () => { hex.value = inp.value; onChange(inp.value); });
-    inp.addEventListener("change", () => pushUndo());
+    let colorPushed = false;
+    inp.addEventListener("pointerdown", () => { colorPushed = false; });
+    inp.addEventListener("input", () => {
+      if (!colorPushed) { pushUndo(); colorPushed = true; }
+      hex.value = inp.value; onChange(inp.value);
+    });
+    inp.addEventListener("change", () => { colorPushed = false; });
     hex.addEventListener("change", () => { pushUndo(); inp.value = hex.value; onChange(hex.value); });
     wrap.append(inp, hex);
     row.append(lbl, wrap);
@@ -1379,8 +1443,10 @@
         const chips = document.createElement("div"); chips.className = "chip-list";
         bg.hiddenSelectors.forEach((sel, i) => {
           const ch = document.createElement("span"); ch.className = "sel-chip";
-          ch.innerHTML = `<span>${sel}</span><button type="button" title="Show again">×</button>`;
-          ch.querySelector("button").addEventListener("click", () => {
+          const lblSpan = document.createElement("span"); lblSpan.textContent = sel;
+          const delBtn = document.createElement("button"); delBtn.type = "button"; delBtn.title = "Show again"; delBtn.textContent = "×";
+          ch.append(lblSpan, delBtn);
+          delBtn.addEventListener("click", () => {
             pushUndo(); bg.hiddenSelectors.splice(i, 1); SFM.Background.setHiddenSelectors(bg.hiddenSelectors); renderInspector();
           });
           chips.appendChild(ch);
@@ -1579,7 +1645,7 @@
       card.innerHTML = `
         <div class="preset-thumb">${p.thumbnailDataUrl ? `<img src="${p.thumbnailDataUrl}" alt="" />` : "No preview"}</div>
         <div class="preset-meta">
-          <div class="preset-meta-name">${p.name}</div>
+          <div class="preset-meta-name">${escHtml(p.name)}</div>
           <div class="preset-meta-btns">
             <button type="button" data-a="dup" title="Duplicate">Dup</button>
             <button type="button" data-a="ren" title="Rename">Ren</button>
@@ -1629,20 +1695,33 @@
     });
   }
 
-  /* Non-overwriting Save + Optional Auto-Advance to Next HTML Background */
-  async function saveAndAdvance(advanceToNext) {
-    preset.thumbnailDataUrl = await SFM.Background.captureThumbnail(preset, orientation);
+  function nextFaceNumberName() {
+    let maxN = 0;
+    for (const p of library) {
+      const m = /^Face_No_(\d+)$/i.exec(p.name || "");
+      if (m) maxN = Math.max(maxN, Number(m[1]));
+    }
+    return `Face_No_${maxN + 1}`;
+  }
 
-    // Guarantee we NEVER overwrite an existing saved face with a different background or duplicate save
+  /* Save in place (updates existing face) OR Save as New (Face_No_N) */
+  async function saveAndAdvance(advanceToNext, forceNew) {
+    preset.thumbnailDataUrl = await SFM.Background.captureThumbnail(preset, "portrait");
+    preset.thumbnailLandscapeDataUrl = await SFM.Background.captureThumbnail(preset, "landscape");
+
     const existing = library.find((p) => p.id === preset.id);
     const toSave = JSON.parse(JSON.stringify(preset));
-    if (existing) {
+    if (forceNew || !existing) {
       toSave.id = "preset_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
-      // If same name already exists, add a clean version suffix
-      const sameNameCount = library.filter((p) => p.name === toSave.name || p.name.startsWith(toSave.name + " (")).length;
-      if (sameNameCount > 0) toSave.name = `${toSave.name} (${sameNameCount + 1})`;
+      if (forceNew) {
+        toSave.name = nextFaceNumberName();
+      }
+      toSave.createdAt = new Date().toISOString();
     }
+    toSave.updatedAt = new Date().toISOString();
     await SFM.Presets.savePreset(toSave);
+    preset.id = toSave.id;
+    preset.name = toSave.name;
     library = await SFM.Presets.loadLibrary();
 
     if (sceneQueue[activeSceneIdx]) sceneQueue[activeSceneIdx].done = true;
@@ -1653,8 +1732,7 @@
       showToast(`Saved "${toSave.name}" — loading next background...`);
       await loadSceneFromQueue(activeSceneIdx + 1);
     } else {
-      // Mint a fresh ID for subsequent edits so the saved copy stays untouched
-      preset.id = "preset_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
+      presetNameInput.value = preset.name;
       showToast(`Saved "${toSave.name}" (${library.length} total)`);
     }
   }
@@ -1841,7 +1919,17 @@
     });
 
     document.querySelectorAll("#orientSeg button").forEach((b) => {
-      b.addEventListener("click", () => { orientation = b.dataset.orient; syncAll(false); });
+      b.addEventListener("click", () => {
+        const prevLayer = getSelectedLayer();
+        const prevType = prevLayer ? prevLayer.type : null;
+        orientation = b.dataset.orient;
+        const nextLayers = currentLayout().layers || [];
+        if (selectedId !== "background" && !nextLayers.find((l) => l.id === selectedId)) {
+          const sameType = prevType ? nextLayers.find((l) => l.type === prevType) : null;
+          selectedId = sameType ? sameType.id : (nextLayers[0] ? nextLayers[0].id : "background");
+        }
+        syncAll(false);
+      });
     });
 
     document.querySelectorAll("#stepBar .step-pill").forEach((b) => {
@@ -1991,8 +2079,9 @@
       e.target.value = "";
     });
 
-    $("savePresetBtn").addEventListener("click", () => saveAndAdvance(false));
-    $("saveNextBtn").addEventListener("click", () => saveAndAdvance(true));
+    $("savePresetBtn").addEventListener("click", () => saveAndAdvance(false, false));
+    $("saveAsNewBtn")?.addEventListener("click", () => saveAndAdvance(false, true));
+    $("saveNextBtn").addEventListener("click", () => saveAndAdvance(true, false));
 
     $("exportZipBtn").addEventListener("click", async () => {
       const thumb = await SFM.Background.captureThumbnail(preset, orientation);

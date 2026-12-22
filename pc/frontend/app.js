@@ -2527,6 +2527,21 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
     if (pushBtn) pushBtn.disabled = selectedIds.size === 0;
   }
 
+  async function readDeletedDefaultIds() {
+    const db = await openIdb();
+    if (!db) return new Set();
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction("meta", "readonly");
+        const req = tx.objectStore("meta").get("deletedDefaultIds");
+        req.onsuccess = () => resolve(new Set((req.result && req.result.value) || []));
+        req.onerror = () => resolve(new Set());
+      } catch (_) {
+        resolve(new Set());
+      }
+    });
+  }
+
   function render() {
     const q = (searchEl?.value || "").trim().toLowerCase();
     const list = q
@@ -2557,20 +2572,43 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
       card.dataset.id = p.id;
       const badge = badgeFor(p);
       const layers = (p.layouts?.portrait?.layers || []).length;
-      const thumbHtml = p.thumbnailDataUrl
-        ? `<img class="face-thumb" src="${p.thumbnailDataUrl}" alt="" loading="lazy" />`
-        : `<div class="face-thumb"></div>`;
-      card.innerHTML = `
-        <div class="face-thumb-wrap">
-          <span class="face-check">✓</span>
-          ${thumbHtml}
-          ${badge ? `<span class="face-badge">${badge}</span>` : ""}
-        </div>
-        <div class="face-meta">
-          <div class="face-name">${p.name || "Untitled Face"}</div>
-          <div class="face-sub">${layers} layer${layers === 1 ? "" : "s"}</div>
-        </div>
-      `;
+
+      const wrap = document.createElement("div");
+      wrap.className = "face-thumb-wrap";
+      const chk = document.createElement("span");
+      chk.className = "face-check";
+      chk.textContent = "✓";
+      wrap.appendChild(chk);
+      if (p.thumbnailDataUrl) {
+        const img = document.createElement("img");
+        img.className = "face-thumb";
+        img.src = p.thumbnailDataUrl;
+        img.alt = "";
+        img.loading = "lazy";
+        wrap.appendChild(img);
+      } else {
+        const emptyThumb = document.createElement("div");
+        emptyThumb.className = "face-thumb";
+        wrap.appendChild(emptyThumb);
+      }
+      if (badge) {
+        const bSpan = document.createElement("span");
+        bSpan.className = "face-badge";
+        bSpan.textContent = badge;
+        wrap.appendChild(bSpan);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "face-meta";
+      const nameDiv = document.createElement("div");
+      nameDiv.className = "face-name";
+      nameDiv.textContent = p.name || "Untitled Face";
+      const subDiv = document.createElement("div");
+      subDiv.className = "face-sub";
+      subDiv.textContent = `${layers} layer${layers === 1 ? "" : "s"}`;
+      meta.append(nameDiv, subDiv);
+
+      card.append(wrap, meta);
       card.addEventListener("click", () => {
         if (selectedIds.has(p.id)) selectedIds.delete(p.id);
         else selectedIds.add(p.id);
@@ -2583,11 +2621,12 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
 
   async function loadFacesGallery() {
     const map = new Map();
+    const deletedIds = await readDeletedDefaultIds();
     try {
       const res = await fetch("face-studio/presets/default_presets.json");
       if (res.ok) {
         const defs = await res.json();
-        if (Array.isArray(defs)) defs.forEach((p) => { if (p?.id) map.set(p.id, p); });
+        if (Array.isArray(defs)) defs.forEach((p) => { if (p?.id && !deletedIds.has(p.id)) map.set(p.id, p); });
       }
     } catch (_) {}
     const userSaved = await readIdbPresets();
