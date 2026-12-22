@@ -85,6 +85,7 @@
       let pendingWeatherCode = null;
       let layerRefs = [];
       let fadeTimer = null;
+      let bgLoadToken = 0;
       const viewerRoot = document.getElementById("viewerRoot");
 
       // Never show sample/fake data on the phone viewer.
@@ -294,10 +295,10 @@
         if (bgKey !== lastBgKey) {
           lastBgKey = bgKey;
           bgStage.classList.add("is-swapping");
-          // Release previous WebGL/canvas context cleanly before loading next scene.
-          try { bgIframe.onload = null; bgIframe.src = "about:blank"; } catch (_) {}
-          SFM.Background.load(bg);
+          // Navigate directly without a racing about:blank load; guard onload by generation token.
+          const loadToken = ++bgLoadToken;
           bgIframe.onload = () => {
+            if (loadToken !== bgLoadToken) return;
             try {
               const doc = bgIframe.contentDocument;
               if (doc) {
@@ -315,7 +316,8 @@
             pushWeatherToFrame();
             requestAnimationFrame(() => bgStage.classList.remove("is-swapping"));
           };
-          setTimeout(() => bgStage.classList.remove("is-swapping"), 420);
+          SFM.Background.load(bg);
+          setTimeout(() => { if (loadToken === bgLoadToken) bgStage.classList.remove("is-swapping"); }, 450);
         } else {
           applyHiddenAndPlayback(bg);
           bgStage.classList.remove("is-swapping");
