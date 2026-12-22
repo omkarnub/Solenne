@@ -338,6 +338,13 @@
         pushWeatherToFrame();
       };
 
+      // Per-device optical alignment offset (percent of screen, saved in Android SharedPreferences).
+      window.setFaceOffset = function (offsetXPct, offsetYPct) {
+        const ox = Math.max(-20, Math.min(20, Number(offsetXPct) || 0));
+        const oy = Math.max(-20, Math.min(20, Number(offsetYPct) || 0));
+        layersStage.style.transform = (ox === 0 && oy === 0) ? "" : `translate(${ox}%, ${oy}%)`;
+      };
+
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
           if (tickTimeout) {

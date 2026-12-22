@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -97,6 +98,12 @@ fun SolenneFacesPage(
     // Auto-fading minimal HUD (only visible briefly after swipe or tap)
     var showHud by remember { mutableStateOf(false) }
     var hudTrigger by remember { mutableIntStateOf(0) }
+    var alignOffsetX by remember {
+        mutableStateOf(prefs.getFloat("align_offset_x", 0f))
+    }
+    LaunchedEffect(alignOffsetX) {
+        prefs.edit().putFloat("align_offset_x", alignOffsetX).apply()
+    }
     LaunchedEffect(hudTrigger) {
         if (hudTrigger > 0) {
             showHud = true
@@ -204,6 +211,13 @@ fun SolenneFacesPage(
                 wv.evaluateJavascript("window.setSolenneData && window.setSolenneData($quoted);", null)
             }
 
+            // Apply saved per-device horizontal optical alignment offset
+            LaunchedEffect(viewerReady, alignOffsetX) {
+                val wv = webViewRef ?: return@LaunchedEffect
+                if (!viewerReady) return@LaunchedEffect
+                wv.evaluateJavascript("window.setFaceOffset && window.setFaceOffset($alignOffsetX, 0);", null)
+            }
+
             DisposableEffect(Unit) {
                 onDispose {
                     webViewRef?.apply {
@@ -250,6 +264,10 @@ fun SolenneFacesPage(
                                 val quotedData = JSONObject.quote(liveDataJson)
                                 view?.evaluateJavascript(
                                     "window.setSolenneData && window.setSolenneData($quotedData);",
+                                    null,
+                                )
+                                view?.evaluateJavascript(
+                                    "window.setFaceOffset && window.setFaceOffset($alignOffsetX, 0);",
                                     null,
                                 )
                             }
@@ -332,6 +350,64 @@ fun SolenneFacesPage(
                         color = Color.White.copy(alpha = 0.9f),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showHud,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 18.dp, start = 18.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.52f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "◀",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                alignOffsetX = ((alignOffsetX - 0.5f).coerceIn(-12f, 12f))
+                                hudTrigger++
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    val offsetLabel = if (alignOffsetX == 0f) "0%" else String.format("%+.1f%%", alignOffsetX)
+                    Text(
+                        text = offsetLabel,
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                alignOffsetX = 0f
+                                hudTrigger++
+                            }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                    Text(
+                        text = "▶",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                alignOffsetX = ((alignOffsetX + 0.5f).coerceIn(-12f, 12f))
+                                hudTrigger++
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
             }
