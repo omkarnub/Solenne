@@ -175,9 +175,16 @@ select.ctrl-select:focus, input.ctrl-input:focus { border-color: var(--white); b
    ============================================================================ */
 .workspace {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 304px;
+  grid-template-columns: 262px minmax(0, 1fr) 308px;
   min-height: 0;
   overflow: hidden;
+}
+@media (max-width: 1200px) {
+  .workspace {
+    grid-template-columns: 236px minmax(0, 1fr) 282px;
+  }
+  .preset-name-input { width: 126px; }
+  .topbar { padding: 0 10px; gap: 6px; }
 }
 
 .pane {
@@ -246,7 +253,14 @@ select.ctrl-select:focus, input.ctrl-input:focus { border-color: var(--white); b
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-weight: 500; font-size: 12px;
 }
-.layer-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.layer-actions {
+  display: none; gap: 2px; flex-shrink: 0;
+}
+.layer-item:hover .layer-actions,
+.layer-item.selected .layer-actions,
+.layer-item:focus-within .layer-actions {
+  display: flex;
+}
 .layer-actions button {
   width: 20px; height: 20px; border: none; border-radius: 4px;
   background: transparent; color: inherit; opacity: 0.65; cursor: pointer; font-size: 10.5px;
@@ -774,23 +788,31 @@ input[type="range"]::-moz-range-thumb {
   font-size: 10px; font-weight: 700; color: #000; text-shadow: 0 1px 2px rgba(255,255,255,0.5);
 }
 
-/* Always-expanded Detailed Sections (scroll sidebar, never squished) */
+/* Real Collapsible Detailed Drawers (calm, monochrome, uncramped) */
 details.adv-drawer {
   background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); overflow: visible; width: 100%;
+  border-radius: var(--radius); overflow: hidden; width: 100%;
   flex-shrink: 0;
 }
 details.adv-drawer > summary {
-  padding: 8px 10px; cursor: default; font-weight: 600; font-size: 10.5px;
+  padding: 9px 11px; cursor: pointer; font-weight: 600; font-size: 10.5px;
   text-transform: uppercase; letter-spacing: 0.06em;
   color: var(--text-2); list-style: none;
   display: flex; align-items: center; justify-content: space-between; user-select: none;
-  border-bottom: 1px solid var(--border);
+  transition: color 0.12s, background 0.12s;
 }
 details.adv-drawer > summary::-webkit-details-marker { display: none; }
-details.adv-drawer > summary::after { content: ""; display: none; }
+details.adv-drawer > summary:hover { color: var(--text); background: var(--surface-2); }
+details.adv-drawer[open] > summary { color: var(--text); border-bottom: 1px solid var(--border); }
+details.adv-drawer > summary::after { content: "+"; font-size: 14px; font-weight: 400; color: var(--text-3); }
+details.adv-drawer[open] > summary::after { content: "−"; color: var(--text); }
 details.adv-drawer .drawer-body {
   padding: 10px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+}
+
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.72);
+  outline-offset: 1px;
 }
 
 .sample-note {

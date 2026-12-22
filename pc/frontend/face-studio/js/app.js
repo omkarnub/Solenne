@@ -1058,13 +1058,12 @@
     return d;
   }
 
-  function makeDrawer(title, _openByDefault) {
+  function makeDrawer(title, openByDefault) {
     const d = document.createElement("details");
     d.className = "adv-drawer";
-    d.open = true;
+    if (openByDefault) d.open = true;
     const s = document.createElement("summary");
     s.textContent = title;
-    s.addEventListener("click", (e) => { e.preventDefault(); });
     const body = document.createElement("div"); body.className = "drawer-body";
     d.append(s, body);
     return { details: d, body };
