@@ -2427,3 +2427,149 @@ body {
   background: rgba(255, 255, 255, 0.16);
   border-color: rgba(255, 255, 255, 0.34);
 }
+
+/* ── Faces Preset Gallery ── */
+.faces-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.faces-deck-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(14, 16, 22, 0.48);
+}
+.faces-deck-bar .faces-count {
+  margin-left: auto;
+  margin-right: 4px;
+}
+.face-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: 1.5px solid rgba(255, 255, 255, 0.55);
+  background: rgba(0, 0, 0, 0.55);
+  color: transparent;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  z-index: 4;
+  backdrop-filter: blur(8px);
+}
+.face-card.selected {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1.5px #ffffff, 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+.face-card.selected .face-check {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #090b10;
+}
+.faces-search {
+  flex: 1;
+  min-width: 0;
+  background: rgba(12, 14, 18, 0.55);
+  color: #ffffff;
+}
+.faces-search::placeholder {
+  color: rgba(255, 255, 255, 0.62);
+}
+.faces-count {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+}
+.faces-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+  padding-bottom: 18px;
+}
+.face-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(18, 20, 26, 0.72);
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.face-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.48);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
+}
+.face-card.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1px #ffffff;
+}
+.face-thumb-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 19.5 / 9;
+  background: #0a0c12;
+  overflow: hidden;
+}
+.face-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.face-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: rgba(0, 0, 0, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #fff;
+  backdrop-filter: blur(8px);
+}
+.face-meta {
+  padding: 8px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.face-name {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.face-sub {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.56);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.faces-empty {
+  grid-column: 1 / -1;
+  padding: 36px 16px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 13px;
+}

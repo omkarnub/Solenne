@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>18 — Weather Sky Shader</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body, #root { width: 100%; height: 100%; overflow: hidden; background: #070b14; }
+  #wHud { display: none !important; visibility: hidden !important; pointer-events: none !important; }
+  
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="wHud" style="position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:8px;align-items:center;padding:6px 12px;border-radius:999px;background:rgba(12,14,20,0.72);border:1px solid rgba(255,255,255,0.14);backdrop-filter:blur(14px);font:500 11.5px -apple-system,Inter,sans-serif;color:#f4f4f5;z-index:20;">
+  <span id="wStatus" style="opacity:.8">Live Sync</span>
+  <select id="wCond" style="background:#18181b;color:#fff;border:1px solid rgba(255,255,255,0.18);border-radius:6px;padding:3px 6px;font-size:11px;">
+    <option value="clear">Clear</option>
+    <option value="cloudy">Cloudy</option>
+    <option value="rain">Rain</option>
+    <option value="storm">Storm</option>
+    <option value="snow">Snow</option>
+    <option value="fog">Fog</option>
+  </select>
+  <input id="wHour" type="range" min="0" max="23.9" step="0.1" style="width:95px;accent-color:#38bdf8;" />
+  <span id="wHourLbl" style="font-variant-numeric:tabular-nums;min-width:36px;">14:00</span>
+</div>
+<script>
+
+const __effects = [];
+const React = {
+  Fragment: Symbol('Fragment'),
+  useRef(init) { return { current: init }; },
+  useState(init) {
+    let val = typeof init === 'function' ? init() : init;
+    return [val, (next) => { val = typeof next === 'function' ? next(val) : next; }];
+  },
+  useEffect(fn) { __effects.push(fn); },
+  useLayoutEffect(fn) { __effects.push(fn); },
+  useMemo(fn) { return fn(); },
+  useCallback(fn) { return fn; },
+  createElement(type, props, ...children) {
+    if (type === React.Fragment) {
+      const frag = document.createDocumentFragment();
+      children.flat(Infinity).forEach(c => appendChild(frag, c));
+      return frag;
+    }
+    if (typeof type === 'function') {
+      return type({ ...(props || {}), children });
+    }
+    const isSvg = ['svg','path','circle','rect','line','g','defs','linearGradient','stop'].includes(type);
+    const el = isSvg ? document.createElementNS('http://www.w3.org/2000/svg', type) : document.createElement(type);
+    if (props) {
+      for (const [k, v] of Object.entries(props)) {
+        if (v == null || v === false || k === 'key' || k === 'children') continue;
+        if (k === 'ref') {
+          if (typeof v === 'function') v(el);
+          else if (v && typeof v === 'object') v.current = el;
+        } else if (k === 'style' && typeof v === 'object') {
+          Object.assign(el.style, v);
+        } else if (k === 'className') {
+          el.setAttribute('class', v);
+        } else if (k.startsWith('on') && typeof v === 'function') {
+          el.addEventListener(k.slice(2).toLowerCase(), v);
+        } else if (k === 'dangerouslySetInnerHTML') {
+          el.innerHTML = v.__html || '';
+        } else {
+          el.setAttribute(k, v === true ? '' : String(v));
+        }
+      }
+    }
+    children.flat(Infinity).forEach(c => appendChild(el, c));
+    return el;
+  }
+};
+function appendChild(parent, child) {
+  if (child == null || child === false || child === true) return;
+  if (child instanceof Node) parent.appendChild(child);
+  else parent.appendChild(document.createTextNode(String(child)));
+}
+const { useRef, useState, useEffect, useLayoutEffect, useMemo, useCallback } = React;
+
+const __mod = { exports: {} };
+const __exp = __mod.exports;
+(function(module, exports) {
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var stdin_exports = {};
+__export(stdin_exports, {
+  default: () => WeatherSkyShader
+});
+__mod.exports = __toCommonJS(stdin_exports);
+const VERT = `
+attribute vec2 a_pos;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+`;
+const FRAG = `
+precision highp float;
+uniform vec2 u_res;
+uniform float u_time;
+uniform float u_hour;
+uniform float u_cloudCover;
+uniform float u_rain;
+uniform float u_storm;
+uniform float u_snow;
+uniform float u_fog;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 5; i++) {
+    v += a * noise(p);
+    p = rot * p * 2.02 + vec2(13.1, 7.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / u_res.xy;
+  float aspect = u_res.x / max(u_res.y, 1.0);
+  vec2 p = vec2((uv.x - 0.5) * aspect, uv.y);
+
+  // Day/Night/Dawn/Dusk sky palette driven by 0..24 hour
+  float h = mod(u_hour, 24.0);
+  float day = smoothstep(5.0, 8.0, h) * (1.0 - smoothstep(17.5, 20.5, h));
+  float golden = exp(-pow((h - 6.3) / 1.35, 2.0)) + exp(-pow((h - 18.4) / 1.45, 2.0));
+  golden = clamp(golden, 0.0, 1.0);
+
+  vec3 nightTop = vec3(0.02, 0.03, 0.09);
+  vec3 nightBot = vec3(0.07, 0.11, 0.22);
+  vec3 dayTop = vec3(0.11, 0.34, 0.72);
+  vec3 dayBot = vec3(0.56, 0.78, 0.95);
+  vec3 goldTop = vec3(0.18, 0.16, 0.38);
+  vec3 goldBot = vec3(0.95, 0.48, 0.26);
+
+  vec3 skyTop = mix(nightTop, dayTop, day);
+  vec3 skyBot = mix(nightBot, dayBot, day);
+  skyTop = mix(skyTop, goldTop, golden * 0.85);
+  skyBot = mix(skyBot, goldBot, golden * 0.92);
+
+  // Overcast / storm desaturation
+  float gloomy = clamp(u_cloudCover * 0.55 + u_rain * 0.45 + u_storm * 0.6 + u_fog * 0.5, 0.0, 0.9);
+  vec3 stormTop = mix(vec3(0.05, 0.06, 0.09), vec3(0.24, 0.28, 0.34), day);
+  vec3 stormBot = mix(vec3(0.09, 0.11, 0.15), vec3(0.42, 0.46, 0.52), day);
+  skyTop = mix(skyTop, stormTop, gloomy);
+  skyBot = mix(skyBot, stormBot, gloomy);
+
+  vec3 col = mix(skyBot, skyTop, pow(clamp(uv.y, 0.0, 1.0), 0.72));
+
+  // Sun or Moon disc
+  float sunAngle = (h - 6.0) / 12.0 * 3.14159;
+  vec2 sunPos = vec2(cos(sunAngle) * -0.45 * aspect, sin(sunAngle) * 0.65 + 0.18);
+  float sunDist = length(p - sunPos);
+  if (day > 0.05 || golden > 0.1) {
+    vec3 sunCol = mix(vec3(1.0, 0.95, 0.82), vec3(1.0, 0.55, 0.25), golden);
+    float glow = exp(-sunDist * 4.5) * (1.0 - gloomy * 0.8);
+    float disc = smoothstep(0.075, 0.055, sunDist) * (1.0 - gloomy * 0.85);
+    col += sunCol * (glow * 0.55 + disc * 1.15) * clamp(day + golden, 0.0, 1.0);
+  }
+
+  // Night stars
+  float night = 1.0 - clamp(day + golden * 0.6, 0.0, 1.0);
+  if (night > 0.05 && gloomy < 0.7) {
+    vec2 sp = floor(uv * vec2(140.0 * aspect, 140.0));
+    float st = hash(sp);
+    if (st > 0.992) {
+      float tw = 0.55 + 0.45 * sin(u_time * 2.4 + st * 90.0);
+      col += vec3(0.85, 0.92, 1.0) * tw * night * (1.0 - gloomy) * smoothstep(0.15, 0.5, uv.y);
+    }
+  }
+
+  // Volumetric FBM Cloud Deck
+  vec2 cUv = vec2(p.x * 1.65 + u_time * 0.045, p.y * 2.4);
+  float c1 = fbm(cUv + vec2(0.0, u_time * 0.008));
+  float c2 = fbm(cUv * 2.1 - vec2(u_time * 0.03, 0.0));
+  float density = smoothstep(0.66 - u_cloudCover * 0.42, 0.88 - u_cloudCover * 0.22, c1 * 0.72 + c2 * 0.28);
+  density *= smoothstep(0.05, 0.42, uv.y);
+
+  vec3 cloudLit = mix(vec3(0.22, 0.26, 0.36), vec3(0.98, 0.99, 1.0), day);
+  cloudLit = mix(cloudLit, vec3(1.0, 0.72, 0.52), golden * 0.85);
+  cloudLit = mix(cloudLit, vec3(0.32, 0.36, 0.42), u_storm * 0.75 + u_rain * 0.35);
+  vec3 cloudDark = cloudLit * (0.58 - u_storm * 0.22);
+  vec3 cloudCol = mix(cloudDark, cloudLit, clamp(c2 * 1.25, 0.0, 1.0));
+  col = mix(col, cloudCol, density * (0.45 + 0.5 * u_cloudCover));
+
+  // Lightning flash during storm
+  if (u_storm > 0.2) {
+    float flash = pow(max(0.0, sin(u_time * 1.9) * sin(u_time * 7.3 + 1.2)), 18.0);
+    col += vec3(0.75, 0.85, 1.0) * flash * u_storm * 0.65;
+  }
+
+  // Rain streaks
+  if (u_rain > 0.05) {
+    vec2 rUv = uv * vec2(75.0 * aspect, 14.0);
+    rUv.x += uv.y * 6.0;
+    rUv.y += u_time * 18.0;
+    float rCell = hash(floor(rUv));
+    float streak = smoothstep(0.955, 0.995, rCell) * smoothstep(0.0, 0.5, fract(rUv.y));
+    col += vec3(0.72, 0.84, 0.96) * streak * u_rain * 0.42;
+  }
+
+  // Snowflakes
+  if (u_snow > 0.05) {
+    vec2 sUv = uv * vec2(32.0 * aspect, 32.0);
+    sUv.x += sin(u_time * 0.9 + floor(sUv.y)) * 0.35;
+    sUv.y += u_time * 2.2;
+    vec2 f = fract(sUv) - 0.5;
+    float sCell = hash(floor(sUv));
+    float flake = smoothstep(0.18, 0.04, length(f)) * step(0.86, sCell);
+    col += vec3(0.95, 0.98, 1.0) * flake * u_snow * 0.8;
+  }
+
+  // Mist / Fog band
+  if (u_fog > 0.05) {
+    float mist = smoothstep(0.75, 0.0, uv.y) * (0.45 + 0.35 * fbm(vec2(p.x * 2.0 + u_time * 0.06, p.y * 2.0)));
+    vec3 fogCol = mix(vec3(0.16, 0.19, 0.24), vec3(0.78, 0.82, 0.86), day);
+    col = mix(col, fogCol, mist * u_fog * 0.8);
+  }
+
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+function WeatherSkyShader({ hour = 14, weather = "clear", speed = 1 }) {
+  const canvasRef = useRef(null);
+  const propsRef = useRef({ hour, weather, speed });
+  propsRef.current = { hour, weather, speed };
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: false });
+    if (!gl) return;
+    const mk = (t, s) => {
+      const sh = gl.createShader(t);
+      gl.shaderSource(sh, s);
+      gl.compileShader(sh);
+      return sh;
+    };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, mk(gl.VERTEX_SHADER, VERT));
+    gl.attachShader(prog, mk(gl.FRAGMENT_SHADER, FRAG));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, "a_pos");
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+    const u = (n) => gl.getUniformLocation(prog, n);
+    let raf = 0;
+    let last = performance.now();
+    let clock = 0;
+    const render = (now) => {
+      const dt = Math.min(0.05, (now - last) / 1e3);
+      last = now;
+      const p = propsRef.current;
+      clock += dt * Math.max(0, p.speed);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.round((canvas.clientWidth || 360) * dpr));
+      const h = Math.max(1, Math.round((canvas.clientHeight || 760) * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      gl.viewport(0, 0, w, h);
+      const cond = p.weather || "clear";
+      const cloudCover = cond === "clear" ? 0.22 : cond === "cloudy" ? 0.78 : cond === "fog" ? 0.65 : 0.92;
+      const rain = cond === "rain" ? 0.85 : cond === "storm" ? 1 : 0;
+      const storm = cond === "storm" ? 1 : 0;
+      const snow = cond === "snow" ? 1 : 0;
+      const fog = cond === "fog" ? 0.95 : cond === "rain" ? 0.25 : 0;
+      gl.uniform2f(u("u_res"), w, h);
+      gl.uniform1f(u("u_time"), clock);
+      gl.uniform1f(u("u_hour"), p.hour);
+      gl.uniform1f(u("u_cloudCover"), cloudCover);
+      gl.uniform1f(u("u_rain"), rain);
+      gl.uniform1f(u("u_storm"), storm);
+      gl.uniform1f(u("u_snow"), snow);
+      gl.uniform1f(u("u_fog"), fog);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      raf = requestAnimationFrame(render);
+    };
+    raf = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return /* @__PURE__ */ React.createElement("div", { style: { position: "relative", width: "100%", height: "100%", overflow: "hidden" } }, /* @__PURE__ */ React.createElement("canvas", { ref: canvasRef, style: { position: "absolute", inset: 0, width: "100%", height: "100%", display: "block" } }));
+}
+
+})(__mod, __exp);
+
+  const Comp = __mod.exports.default || Object.values(__mod.exports)[0];
+  const nowHour = () => {
+    const n = new Date();
+    return n.getHours() + n.getMinutes() / 60 + n.getSeconds() / 3600;
+  };
+  let curHour = nowHour();
+  let curWeather = 'clear';
+  let manualHour = false;
+  let manualWeather = false;
+  const root = document.getElementById('root');
+  const el = Comp({ hour: curHour, weather: curWeather, speed: 1 });
+  root.appendChild(el);
+  __effects.forEach(fn => fn());
+
+  const hSlider = document.getElementById('wHour');
+  const hLbl = document.getElementById('wHourLbl');
+  const wSel = document.getElementById('wCond');
+  const wSt = document.getElementById('wStatus');
+  const fmtH = h => String(Math.floor(((h % 24) + 24) % 24)).padStart(2,'0') + ':' + String(Math.floor((h % 1) * 60)).padStart(2,'0');
+  if (hSlider) hSlider.value = curHour.toFixed(1);
+  if (hLbl) hLbl.textContent = fmtH(curHour);
+
+  function mapWmoCode(c) {
+    if (c == null) return null;
+    if (c >= 95) return 'storm';
+    if (c >= 71 && c <= 77) return 'snow';
+    if ((c >= 51 && c <= 67) || (c >= 80 && c <= 82) || (c >= 85 && c <= 86)) return 'rain';
+    if (c === 45 || c === 48) return 'fog';
+    if (c >= 2) return 'cloudy';
+    return 'clear';
+  }
+
+  function remount() {
+    __effects.length = 0;
+    root.innerHTML = '';
+    root.appendChild(Comp({ hour: curHour, weather: curWeather, speed: 1 }));
+    __effects.forEach(fn => fn());
+  }
+
+  // Keep sky synced with real 24-hour day cycle continuously
+  setInterval(() => {
+    if (manualHour) return;
+    const nh = nowHour();
+    if (Math.abs(nh - curHour) > 0.01) {
+      curHour = nh;
+      if (hSlider) hSlider.value = curHour.toFixed(1);
+      if (hLbl) hLbl.textContent = fmtH(curHour);
+      remount();
+    }
+  }, 30000);
+
+  // Accept live weather & time pushed from Solenne PC/Android app
+  window.addEventListener('message', (ev) => {
+    const d = ev.data;
+    if (!d || typeof d !== 'object') return;
+    if (d.type === 'solenne:weather' || d.type === 'sfm:weather') {
+      let changed = false;
+      if (typeof d.weather === 'string' && d.weather !== curWeather) {
+        curWeather = d.weather.toLowerCase();
+        manualWeather = true;
+        changed = true;
+      } else if (typeof d.weatherCode === 'number') {
+        const mapped = mapWmoCode(d.weatherCode);
+        if (mapped && mapped !== curWeather) {
+          curWeather = mapped;
+          manualWeather = true;
+          changed = true;
+        }
+      }
+      if (typeof d.hour === 'number' && isFinite(d.hour)) {
+        curHour = ((d.hour % 24) + 24) % 24;
+        manualHour = true;
+        changed = true;
+      }
+      if (changed) {
+        if (wSel) wSel.value = curWeather;
+        if (hSlider) hSlider.value = curHour.toFixed(1);
+        if (hLbl) hLbl.textContent = fmtH(curHour);
+        if (wSt) wSt.textContent = 'App Sync';
+        remount();
+      }
+    }
+  });
+
+  // Live Open-Meteo fallback (supports ?lat=...&lon=... params)
+  const qp = new URLSearchParams(window.location.search);
+  const lat = Number(qp.get('lat')) || 18.5204;
+  const lon = Number(qp.get('lon')) || 73.8567;
+  function fetchLiveWeather() {
+    if (manualWeather) return;
+    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=weather_code`)
+      .then(r => r.json()).then(d => {
+        const mapped = mapWmoCode(d?.current?.weather_code);
+        if (!mapped) return;
+        curWeather = mapped;
+        if (wSel) wSel.value = curWeather;
+        if (wSt) wSt.textContent = 'Live Weather';
+        remount();
+      }).catch(() => {});
+  }
+  fetchLiveWeather();
+  setInterval(fetchLiveWeather, 15 * 60 * 1000);
+  
+</script>
+</body>
+</html>

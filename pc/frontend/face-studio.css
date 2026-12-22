@@ -153,6 +153,10 @@ html, body {
   position: absolute; inset: 0; width: 100%; height: 100%;
   object-fit: cover; pointer-events: none; transform-origin: center center;
 }
+.bg-live-frame {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  border: 0; pointer-events: none; background: #000;
+}
 .dim-layer {
   position: absolute; inset: 0; background: #000; opacity: 0.14; pointer-events: none;
 }
@@ -246,6 +250,31 @@ html, body {
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
 }
 .preset-tile.active { border-color: #fff; box-shadow: 0 0 0 1px #fff; }
+
+.live-bg-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 220px; overflow-y: auto; padding-right: 4px;
+}
+.live-bg-list::-webkit-scrollbar { width: 5px; }
+.live-bg-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
+.live-bg-item {
+  width: 100%; display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--bg-card);
+  color: var(--text-dim); font: 500 11.5px/1.2 inherit;
+  text-align: left; cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.live-bg-item:hover { background: rgba(255, 255, 255, 0.09); color: var(--text); }
+.live-bg-item.active {
+  background: rgba(255, 255, 255, 0.14); border-color: #fff; color: #fff; font-weight: 600;
+}
+.live-bg-num {
+  font-variant-numeric: tabular-nums; font-size: 10.5px; opacity: 0.65; flex-shrink: 0;
+}
+.live-bg-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 .font-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .font-tile {

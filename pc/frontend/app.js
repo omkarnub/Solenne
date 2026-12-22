@@ -2208,6 +2208,7 @@
   }
 
   function renderClockSettingsAndWeather(state) {
+    if (!toggleClock24h) return;
     const s = state.settings || {};
     const unit = s.weather_unit === "f" ? "f" : "c";
     const face = s.clock_face || "matrix_dot";
@@ -2299,12 +2300,16 @@
     }
   }
 
-  toggleClock24h.addEventListener("change", () =>
-    saveSettingsPatch({ clock_24h: toggleClock24h.checked }),
-  );
-  toggleClockSeconds.addEventListener("change", () =>
-    saveSettingsPatch({ clock_show_seconds: toggleClockSeconds.checked }),
-  );
+  if (toggleClock24h) {
+    toggleClock24h.addEventListener("change", () =>
+      saveSettingsPatch({ clock_24h: toggleClock24h.checked }),
+    );
+  }
+  if (toggleClockSeconds) {
+    toggleClockSeconds.addEventListener("change", () =>
+      saveSettingsPatch({ clock_show_seconds: toggleClockSeconds.checked }),
+    );
+  }
   weatherUnitButtons.forEach((btn) => {
     btn.addEventListener("click", () =>
       saveSettingsPatch({ weather_unit: btn.dataset.weatherUnit || "c" }),
@@ -2399,19 +2404,23 @@
       saveSettingsPatch({ clock_night_end_hour: Number(selectNightEnd.value) || 7 }),
     );
   }
-  btnSaveWeatherCity.addEventListener("click", () =>
-    saveSettingsPatch({ weather_city: inputWeatherCity.value.trim() }),
-  );
-  btnRefreshWeather.addEventListener("click", async () => {
-    if (!invoke) return;
-    btnRefreshWeather.textContent = "Refreshing...";
-    try {
-      const next = await invoke("refresh_weather");
-      renderState(next);
-    } finally {
-      btnRefreshWeather.textContent = "Refresh Weather";
-    }
-  });
+  if (btnSaveWeatherCity) {
+    btnSaveWeatherCity.addEventListener("click", () =>
+      saveSettingsPatch({ weather_city: inputWeatherCity.value.trim() }),
+    );
+  }
+  if (btnRefreshWeather) {
+    btnRefreshWeather.addEventListener("click", async () => {
+      if (!invoke) return;
+      btnRefreshWeather.textContent = "Refreshing...";
+      try {
+        const next = await invoke("refresh_weather");
+        renderState(next);
+      } finally {
+        btnRefreshWeather.textContent = "Refresh Weather";
+      }
+    });
+  }
 
   // Smooth local ticks
   setInterval(() => {
@@ -2455,3 +2464,177 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
     console.error("[Solenne] Failed to open Face Studio:", err);
   });
 });
+
+// ── Faces Preset Gallery (replaces old Clock & Weather tab) ──
+(() => {
+  const grid = document.getElementById("facesPresetGrid");
+  const searchEl = document.getElementById("facesSearchInput");
+  const countEl = document.getElementById("facesCountLabel");
+  const openBtn = document.getElementById("btnFacesOpenStudio");
+  const selAllBtn = document.getElementById("btnFacesSelectAll");
+  const clearSelBtn = document.getElementById("btnFacesClearSel");
+  const selCountEl = document.getElementById("facesSelectedLabel");
+  const pushBtn = document.getElementById("btnPushFacesDeck");
+  if (!grid) return;
+
+  let allPresets = [];
+  const selectedIds = new Set();
+  const CYCLE_24H_KEYWORDS = [
+    "castle valley", "cozy winter room", "minecraft meadow", "pixel kitchen",
+    "sakura dusk alley", "sakura river bridge", "sunlit balcony",
+    "spirited away train", "yanagibashi canal", "shiganshina", "24h", "24_hour"
+  ];
+
+  function openIdb() {
+    return new Promise((resolve) => {
+      if (typeof indexedDB === "undefined") { resolve(null); return; }
+      const req = indexedDB.open("solenne_face_maker_db", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("presets")) db.createObjectStore("presets", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    });
+  }
+
+  async function readIdbPresets() {
+    const db = await openIdb();
+    if (!db) return [];
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction("presets", "readonly");
+        const req = tx.objectStore("presets").getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => resolve([]);
+      } catch (_) {
+        resolve([]);
+      }
+    });
+  }
+
+  function badgeFor(p) {
+    const hay = `${p.name || ""} ${p.background?.displayName || ""} ${p.background?.entryFile || ""}`.toLowerCase();
+    if (hay.includes("weather")) return "Weather";
+    if (hay.includes("ink ridges") || hay.includes("ink_ridges")) return "Random";
+    if (CYCLE_24H_KEYWORDS.some((k) => hay.includes(k))) return "24h Cycle";
+    return "";
+  }
+
+  function updateSelLabel() {
+    if (selCountEl) selCountEl.textContent = `${selectedIds.size} selected`;
+    if (pushBtn) pushBtn.disabled = selectedIds.size === 0;
+  }
+
+  function render() {
+    const q = (searchEl?.value || "").trim().toLowerCase();
+    const list = q
+      ? allPresets.filter((p) => {
+          const hay = `${p.name || ""} ${p.background?.displayName || ""} ${badgeFor(p)}`.toLowerCase();
+          return hay.includes(q);
+        })
+      : allPresets;
+
+    if (countEl) {
+      countEl.textContent = `${list.length} preset${list.length === 1 ? "" : "s"}`;
+    }
+    updateSelLabel();
+    grid.innerHTML = "";
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "faces-empty";
+      empty.textContent = q ? "No matching presets found." : "No presets saved yet. Open Face Studio to create one.";
+      grid.appendChild(empty);
+      return;
+    }
+
+    for (const p of list) {
+      const isSel = selectedIds.has(p.id);
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `face-card${isSel ? " selected" : ""}`;
+      card.dataset.id = p.id;
+      const badge = badgeFor(p);
+      const layers = (p.layouts?.portrait?.layers || []).length;
+      const thumbHtml = p.thumbnailDataUrl
+        ? `<img class="face-thumb" src="${p.thumbnailDataUrl}" alt="" loading="lazy" />`
+        : `<div class="face-thumb"></div>`;
+      card.innerHTML = `
+        <div class="face-thumb-wrap">
+          <span class="face-check">✓</span>
+          ${thumbHtml}
+          ${badge ? `<span class="face-badge">${badge}</span>` : ""}
+        </div>
+        <div class="face-meta">
+          <div class="face-name">${p.name || "Untitled Face"}</div>
+          <div class="face-sub">${layers} layer${layers === 1 ? "" : "s"}</div>
+        </div>
+      `;
+      card.addEventListener("click", () => {
+        if (selectedIds.has(p.id)) selectedIds.delete(p.id);
+        else selectedIds.add(p.id);
+        card.classList.toggle("selected", selectedIds.has(p.id));
+        updateSelLabel();
+      });
+      grid.appendChild(card);
+    }
+  }
+
+  async function loadFacesGallery() {
+    const map = new Map();
+    try {
+      const res = await fetch("face-studio/presets/default_presets.json");
+      if (res.ok) {
+        const defs = await res.json();
+        if (Array.isArray(defs)) defs.forEach((p) => { if (p?.id) map.set(p.id, p); });
+      }
+    } catch (_) {}
+    const userSaved = await readIdbPresets();
+    userSaved.forEach((p) => { if (p?.id) map.set(p.id, p); });
+    allPresets = Array.from(map.values()).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    render();
+  }
+
+  selAllBtn?.addEventListener("click", () => {
+    allPresets.forEach((p) => selectedIds.add(p.id));
+    render();
+  });
+  clearSelBtn?.addEventListener("click", () => {
+    selectedIds.clear();
+    render();
+  });
+  pushBtn?.addEventListener("click", async () => {
+    const chosen = allPresets
+      .filter((p) => selectedIds.has(p.id))
+      .map((p) => ({
+        ...p,
+        id: p.id,
+        name: p.name || "Untitled Face",
+        badge: badgeFor(p),
+        backgroundFile: p.background?.entryFile || p.background?.entryPath || "",
+      }));
+    if (!chosen.length) return;
+    pushBtn.textContent = "Pushing...";
+    pushBtn.disabled = true;
+    try {
+      const n = await window.__TAURI__?.core?.invoke("push_faces_to_phone", {
+        facesJson: JSON.stringify(chosen)
+      });
+      pushBtn.textContent = n > 0 ? `Pushed to ${n} phone(s)` : "Saved for Phone";
+      setTimeout(() => { pushBtn.textContent = "Push to Phone"; updateSelLabel(); }, 2200);
+    } catch (err) {
+      console.error("[Solenne] Failed to push faces:", err);
+      pushBtn.textContent = "Push Failed";
+      setTimeout(() => { pushBtn.textContent = "Push to Phone"; updateSelLabel(); }, 2200);
+    }
+  });
+
+  searchEl?.addEventListener("input", render);
+  openBtn?.addEventListener("click", () => {
+    window.__TAURI__?.core?.invoke("open_face_studio").catch(() => {});
+  });
+  document.querySelector('.nav-item[data-nav="clock"]')?.addEventListener("click", loadFacesGallery);
+
+  loadFacesGallery();
+})();

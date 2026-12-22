@@ -1,8 +1,18 @@
 package com.solenne.app
 
+import android.annotation.SuppressLint
+import android.view.ViewGroup
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,23 +25,38 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+import kotlin.math.abs
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Solenne Faces — Clean Slate Viewer (Android)
-//   All clocks, widgets, and on-device editor UI stripped out while we design
-//   Faces cleanly on PC Face Studio first. Music Player remains untouched.
+// Solenne Faces — Minimal Live Vertical Swipe Deck (Android)
+//   - Single persistent WebView renders the actual pushed faces at 60fps
+//   - Exact aspect-locked layout stage prevents any misalignment across devices
+//   - Strict vertical axis lock + debounce prevents glitches with 4-5+ faces
+//   - Pure full-screen face with auto-fading HUD on swipe or tap
 // ─────────────────────────────────────────────────────────────────────────────
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SolenneFacesPage(
     isLandscape: Boolean,
@@ -49,80 +74,257 @@ fun SolenneFacesPage(
         onSetNightDimmed(false)
     }
 
+    val deck = ui.facesDeck
+    var currentIndex by remember(deck.size) { mutableIntStateOf(0) }
+    val safeIndex = if (deck.isEmpty()) 0 else currentIndex.coerceIn(0, deck.lastIndex)
+    val currentItem = deck.getOrNull(safeIndex)
+
+    // Auto-fading minimal HUD (only visible briefly after swipe or tap)
+    var showHud by remember { mutableStateOf(false) }
+    var hudTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(hudTrigger) {
+        if (hudTrigger > 0) {
+            showHud = true
+            delay(2000L)
+            showHud = false
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF06070B),
-                        Color(0xFF0A0C12),
-                        Color(0xFF050608),
-                    ),
-                ),
-            ),
+            .background(Color.Black),
     ) {
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
+        if (deck.isEmpty()) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.06f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF06070B),
+                                Color(0xFF0A0C12),
+                                Color(0xFF050608),
+                            ),
+                        ),
+                    ),
             ) {
-                Text(
-                    text = "SOLENNE FACES",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.6.sp,
-                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = "SOLENNE FACES",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 1.8.sp,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Text(
+                        text = "No faces pushed yet",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = if (isLandscape) 22.sp else 24.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+
+                    Spacer(Modifier.height(6.dp))
+
+                    Text(
+                        text = "Select faces on PC and click Push to Phone.",
+                        color = Color.White.copy(alpha = 0.44f),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 18.dp, end = 18.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("⚙", color = Color.White.copy(alpha = 0.82f), fontSize = 16.sp)
+                }
+            }
+        } else {
+            var webViewRef by remember { mutableStateOf<WebView?>(null) }
+            var viewerReady by remember { mutableStateOf(false) }
+            var lastSwipeMs by remember { mutableLongStateOf(0L) }
+
+            // Push active face preset JSON into the live WebView whenever selection changes
+            LaunchedEffect(viewerReady, currentItem?.id, currentItem?.presetJson) {
+                val wv = webViewRef ?: return@LaunchedEffect
+                val json = currentItem?.presetJson ?: return@LaunchedEffect
+                if (!viewerReady || json.isBlank()) return@LaunchedEffect
+                val quoted = JSONObject.quote(json)
+                wv.evaluateJavascript("window.renderFacePreset && window.renderFacePreset($quoted);", null)
             }
 
-            Spacer(Modifier.height(14.dp))
+            // Forward live weather code to weather sky shader
+            val weatherCode = ui.syncedWeather?.weatherCode ?: 0
+            LaunchedEffect(viewerReady, weatherCode) {
+                val wv = webViewRef ?: return@LaunchedEffect
+                if (!viewerReady) return@LaunchedEffect
+                wv.evaluateJavascript("window.setSolenneWeather && window.setSolenneWeather($weatherCode);", null)
+            }
 
-            Text(
-                text = "Clean Slate",
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = if (isLandscape) 24.sp else 26.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
+            DisposableEffect(Unit) {
+                onDispose {
+                    webViewRef?.apply {
+                        stopLoading()
+                        destroy()
+                    }
+                    webViewRef = null
+                }
+            }
+
+            // Single persistent live WebView rendering the actual face
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        this@apply.settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            allowFileAccess = true
+                            allowContentAccess = true
+                            @Suppress("DEPRECATION")
+                            allowFileAccessFromFileURLs = true
+                            @Suppress("DEPRECATION")
+                            allowUniversalAccessFromFileURLs = true
+                            mediaPlaybackRequiresUserGesture = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                viewerReady = true
+                                val json = currentItem?.presetJson.orEmpty()
+                                if (json.isNotBlank()) {
+                                    val quoted = JSONObject.quote(json)
+                                    view?.evaluateJavascript(
+                                        "window.renderFacePreset && window.renderFacePreset($quoted);",
+                                        null,
+                                    )
+                                }
+                                view?.evaluateJavascript(
+                                    "window.setSolenneWeather && window.setSolenneWeather($weatherCode);",
+                                    null,
+                                )
+                            }
+                        }
+                        loadUrl("file:///android_asset/face-viewer/viewer.html")
+                        webViewRef = this
+                    }
+                },
             )
 
-            Spacer(Modifier.height(8.dp))
-
-            Text(
-                text = "Ready to receive faces from Solenne PC Face Studio.\nSwipe to return to Music Player.",
-                color = Color.White.copy(alpha = 0.46f),
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center,
+            // Glitch-free gesture layer: strict vertical axis lock + debounce + tap-to-show HUD
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(deck.size) {
+                        detectTapGestures(
+                            onTap = { hudTrigger++ },
+                        )
+                    }
+                    .pointerInput(deck.size) {
+                        var totalX = 0f
+                        var totalY = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                totalX = 0f
+                                totalY = 0f
+                            },
+                            onDrag = { _, dragAmount ->
+                                totalX += dragAmount.x
+                                totalY += dragAmount.y
+                            },
+                            onDragEnd = {
+                                val now = System.currentTimeMillis()
+                                val isVertical = abs(totalY) > abs(totalX) * 1.35f
+                                if (deck.size > 1 && isVertical && abs(totalY) > 80f && now - lastSwipeMs > 280L) {
+                                    lastSwipeMs = now
+                                    currentIndex = if (totalY < 0f) {
+                                        (safeIndex + 1) % deck.size
+                                    } else {
+                                        (safeIndex - 1 + deck.size) % deck.size
+                                    }
+                                    hudTrigger++
+                                }
+                                totalX = 0f
+                                totalY = 0f
+                            },
+                            onDragCancel = {
+                                totalX = 0f
+                                totalY = 0f
+                            },
+                        )
+                    },
             )
-        }
 
-        // Minimal Settings button in top-right corner
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 18.dp, end = 18.dp)
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.07f))
-                .border(0.6.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                .clickable(onClick = onOpenSettings),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "⚙",
-                color = Color.White.copy(alpha = 0.78f),
-                fontSize = 16.sp,
-            )
+            // Minimal auto-fading HUD (hidden during normal display so face stays pure)
+            AnimatedVisibility(
+                visible = showHud,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 18.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.Black.copy(alpha = 0.52f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    val label = currentItem?.name.orEmpty()
+                    Text(
+                        text = if (deck.size > 1) "$label  ·  ${safeIndex + 1} / ${deck.size}" else label,
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showHud,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 18.dp, end = 18.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("⚙", color = Color.White.copy(alpha = 0.88f), fontSize = 16.sp)
+                }
+            }
         }
     }
 }

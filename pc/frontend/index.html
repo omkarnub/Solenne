@@ -74,7 +74,7 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
             </svg>
-            <span>Clock &amp; Weather</span>
+            <span>Faces</span>
           </button>
           <button class="nav-item" data-nav="appearance" type="button">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -643,254 +643,29 @@
           </div>
         </section>
 
-        <!-- 4b. CLOCK & WEATHER VIEW -->
+        <!-- 4b. FACES PRESETS VIEW -->
         <section id="view-clock" class="view">
           <div class="view-header">
             <div>
-              <h1 class="view-title">Clock &amp; Weather</h1>
-              <p class="view-sub">Desk dock clock face, live forecast, and 24/7 burn-in protection</p>
+              <h1 class="view-title">Faces</h1>
+              <p class="view-sub">All saved clock face presets — live-synced with Face Studio</p>
             </div>
-            <button id="btnRefreshWeather" class="secondary-btn sm" type="button">Refresh Weather</button>
+            <button id="btnFacesOpenStudio" class="secondary-btn sm" type="button">Open Face Studio</button>
           </div>
 
-          <!-- Live Digital Clock Card -->
-          <div class="card clock-hero-card">
-            <div class="clock-hero-left">
-              <div id="clockTimeBig" class="clock-time-big mono-num">00:00:00</div>
-              <div id="clockDateLine" class="clock-date-line">Loading date...</div>
-            </div>
-            <div class="clock-toggles">
-              <div class="setting-row compact-row">
-                <span class="row-sub">24-hour clock</span>
-                <label class="switch">
-                  <input id="toggleClock24h" type="checkbox" />
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-              <div class="setting-row compact-row">
-                <span class="row-sub">Show seconds</span>
-                <label class="switch">
-                  <input id="toggleClockSeconds" type="checkbox" />
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-            </div>
+          <div class="faces-toolbar">
+            <input id="facesSearchInput" class="glass-input faces-search" type="search" placeholder="Search presets (e.g. TLOU, Sakura, 24h, Weather)..." autocomplete="off" />
+            <span id="facesCountLabel" class="faces-count mono-num">0 presets</span>
           </div>
 
-          <!-- Phone Clock Studio: 8 Styles + Backgrounds + Typography + Accent -->
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">STANDBY CLOCK STUDIO</span>
-              <span class="row-sub">Synced live to your docked phone</span>
-            </div>
-            <div class="clock-face-grid">
-              <button class="clock-face-card active" data-clock-face="matrix_dot" type="button">
-                <div class="cf-preview cf-dots"><span>16:47:22</span></div>
-                <div class="cf-title">Matrix Dot</div>
-                <div class="cf-sub">5x7 LED dot-matrix + Calendar &amp; Weather widgets</div>
-              </button>
-            </div>
-
-            <div class="hairline-sep"></div>
-
-            <div class="studio-row">
-              <div class="studio-label">BACKGROUND</div>
-              <div class="chip-row">
-                <button class="studio-chip active" data-clock-bg="weather_sky" type="button">Live Weather Sky</button>
-                <button class="studio-chip" data-clock-bg="time_of_day" type="button">Time of Day</button>
-                <button class="studio-chip" data-clock-bg="album_blur" type="button">Album Blur</button>
-                <button class="studio-chip" data-clock-bg="aura" type="button">Aura Gradient</button>
-                <button class="studio-chip" data-clock-bg="texture" type="button">Hardware Texture</button>
-                <button class="studio-chip" data-clock-bg="photo" type="button">Phone Photo</button>
-                <button class="studio-chip" data-clock-bg="black" type="button">Pure Black</button>
-              </div>
-            </div>
-
-            <div id="clockPresetRow" class="studio-row">
-              <div class="studio-label">PALETTE / TEXTURE PRESET</div>
-              <div class="chip-row">
-                <button class="studio-chip active" data-clock-preset="amber" type="button">Warm Amber</button>
-                <button class="studio-chip" data-clock-preset="ocean" type="button">Deep Ocean</button>
-                <button class="studio-chip" data-clock-preset="slate" type="button">Nordic Slate</button>
-                <button class="studio-chip" data-clock-preset="forest" type="button">Forest Mist</button>
-                <button class="studio-chip" data-clock-preset="violet" type="button">Midnight Violet</button>
-                <button class="studio-chip" data-clock-preset="paper" type="button">Warm Paper</button>
-                <button class="studio-chip" data-clock-preset="dots" type="button">Dot Matrix</button>
-                <button class="studio-chip" data-clock-preset="grid" type="button">Blueprint Grid</button>
-                <button class="studio-chip" data-clock-preset="titanium" type="button">Brushed Titanium</button>
-              </div>
-            </div>
-
-            <div class="studio-two-col">
-              <div class="studio-row">
-                <div class="studio-label">FONT STYLE</div>
-                <div class="chip-row">
-                  <button class="studio-chip active" data-clock-font="sans" type="button">Sans</button>
-                  <button class="studio-chip" data-clock-font="rounded" type="button">Rounded</button>
-                  <button class="studio-chip" data-clock-font="serif" type="button">Serif</button>
-                  <button class="studio-chip" data-clock-font="condensed" type="button">Condensed</button>
-                  <button class="studio-chip" data-clock-font="mono" type="button">Mono</button>
-                </div>
-              </div>
-              <div class="studio-row">
-                <div class="studio-label">DIGIT FINISH</div>
-                <div class="chip-row">
-                  <button class="studio-chip active" data-clock-digit="solid" type="button">Solid</button>
-                  <button class="studio-chip" data-clock-digit="glass" type="button">Frosted Glass</button>
-                  <button class="studio-chip" data-clock-digit="gradient" type="button">Tint Gradient</button>
-                  <button class="studio-chip" data-clock-digit="outline" type="button">Outline</button>
-                  <button class="studio-chip" data-clock-digit="glow" type="button">Glow</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="studio-two-col">
-              <div class="studio-row">
-                <div class="studio-label">CLOCK OPACITY (<span id="clockOpacityVal" class="mono-num">100%</span>)</div>
-                <input id="sliderClockOpacity" class="studio-slider" type="range" min="15" max="100" value="100" />
-              </div>
-              <div class="studio-row">
-                <div class="studio-label">FONT WEIGHT (<span id="clockWeightVal" class="mono-num">700</span>)</div>
-                <input id="sliderClockWeight" class="studio-slider" type="range" min="100" max="900" step="100" value="700" />
-              </div>
-            </div>
-
-            <div class="studio-two-col">
-              <div class="studio-row">
-                <div class="studio-label">ACCENT COLOR</div>
-                <div class="swatch-row">
-                  <button class="accent-swatch active" data-clock-accent="auto" title="Auto" type="button">Auto</button>
-                  <button class="accent-swatch" data-clock-accent="cream" style="--sw:#F4EFE6" title="Cream" type="button"></button>
-                  <button class="accent-swatch" data-clock-accent="orange" style="--sw:#FF6B2B" title="International Orange" type="button"></button>
-                  <button class="accent-swatch" data-clock-accent="crimson" style="--sw:#FF453A" title="Crimson" type="button"></button>
-                  <button class="accent-swatch" data-clock-accent="sky" style="--sw:#5AC8FA" title="Sky Blue" type="button"></button>
-                  <button class="accent-swatch" data-clock-accent="sage" style="--sw:#6EE7B7" title="Sage" type="button"></button>
-                  <button class="accent-swatch" data-clock-accent="gold" style="--sw:#FBBF24" title="Warm Gold" type="button"></button>
-                  <button class="accent-swatch" data-clock-accent="violet" style="--sw:#C084FC" title="Violet" type="button"></button>
-                </div>
-              </div>
-              <div class="studio-row">
-                <div class="studio-label">BACKDROP DIM (<span id="clockBgDimVal" class="mono-num">35%</span>)</div>
-                <input id="sliderClockBgDim" class="studio-slider" type="range" min="0" max="85" value="35" />
-              </div>
-            </div>
+          <div class="faces-deck-bar">
+            <button id="btnFacesSelectAll" class="secondary-btn sm" type="button">Select All</button>
+            <button id="btnFacesClearSel" class="secondary-btn sm" type="button">Clear</button>
+            <span id="facesSelectedLabel" class="faces-count mono-num">0 selected</span>
+            <button id="btnPushFacesDeck" class="primary-btn sm" type="button">Push to Phone</button>
           </div>
 
-          <!-- Live Weather Card -->
-          <div class="card weather-card">
-            <div class="card-head">
-              <span class="section-label">LIVE WEATHER</span>
-              <div class="weather-head-right">
-                <span id="weatherUpdatedLabel" class="row-sub mono-num"></span>
-                <div class="segmented" role="group" aria-label="Temperature unit">
-                  <button class="seg-btn active" data-weather-unit="c" type="button">°C</button>
-                  <button class="seg-btn" data-weather-unit="f" type="button">°F</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="weather-hero">
-              <div class="weather-hero-main">
-                <div id="weatherIconWrap" class="weather-icon-wrap" aria-hidden="true"></div>
-                <div>
-                  <div id="weatherTempBig" class="weather-temp-big mono-num">--°</div>
-                  <div id="weatherCondition" class="row-title">Fetching forecast...</div>
-                  <div id="weatherCityLabel" class="row-sub">Auto-detecting location</div>
-                </div>
-              </div>
-              <div class="weather-metrics mono-num">
-                <div class="w-metric"><span class="w-k">Feels like</span><span id="weatherFeels">--°</span></div>
-                <div class="w-metric"><span class="w-k">High / Low</span><span id="weatherHiLo">--° / --°</span></div>
-                <div class="w-metric"><span class="w-k">Humidity</span><span id="weatherHumidity">--%</span></div>
-                <div class="w-metric"><span class="w-k">Wind</span><span id="weatherWind">-- km/h</span></div>
-                <div class="w-metric"><span class="w-k">Rain</span><span id="weatherRain">--%</span></div>
-                <div class="w-metric"><span class="w-k">UV Index</span><span id="weatherUv">--</span></div>
-                <div class="w-metric"><span class="w-k">Sunrise</span><span id="weatherSunrise">--:--</span></div>
-                <div class="w-metric"><span class="w-k">Sunset</span><span id="weatherSunset">--:--</span></div>
-              </div>
-            </div>
-
-            <div id="weatherHourlyStrip" class="weather-hourly-strip mono-num"></div>
-
-            <div class="hairline-sep"></div>
-
-            <div class="input-row">
-              <input id="inputWeatherCity" class="glass-input" type="text" placeholder="City name (leave blank for auto-detect, e.g. Mumbai, Pune, Tokyo)" autocomplete="off" />
-              <button id="btnSaveWeatherCity" class="secondary-btn sm" type="button">Save City</button>
-            </div>
-          </div>
-
-          <!-- 24/7 Desk Dock Options -->
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">24/7 DESK DOCK</span>
-              <span class="row-sub">Screen protection &amp; ambient context</span>
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Show 6-hour forecast strip</div>
-                <div class="row-sub">Display upcoming hourly temperatures on the phone clock screen</div>
-              </div>
-              <label class="switch">
-                <input id="toggleClockHourly" type="checkbox" checked />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Now Playing micro-bar</div>
-                <div class="row-sub">Show a quiet track line with tap-to-pause at the bottom of the clock</div>
-              </div>
-              <label class="switch">
-                <input id="toggleClockNowPlaying" type="checkbox" checked />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Gentle burn-in pixel shift</div>
-                <div class="row-sub">Nudge the clock layout every few minutes during all-day docking</div>
-              </div>
-              <label class="switch">
-                <input id="toggleClockPixelShift" type="checkbox" checked />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">StandBy Night Red mode</div>
-                <div class="row-sub">Switch to low-lux crimson-on-black during overnight hours</div>
-              </div>
-              <label class="switch">
-                <input id="toggleClockNightRed" type="checkbox" checked />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Night Dim schedule</div>
-                <div class="row-sub">Lower clock contrast and brightness overnight (tap phone to wake)</div>
-              </div>
-              <label class="switch">
-                <input id="toggleClockNightDim" type="checkbox" checked />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div id="nightDimHoursRow" class="night-dim-hours">
-              <label class="nd-field">
-                <span class="row-sub">Dim from</span>
-                <select id="selectNightStart" class="glass-select mono-num"></select>
-              </label>
-              <label class="nd-field">
-                <span class="row-sub">Until</span>
-                <select id="selectNightEnd" class="glass-select mono-num"></select>
-              </label>
-            </div>
-          </div>
+          <div id="facesPresetGrid" class="faces-grid"></div>
         </section>
 
         <!-- 5. APPEARANCE VIEW (Live 3 Modes!) -->

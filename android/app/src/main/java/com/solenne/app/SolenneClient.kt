@@ -181,6 +181,15 @@ data class NotificationItemInfo(
     val level: String,
 )
 
+data class FaceDeckItem(
+    val id: String,
+    val name: String,
+    val badge: String = "",
+    val background: String = "",
+    val thumbnailDataUrl: String = "",
+    val presetJson: String = "",
+)
+
 data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,
@@ -214,6 +223,7 @@ data class SolenneUiState(
     val openWindows: List<WindowItemInfo> = emptyList(),
     val clipboardItems: List<ClipboardEntryInfo> = emptyList(),
     val notifications: List<NotificationItemInfo> = emptyList(),
+    val facesDeck: List<FaceDeckItem> = emptyList(),
 ) {
     val displayArt: Bitmap? get() = highResArt ?: thumb
 }
@@ -264,6 +274,11 @@ class SolenneClient(
             val savedHost = currentPairing?.host.orEmpty()
             loadCachedWeather()?.let { cached ->
                 _state.update { it.copy(syncedWeather = cached) }
+            }
+            loadCachedFacesDeck().let { cachedDeck ->
+                if (cachedDeck.isNotEmpty()) {
+                    _state.update { it.copy(facesDeck = cachedDeck) }
+                }
             }
             _state.update {
                 it.copy(
@@ -920,6 +935,12 @@ class SolenneClient(
                 }
                 _state.update { it.copy(notifications = list) }
             }
+            "faces_deck_sync" -> {
+                val raw = obj.optString("faces_json", "")
+                val items = parseFacesDeck(raw)
+                saveCachedFacesDeck(raw)
+                _state.update { it.copy(facesDeck = items) }
+            }
             "artwork_thumb" -> {
                 val trackId = obj.optString("track_id")
                 val b64 = obj.optString("data_b64")
@@ -1039,6 +1060,42 @@ class SolenneClient(
                 .putString("last_cw_json", rawJson)
                 .apply()
         }
+    }
+
+    private fun facesDeckCacheFile(): File = File(context.filesDir, "faces_deck.json")
+
+    private fun parseFacesDeck(raw: String): List<FaceDeckItem> {
+        val items = mutableListOf<FaceDeckItem>()
+        if (raw.isBlank()) return items
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val f = arr.optJSONObject(i) ?: continue
+                items.add(
+                    FaceDeckItem(
+                        id = f.optString("id", "face_$i"),
+                        name = f.optString("name", "Untitled Face"),
+                        badge = f.optString("badge", ""),
+                        background = f.optString("backgroundFile", f.optString("background", "")),
+                        thumbnailDataUrl = f.optString("thumbnailDataUrl", ""),
+                        presetJson = f.toString(),
+                    ),
+                )
+            }
+        }
+        return items
+    }
+
+    private fun saveCachedFacesDeck(raw: String) {
+        runCatching { facesDeckCacheFile().writeText(raw) }
+    }
+
+    private fun loadCachedFacesDeck(): List<FaceDeckItem> {
+        return runCatching {
+            val file = facesDeckCacheFile()
+            if (!file.exists()) return@runCatching emptyList()
+            parseFacesDeck(file.readText())
+        }.getOrDefault(emptyList())
     }
 
     private fun loadCachedWeather(): SyncedWeatherInfo? {

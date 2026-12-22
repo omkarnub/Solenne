@@ -1330,35 +1330,34 @@ fn close_or_hide_window(app: AppHandle, state: State<'_, AppState>) {
     }
 }
 
-fn spawn_or_focus_face_studio(app: &AppHandle, theme_mode: &str, glass_tint: u8) -> Result<(), String> {
+fn spawn_or_focus_face_studio(app: &AppHandle, _theme_mode: &str, _glass_tint: u8) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("face-studio") {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
         return Ok(());
     }
-    let win = WebviewWindowBuilder::new(
+    WebviewWindowBuilder::new(
         app,
         "face-studio",
-        WebviewUrl::App("face-studio.html".into()),
+        WebviewUrl::App("face-studio/index.html".into()),
     )
     .title("Solenne Face Studio")
-    .inner_size(1120.0, 720.0)
-    .min_inner_size(900.0, 600.0)
+    .inner_size(1400.0, 860.0)
+    .min_inner_size(1080.0, 680.0)
     .resizable(true)
     .maximizable(true)
-    .decorations(false)
-    .transparent(true)
+    .decorations(true)
+    .transparent(false)
     .shadow(true)
     .center()
     .build()
     .map_err(|e| format!("Failed to open Face Studio: {e}"))?;
-    apply_window_theme(&win, theme_mode, glass_tint);
     Ok(())
 }
 
 #[tauri::command]
-fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let (theme, tint) = state
         .settings
         .read()
@@ -1408,6 +1407,24 @@ fn load_face_studio_draft() -> Result<String, String> {
         Ok(raw) => Ok(raw),
         Err(_) => Ok(String::new()),
     }
+}
+
+#[tauri::command]
+async fn push_faces_to_phone(state: State<'_, AppState>, faces_json: String) -> Result<usize, String> {
+    let dir = SecurityState::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("faces_deck.json"), &faces_json);
+    let count = serde_json::from_str::<Vec<serde_json::Value>>(&faces_json)
+        .map(|v| v.len())
+        .unwrap_or(0);
+    let msg = ServerMessage::FacesDeckSync { faces_json };
+    let receivers = state.broadcast_tx.send(msg).unwrap_or(0);
+    push_log(
+        &state.logs,
+        "info",
+        format!("Pushed {count} face preset(s) to {receivers} connected phone(s)"),
+    );
+    Ok(receivers)
 }
 
 fn main() {
@@ -2124,6 +2141,7 @@ fn main() {
             close_face_studio,
             save_face_studio_draft,
             load_face_studio_draft,
+            push_faces_to_phone,
         ])
         .run(tauri::generate_context!())
         .expect("Error running Solenne PC");

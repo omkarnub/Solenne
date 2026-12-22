@@ -51,6 +51,7 @@
             <!-- Background Layer -->
             <div class="bg-layer" id="bgLayer">
               <img id="bgPhoto" class="bg-photo hidden" alt="" draggable="false" />
+              <iframe id="bgLiveFrame" class="bg-live-frame hidden" title="Live background" scrolling="no" frameborder="0"></iframe>
             </div>
             <div class="dim-layer" id="dimLayer"></div>
 
@@ -86,6 +87,11 @@
           <div class="field-group">
             <div class="field-label">Style</div>
             <div class="preset-grid" id="bgPresetGrid"></div>
+          </div>
+
+          <div class="field-group">
+            <div class="field-label">Live Backgrounds <span id="liveBgCount" class="mono"></span></div>
+            <div class="live-bg-list" id="liveBgList"></div>
           </div>
 
           <div class="field-group hidden" id="customGradGroup">

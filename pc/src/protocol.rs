@@ -187,6 +187,9 @@ pub enum ServerMessage {
     NotificationFeed {
         items: Vec<NotificationItem>,
     },
+    FacesDeckSync {
+        faces_json: String,
+    },
     Pong {
         client_ts_ms: i64,
         server_ts_ms: i64,

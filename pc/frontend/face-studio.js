@@ -10,6 +10,50 @@
     { id: "photo",    label: "Photo",    css: "linear-gradient(135deg, #1b2232 0%, #0f1420 100%)" },
   ];
 
+  const LIVE_BGS = [
+    "01 fluid_morph.html",
+    "02 tlou-part1-window-bg.html",
+    "03 holo_mosaic.html",
+    "04 tlou-part2-boat-bg.html",
+    "05 gradient_ascii.html",
+    "06 minecraft-meadow-bg.html",
+    "07 denji-reze-coffee-bg.html",
+    "08 ghost_fibers.html",
+    "09 spirited-away-train-bg.html",
+    "10 crt_warp.html",
+    "11 your-name-comet-bg.html",
+    "12 gradient_waves.html",
+    "13 cyberpunk-edgerunners-moon-bg.html",
+    "14 light_rays.html",
+    "15 chainsawman-darkness-devil-bg.html",
+    "16 aurora.html",
+    "17 jujutsu-kaisen-bg.html",
+    "18 orb.html",
+    "19 death-note-l-bg.html",
+    "20 ballpit.html",
+    "21 naruto-dojutsu-bg.html",
+    "22 topography_background.html",
+    "23 demon-slayer-hinokami-bg.html",
+    "24 evangelion-bg.html",
+    "25 ink_ridges.html",
+    "26 living-museum-art-bg.html",
+    "27 16_9_pixel_art_kitchen_24_hour_loop.html",
+    "28 16_9_sunlit_balcony_plant_24_hour_loop.html",
+    "29 ridgeline_dither.html",
+    "30 koi_pond_water.html",
+    "31 weather_sky_shader.html",
+    "32 after_the_rain_coastal_hydrangeas_dog.html",
+    "33 alpine_meadow_pixel_art_background.html",
+    "34 castle_valley_living_pixel_landscape.html",
+    "35 cozy_winter_room_living_pixel_scene.html",
+    "36 lakeside_wildflower_meadow_pixel_art_background.html",
+    "37 sakura_dusk_alley_living_landscape_pixel_scene.html",
+    "38 sakura_river_bridge_living_pixel_scene.html",
+    "39 solenne_attack_on_titan_shiganshina_24h.html",
+    "40 solenne_pixel_ramen_street_background.html",
+    "41 solenne_yanagibashi_canal_night_background.html",
+  ];
+
   const FONT_FAMILIES = [
     { id: "SF Pro Display",   label: "SF Pro",     multiWeight: true },
     { id: "Google Sans Flex", label: "Google Sans", multiWeight: true },
@@ -37,6 +81,7 @@
       photoZoom: 100,
       photoX: 0,
       photoY: 0,
+      liveFile: null,
       blur: 0,
       dim: 14,
     },
@@ -107,20 +152,36 @@
     // Background
     const bgLayer = $("bgLayer");
     const bgPhoto = $("bgPhoto");
+    const bgLiveFrame = $("bgLiveFrame");
     const { bg } = state;
 
-    if (bg.mode === "photo" && bg.photoDataUrl) {
-      bgLayer.style.background = "#000";
-      bgPhoto.src = bg.photoDataUrl;
-      bgPhoto.classList.remove("hidden");
-      bgPhoto.style.transform = `translate(${bg.photoX}px, ${bg.photoY}px) scale(${bg.photoZoom / 100})`;
-    } else {
+    if (bg.mode === "live" && bg.liveFile) {
       bgPhoto.classList.add("hidden");
-      if (bg.mode === "custom") {
-        bgLayer.style.background = `linear-gradient(${bg.gradAngle}deg, ${bg.grad1} 0%, ${bg.grad2} 100%)`;
+      bgLayer.style.background = "#000";
+      bgLiveFrame.classList.remove("hidden");
+      if (bgLiveFrame.dataset.loadedFile !== bg.liveFile) {
+        bgLiveFrame.dataset.loadedFile = bg.liveFile;
+        bgLiveFrame.src = `bgs/${encodeURIComponent(bg.liveFile)}`;
+      }
+    } else {
+      bgLiveFrame.classList.add("hidden");
+      if (bgLiveFrame.dataset.loadedFile) {
+        bgLiveFrame.dataset.loadedFile = "";
+        bgLiveFrame.removeAttribute("src");
+      }
+      if (bg.mode === "photo" && bg.photoDataUrl) {
+        bgLayer.style.background = "#000";
+        bgPhoto.src = bg.photoDataUrl;
+        bgPhoto.classList.remove("hidden");
+        bgPhoto.style.transform = `translate(${bg.photoX}px, ${bg.photoY}px) scale(${bg.photoZoom / 100})`;
       } else {
-        const preset = BG_PRESETS.find((p) => p.id === bg.mode) || BG_PRESETS[0];
-        bgLayer.style.background = preset.css;
+        bgPhoto.classList.add("hidden");
+        if (bg.mode === "custom") {
+          bgLayer.style.background = `linear-gradient(${bg.gradAngle}deg, ${bg.grad1} 0%, ${bg.grad2} 100%)`;
+        } else {
+          const preset = BG_PRESETS.find((p) => p.id === bg.mode) || BG_PRESETS[0];
+          bgLayer.style.background = preset.css;
+        }
       }
     }
     bgLayer.style.filter = bg.mode === "black" ? "none" : `blur(${bg.blur}px)`;
@@ -143,6 +204,9 @@
 
     document.querySelectorAll(".preset-tile").forEach((el) => {
       el.classList.toggle("active", el.dataset.bg === bg.mode);
+    });
+    document.querySelectorAll(".live-bg-item").forEach((el) => {
+      el.classList.toggle("active", bg.mode === "live" && el.dataset.file === bg.liveFile);
     });
 
     // Clock
@@ -243,6 +307,28 @@
         render();
       });
       bgGrid.appendChild(btn);
+    });
+
+    const liveList = $("liveBgList");
+    $("liveBgCount").textContent = `(${LIVE_BGS.length})`;
+    LIVE_BGS.forEach((file) => {
+      const m = file.match(/^(\d+)\s+(.+)\.html$/i);
+      const num = m ? m[1] : "";
+      const name = m ? m[2] : file.replace(/\.html$/i, "");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "live-bg-item";
+      btn.dataset.file = file;
+      btn.title = file;
+      btn.innerHTML = `<span class="live-bg-num">${num}</span><span class="live-bg-name">${name}</span>`;
+      btn.addEventListener("click", () => {
+        pushUndo();
+        state.bg.mode = "live";
+        state.bg.liveFile = file;
+        markDirty();
+        render();
+      });
+      liveList.appendChild(btn);
     });
 
     const fontGrid = $("fontGrid");
