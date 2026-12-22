@@ -126,6 +126,16 @@ pub enum ServerMessage {
         master: u8,
         muted: bool,
     },
+    SystemToggles {
+        mic_muted: bool,
+        night_light: bool,
+        dnd: bool,
+        dark_mode: bool,
+        #[serde(default)]
+        pc_locked: bool,
+        #[serde(default)]
+        pc_idle_sec: u32,
+    },
     AudioMixer {
         sessions: Vec<AppAudioSession>,
     },

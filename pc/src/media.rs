@@ -57,6 +57,7 @@ pub struct MediaSnapshot {
     pub playback: Option<ServerMessage>,
     pub thumb: Option<ServerMessage>,
     pub volume: Option<ServerMessage>,
+    pub system_toggles: Option<ServerMessage>,
     pub audio_mixer: Option<ServerMessage>,
     pub deck_sync: Option<ServerMessage>,
     pub clock_weather: Option<ServerMessage>,

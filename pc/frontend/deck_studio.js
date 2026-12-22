@@ -1,1511 +1,1700 @@
-/* ============================================================================
-   Solenne Deck Studio v3 — Pure Monochrome Intelligent 4×3 Grid Engine
-   - Unified 4×3 canvas: place Sliders (Vertical or Horizontal) OR Buttons anywhere
-   - True Blank Canvas support (zero forced sliders or auto-injected tiles)
-   - Zero colors / no color picker — strict obsidian monochrome
-   - Full MacDock-style System Activities library with bespoke monochrome SVGs
-   - MacDock-style Installed Windows Apps scanner with real icons
-   - Interactive physical keyboard shortcut recorder + Multi-Step Macro builder
-   ============================================================================ */
-(function () {
+(() => {
   "use strict";
 
   const invoke =
     window.__TAURI__?.core?.invoke ||
-    window.__TAURI__?.tauri?.invoke ||
-    (async () => {
-      throw new Error("Tauri IPC unavailable");
-    });
+    window.__TAURI_INTERNALS__?.invoke ||
+    null;
 
-  const COLS = 4;
+  const COLS = 8;
   const ROWS = 3;
 
-  // ── 45+ Bespoke Pure Monochrome SVGs (24x24, stroke 1.8) ──────────────────
-  const ICONS = {
-    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg>',
-    brightness_up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="12" r="3.5"/><path d="M10 4v1.8M10 18.2V20M3.8 12H2M18 12h-1.8M5.6 7.6 4.3 6.3M14.4 16.4l1.3 1.3M5.6 16.4l-1.3 1.3M14.4 7.6l1.3-1.3M19 6v6M16 9h6"/></svg>',
-    brightness_down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="12" r="3.5"/><path d="M10 4v1.8M10 18.2V20M3.8 12H2M5.6 7.6 4.3 6.3M5.6 16.4l-1.3 1.3M16 12h6"/></svg>',
-    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
-    vol: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.8 5.2a9.5 9.5 0 0 1 0 13.6"/></svg>',
-    vol_up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="10 5 5 9 2 9 2 15 5 15 10 19 10 5"/><path d="M14 9.5a3.5 3.5 0 0 1 0 5M19 9v6M16 12h6"/></svg>',
-    vol_down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="10 5 5 9 2 9 2 15 5 15 10 19 10 5"/><path d="M15 12h6"/></svg>',
-    vol_mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>',
-    mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>',
-    headphones: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>',
-    play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 16 12 6 20 6 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>',
-    skip_next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>',
-    skip_prev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/></svg>',
-    battery: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><rect x="5" y="10" width="9" height="4" rx="0.5" fill="currentColor" stroke="none"/></svg>',
-    battery_saver: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><path d="M9 14c1-2.5 3.5-3.5 5.5-3.5-.5 2.5-2 4-4.5 4"/></svg>',
-    battery_balanced: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><line x1="6" y1="12" x2="14" y2="12"/><circle cx="10" cy="12" r="2"/></svg>',
-    battery_perf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><polygon points="12 9 8.5 12.5 11 12.5 10 15.5 13.5 12 11 12 12 9" fill="currentColor" stroke="none"/></svg>',
-    display_off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M4 4l16 12"/></svg>',
-    monitor: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
-    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
-    sleep: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h6l-6 7h6"/><path d="M13 11h7l-7 8h7"/></svg>',
-    hibernate: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
-    signout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
-    restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
-    power: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg>',
-    desktop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="3" y1="14" x2="21" y2="14"/><line x1="9" y1="20" x2="15" y2="20"/></svg>',
-    task_view: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5"/><rect x="3" y="13" width="8" height="7" rx="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5"/></svg>',
-    desktop_prev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="13 9 10 12 13 15"/></svg>',
-    desktop_next: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="11 9 14 12 11 15"/></svg>',
-    snap_left: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/><rect x="5.5" y="6.5" width="4" height="11" rx="0.8" fill="currentColor" stroke="none"/></svg>',
-    snap_right: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/><rect x="14.5" y="6.5" width="4" height="11" rx="0.8" fill="currentColor" stroke="none"/></svg>',
-    maximize: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>',
-    minimize: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="15" x2="16" y2="15"/></svg>',
-    close_win: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/></svg>',
-    windows: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="14" height="11" rx="2"/><path d="M7 19h12a2 2 0 0 0 2-2V9"/></svg>',
-    clipboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6M9 16h4"/></svg>',
-    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z"/></svg>',
-    activity: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
-    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
-    camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>',
-    bell_off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8a6 6 0 0 0-9.33-5"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><line x1="1" y1="1" x2="23" y2="23"/></svg>',
-    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
-    sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
-    smile: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>',
-    wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
-    bluetooth: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/></svg>',
-    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
-    calc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8.01" y2="11"/><line x1="12" y1="11" x2="12.01" y2="11"/><line x1="16" y1="11" x2="16.01" y2="11"/><line x1="8" y1="15" x2="8.01" y2="15"/><line x1="12" y1="15" x2="12.01" y2="15"/><line x1="16" y1="15" x2="16.01" y2="15"/><line x1="8" y1="19" x2="12" y2="19"/></svg>',
-    terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
-    keyboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 15h6"/></svg>',
-    macro: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>',
-    globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>',
-    app: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="12" cy="12" r="3"/></svg>',
-    spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/></svg>',
+  /* =========================================================
+     UNIFIED STROKE-1.8 ICON REGISTRY (exact keys shared with Android)
+  ========================================================= */
+  const ICON_PATHS = {
+    spark: '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+    moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+    contrast: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/>',
+    vol: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>',
+    vol_up: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M16 12h6M19 9v6"/>',
+    vol_down: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M16 12h6"/>',
+    vol_mute: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>',
+    mic: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/>',
+    headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
+    play: '<polygon points="5 4 19 12 5 20 5 4"/>',
+    skip_prev: '<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/>',
+    skip_next: '<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/>',
+    monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+    cast: '<path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/>',
+    captions: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 15h4M15 15h2M7 11h2M13 11h4"/>',
+    accessibility: '<circle cx="12" cy="4.5" r="1.5"/><path d="M5 8h14M12 8v5M9 21l3-8 3 8"/>',
+    keyboard: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 15h8"/>',
+    windows: '<rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/>',
+    desktop: '<rect x="2" y="4" width="20" height="14" rx="2"/><line x1="2" y1="15" x2="22" y2="15"/><line x1="8" y1="21" x2="16" y2="21"/>',
+    camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+    smile: '<circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/>',
+    clipboard: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+    layout: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/>',
+    activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12M16.95 16.95l2.12 2.12M2 12h3M19 12h3M4.93 19.07l2.12-2.12M16.95 7.05l2.12-2.12"/>',
+    calculator: '<rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/>',
+    folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 4 9 14 14 0 0 1-4 9 14 14 0 0 1-4-9 14 14 0 0 1 4-9z"/>',
+    terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+    wifi: '<path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/>',
+    bluetooth: '<polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"/>',
+    bell_off: '<path d="M13.73 21a2 2 0 0 1-3.46 0M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h14"/><line x1="2" y1="2" x2="22" y2="22"/>',
+    battery_saver: '<rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="10" x2="22" y2="14"/><line x1="7" y1="12" x2="15" y2="12"/>',
+    battery_perf: '<rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="10" x2="22" y2="14"/><polygon points="11 9 8 12 11 12 10 15 14 12 11 12"/>',
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    power: '<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>',
+    refresh: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+    log_out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+    layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+    zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+    command: '<path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/>',
+    undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+    video: '<rect x="2" y="6" width="14" height="12" rx="2"/><polygon points="22 8 16 12 22 16 22 8"/>',
+    gamepad: '<rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/>',
+    code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
+    music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>',
+    search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+    trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>',
+    x_square: '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/>',
+    app: '<rect x="3" y="3" width="18" height="18" rx="4"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+    youtube: '<rect x="2.5" y="5" width="19" height="14" rx="4"/><polygon points="10 9.2 15.8 12 10 14.8 10 9.2"/>',
+    github: '<path d="M9 19c-4.5 1.4-4.5-2.3-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V22"/>',
+    spotify: '<circle cx="12" cy="12" r="9.5"/><path d="M7.5 9.5c3-1 6.5-.8 9.2.6"/><path d="M8.3 12.8c2.4-.7 5.2-.5 7.4.6"/><path d="M9.2 16c1.8-.5 3.9-.3 5.5.5"/>',
+    discord: '<path d="M8.5 17.5L7 19.5c-2.2-.7-3.8-2-4.5-3.5.3-4 1.3-7.5 3-10 1.4-1 2.9-1.5 4.2-1.7l.7 1.4a11 11 0 0 1 3.2 0l.7-1.4c1.3.2 2.8.7 4.2 1.7 1.7 2.5 2.7 6 3 10-.7 1.5-2.3 2.8-4.5 3.5l-1.5-2"/><circle cx="9.2" cy="12.5" r="1.4"/><circle cx="14.8" cy="12.5" r="1.4"/>',
+    x_social: '<path d="M4 4l16 16M20 4L4 20"/>',
+    instagram: '<rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.3" cy="6.7" r="0.8"/>',
+    reddit: '<circle cx="12" cy="14" r="7"/><path d="M12 7l1.5-4 4 1"/><circle cx="18.5" cy="4.5" r="1.2"/><circle cx="9.5" cy="13.5" r="1"/><circle cx="14.5" cy="13.5" r="1"/><path d="M9.5 17c1.5 1 3.5 1 5 0"/>',
+    netflix: '<path d="M6 20V4l12 16V4"/>',
+    whatsapp: '<path d="M12 3a9 9 0 0 0-7.8 13.5L3 21l4.7-1.2A9 9 0 1 0 12 3z"/><path d="M9.5 9.5c.3 1.8 1.7 3.7 3.8 4.6l1.2-1.2 1.8.8-.4 1.8c-1.8.3-4.6-1-6.2-2.8-1.5-1.6-2.2-3.5-1.8-4.8l1.6-.2z"/>',
+    gmail: '<rect x="2.5" y="4.5" width="19" height="15" rx="2"/><polyline points="3.5 6 12 13 20.5 6"/>',
+    chatgpt: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v4M12 17.5v4M4.2 7.5l3.5 2M16.3 14.5l3.5 2M19.8 7.5l-3.5 2M7.7 14.5l-3.5 2"/><circle cx="12" cy="12" r="9"/>',
+    notion: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8.5 16V8l7 8V8"/>',
+    figma: '<path d="M9 3h3a2.5 2.5 0 0 1 0 5H9a2.5 2.5 0 0 1 0-5z"/><path d="M9 8h3v5H9a2.5 2.5 0 0 1 0-5z"/><path d="M9 13h3v3.5a2.5 2.5 0 1 1-3-2.5z"/><circle cx="14.5" cy="10.5" r="2.5"/>',
+    twitch: '<path d="M4 3h16v11l-4 4h-4l-3 3v-3H4V3z"/><line x1="10" y1="7.5" x2="10" y2="12"/><line x1="15" y1="7.5" x2="15" y2="12"/>',
+    linkedin: '<rect x="3" y="3" width="18" height="18" rx="3"/><line x1="8" y1="11" x2="8" y2="16.5"/><circle cx="8" cy="8" r="0.8"/><path d="M12 16.5V11m0 1.8c.6-1.2 1.6-1.8 2.8-1.8 1.5 0 2.2 1 2.2 2.7v2.8"/>',
+    chrome: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><line x1="12" y1="8.5" x2="20.2" y2="8.5"/><line x1="8.9" y1="13.8" x2="4.5" y2="6.2"/><line x1="15" y1="13.8" x2="10.8" y2="20.8"/>',
   };
 
-  function svgFor(name) {
-    return ICONS[name] || ICONS.spark;
-  }
-
-  // ── Full MacDock-Style System Activities Catalog ──────────────────────────
-  const WIDGET_GROUPS = [
-    {
-      title: "Live Interactive Sliders (Horizontal & Vertical)",
-      items: [
-        { name: "Brightness (Horiz)", action: "widget_brightness", icon: "sun", size: "2x1", sub: "2×1 horizontal" },
-        { name: "Brightness (Vert)", action: "widget_brightness", icon: "sun", size: "1x3", sub: "1×3 vertical" },
-        { name: "Volume (Horiz)", action: "widget_volume", icon: "vol", size: "2x1", sub: "2×1 horizontal" },
-        { name: "Volume (Vert)", action: "widget_volume", icon: "vol", size: "1x3", sub: "1×3 vertical" },
-      ],
-    },
-    {
-      title: "Solenne Live Popups",
-      items: [
-        { name: "Displays", action: "display_mode", icon: "monitor", size: "1x1", sub: "Multi-display" },
-        { name: "Open Windows", action: "open_windows", icon: "windows", size: "1x1", sub: "Window switcher" },
-        { name: "Clipboard", action: "open_clipboard", icon: "clipboard", size: "1x1", sub: "Sync history" },
-      ],
-    },
-    {
-      title: "Volume & Media",
-      items: [
-        { name: "Volume Up", action: "volume_up", icon: "vol_up", size: "1x1", sub: "+10%" },
-        { name: "Volume Down", action: "volume_down", icon: "vol_down", size: "1x1", sub: "-10%" },
-        { name: "Mute Audio", action: "mute_audio", icon: "vol_mute", size: "1x1", sub: "Toggle mute" },
-        { name: "Mic Mute", action: "mic_mute", icon: "mic", size: "1x1", sub: "Toggle mic" },
-        { name: "Audio Output", action: "audio_cycle", icon: "headphones", size: "1x1", sub: "Cycle device" },
-        { name: "Play / Pause", action: "media_play_pause", icon: "play", size: "1x1", sub: "Media" },
-        { name: "Next Track", action: "media_next", icon: "skip_next", size: "1x1", sub: "Media" },
-        { name: "Prev Track", action: "media_prev", icon: "skip_prev", size: "1x1", sub: "Media" },
-        { name: "Sound Settings", action: "sound_settings", icon: "sliders", size: "1x1", sub: "Windows Audio" },
-      ],
-    },
-    {
-      title: "Display & Battery Modes",
-      items: [
-        { name: "Brightness +", action: "brightness_up", icon: "brightness_up", size: "1x1", sub: "+10% screen" },
-        { name: "Brightness -", action: "brightness_down", icon: "brightness_down", size: "1x1", sub: "-10% screen" },
-        { name: "Night Light", action: "night_light", icon: "moon", size: "1x1", sub: "Warm tint" },
-        { name: "Display Off", action: "display_off", icon: "display_off", size: "1x1", sub: "Screen blank" },
-        { name: "Battery Saver", action: "power_saver", icon: "battery_saver", size: "1x1", sub: "Low power" },
-        { name: "Balanced Mode", action: "power_balanced", icon: "battery_balanced", size: "1x1", sub: "Balanced plan" },
-        { name: "High Perf", action: "power_performance", icon: "battery_perf", size: "1x1", sub: "Max power" },
-        { name: "Battery Info", action: "battery_settings", icon: "battery", size: "1x1", sub: "Power settings" },
-      ],
-    },
-    {
-      title: "Power & Session",
-      items: [
-        { name: "Lock PC", action: "lock", icon: "lock", size: "1x1", sub: "Win + L" },
-        { name: "Sleep PC", action: "sleep", icon: "sleep", size: "1x1", sub: "Suspend" },
-        { name: "Hibernate", action: "hibernate", icon: "hibernate", size: "1x1", sub: "Deep sleep" },
-        { name: "Sign Out", action: "sign_out", icon: "signout", size: "1x1", sub: "Log off" },
-        { name: "Restart PC", action: "restart", icon: "restart", size: "1x1", sub: "Reboot" },
-        { name: "Shutdown", action: "shutdown", icon: "power", size: "1x1", sub: "Power off" },
-      ],
-    },
-    {
-      title: "Windows & Productivity",
-      items: [
-        { name: "Show Desktop", action: "show_desktop", icon: "desktop", size: "1x1", sub: "Win + D" },
-        { name: "Task View", action: "task_view", icon: "task_view", size: "1x1", sub: "Win + Tab" },
-        { name: "Desktop Left", action: "desktop_prev", icon: "desktop_prev", size: "1x1", sub: "Prev space" },
-        { name: "Desktop Right", action: "desktop_next", icon: "desktop_next", size: "1x1", sub: "Next space" },
-        { name: "Snap Left", action: "snap_left", icon: "snap_left", size: "1x1", sub: "Win + Left" },
-        { name: "Snap Right", action: "snap_right", icon: "snap_right", size: "1x1", sub: "Win + Right" },
-        { name: "Maximize", action: "win_maximize", icon: "maximize", size: "1x1", sub: "Win + Up" },
-        { name: "Minimize", action: "win_minimize", icon: "minimize", size: "1x1", sub: "Win + Down" },
-        { name: "Close Window", action: "win_close", icon: "close_win", size: "1x1", sub: "Alt + F4" },
-        { name: "File Explorer", action: "file_explorer", icon: "folder", size: "1x1", sub: "Win + E" },
-        { name: "Task Manager", action: "task_manager", icon: "activity", size: "1x1", sub: "Ctrl+Shift+Esc" },
-        { name: "Settings", action: "win_settings", icon: "settings", size: "1x1", sub: "Win + I" },
-        { name: "Screen Snip", action: "screen_snip", icon: "camera", size: "1x1", sub: "Screenshot" },
-        { name: "Do Not Disturb", action: "dnd_toggle", icon: "bell_off", size: "1x1", sub: "Focus Assist" },
-        { name: "Search", action: "win_search", icon: "search", size: "1x1", sub: "Win + S" },
-        { name: "Quick Settings", action: "quick_settings", icon: "sliders", size: "1x1", sub: "Win + A" },
-        { name: "Emoji Picker", action: "emoji_picker", icon: "smile", size: "1x1", sub: "Win + ." },
-        { name: "Win Clipboard", action: "win_clipboard", icon: "clipboard", size: "1x1", sub: "Win + V" },
-        { name: "Wi-Fi Settings", action: "wifi_settings", icon: "wifi", size: "1x1", sub: "Network" },
-        { name: "Bluetooth", action: "bluetooth_settings", icon: "bluetooth", size: "1x1", sub: "Devices" },
-        { name: "Empty Trash", action: "empty_trash", icon: "trash", size: "1x1", sub: "Recycle Bin" },
-        { name: "Calculator", action: "calculator", icon: "calc", size: "1x1", sub: "calc.exe" },
-        { name: "Terminal", action: "terminal", icon: "terminal", size: "1x1", sub: "wt.exe" },
-      ],
-    },
+  const POPULAR_SITES = [
+    { label: "YouTube", icon: "youtube", url: "https://youtube.com", match: ["youtube.com", "youtu.be"] },
+    { label: "GitHub", icon: "github", url: "https://github.com", match: ["github.com"] },
+    { label: "Spotify", icon: "spotify", url: "https://open.spotify.com", match: ["spotify.com"] },
+    { label: "Discord", icon: "discord", url: "https://discord.com/app", match: ["discord.com", "discord.gg"] },
+    { label: "ChatGPT", icon: "chatgpt", url: "https://chatgpt.com", match: ["chatgpt.com", "openai.com"] },
+    { label: "Gmail", icon: "gmail", url: "https://mail.google.com", match: ["mail.google.com", "gmail.com"] },
+    { label: "WhatsApp", icon: "whatsapp", url: "https://web.whatsapp.com", match: ["whatsapp.com"] },
+    { label: "X", icon: "x_social", url: "https://x.com", match: ["x.com", "twitter.com"] },
+    { label: "Instagram", icon: "instagram", url: "https://instagram.com", match: ["instagram.com"] },
+    { label: "Reddit", icon: "reddit", url: "https://reddit.com", match: ["reddit.com"] },
+    { label: "Netflix", icon: "netflix", url: "https://netflix.com", match: ["netflix.com"] },
+    { label: "Notion", icon: "notion", url: "https://notion.so", match: ["notion.so", "notion.site"] },
+    { label: "Figma", icon: "figma", url: "https://figma.com", match: ["figma.com"] },
+    { label: "Twitch", icon: "twitch", url: "https://twitch.tv", match: ["twitch.tv"] },
+    { label: "LinkedIn", icon: "linkedin", url: "https://linkedin.com", match: ["linkedin.com"] },
+    { label: "Google", icon: "chrome", url: "https://google.com", match: ["google.com"] },
   ];
 
-  const QUICK_SHORTCUTS = [
-    { name: "Copy", combo: "ctrl+c" },
-    { name: "Paste", combo: "ctrl+v" },
-    { name: "Undo", combo: "ctrl+z" },
-    { name: "Close Tab", combo: "ctrl+w" },
-    { name: "Reopen Tab", combo: "ctrl+shift+t" },
-    { name: "Mute Discord", combo: "ctrl+shift+m" },
-    { name: "Game Bar", combo: "win+g" },
-    { name: "Record Clip", combo: "win+alt+r" },
-    { name: "App Switch", combo: "alt+tab" },
-    { name: "Save", combo: "ctrl+s" },
-  ];
-
-  const QUICK_LINKS = [
-    { name: "YouTube", url: "https://youtube.com" },
-    { name: "GitHub", url: "https://github.com" },
-    { name: "ChatGPT", url: "https://chatgpt.com" },
-    { name: "Gemini", url: "https://gemini.google.com" },
-    { name: "Spotify Web", url: "https://open.spotify.com" },
-    { name: "Gmail", url: "https://mail.google.com" },
-    { name: "Notion", url: "https://notion.so" },
-    { name: "Localhost", url: "http://localhost:3000" },
-  ];
-
-  // ── State ──────────────────────────────────────────────────────────────────
-  let latestState = null;
-  let selectedProfileId = null;
-  let selectedPageId = null;
-  let selectedTileId = null;
-  let selectedEmptyCell = null; // { col, row }
-  let activeTab = "widgets";
-  let installedApps = [];
-  let appsLoaded = false;
-  let appsLoading = false;
-  let dragTileId = null;
-  let acConfig = null;
-  let acOpen = false;
-  let recordedCombo = "";
-  let isRecordingNew = false;
-  let isRecordingEdit = false;
-
-  const $ = (id) => document.getElementById(id);
-
-  function uid(prefix) {
-    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  }
-
-  function escHtml(s) {
-    return String(s ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function flashStatus(msg, isErr = false) {
-    const el = $("dsFeedback");
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.remove("hidden", "err");
-    if (isErr) el.classList.add("err");
-    clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add("hidden"), isErr ? 4200 : 2200);
-  }
-
-  // ── Intelligent 4×3 Grid Geometry Helpers ─────────────────────────────────
-  function isSliderAction(action) {
-    return action === "widget_brightness" || action === "widget_volume";
-  }
-
-  function parseSize(size) {
-    switch (size) {
-      case "2x1": return { w: 2, h: 1 };
-      case "4x1": return { w: 4, h: 1 };
-      case "1x2": return { w: 1, h: 2 };
-      case "1x3": return { w: 1, h: 3 };
-      default: return { w: 1, h: 1 };
-    }
-  }
-
-  function isVerticalSlider(btn) {
-    if (!isSliderAction(btn.action)) return false;
-    const { w, h } = parseSize(btn.size);
-    return h > w;
-  }
-
-  function buildOccupancy(buttons, ignoreId = null) {
-    const grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
-    for (const b of buttons) {
-      if (b.id === ignoreId) continue;
-      if (typeof b.col !== "number" || typeof b.row !== "number" || b.col < 0 || b.row < 0) continue;
-      const { w, h } = parseSize(b.size);
-      for (let r = b.row; r < Math.min(ROWS, b.row + h); r++) {
-        for (let c = b.col; c < Math.min(COLS, b.col + w); c++) {
-          grid[r][c] = b.id;
-        }
-      }
-    }
-    return grid;
-  }
-
-  function canPlace(buttons, col, row, w, h, ignoreId = null) {
-    if (col < 0 || row < 0 || col + w > COLS || row + h > ROWS) return false;
-    const grid = buildOccupancy(buttons, ignoreId);
-    for (let r = row; r < row + h; r++) {
-      for (let c = col; c < col + w; c++) {
-        if (grid[r][c] !== null) return false;
-      }
-    }
-    return true;
-  }
-
-  function findSlotFor(buttons, w, h, prefCol = null, prefRow = null, ignoreId = null) {
-    // 1. Try clamped preferred slot first
-    if (prefCol !== null && prefRow !== null) {
-      const cc = Math.max(0, Math.min(COLS - w, prefCol));
-      const cr = Math.max(0, Math.min(ROWS - h, prefRow));
-      if (canPlace(buttons, cc, cr, w, h, ignoreId)) return { col: cc, row: cr };
-    }
-    // 2. Nearest valid slot (or top-left scan if no preference)
-    let best = null;
-    let bestDist = Infinity;
-    for (let r = 0; r <= ROWS - h; r++) {
-      for (let c = 0; c <= COLS - w; c++) {
-        if (canPlace(buttons, c, r, w, h, ignoreId)) {
-          if (prefCol === null || prefRow === null) return { col: c, row: r };
-          const d = Math.abs(c - prefCol) + Math.abs(r - prefRow);
-          if (d < bestDist) {
-            bestDist = d;
-            best = { col: c, row: r };
-          }
-        }
-      }
-    }
-    return best;
-  }
-
-  function normalizePageLayout(buttons) {
-    const placed = [];
-    for (const raw of buttons) {
-      const b = { ...raw };
-      const { w, h } = parseSize(b.size);
-      const hasPos = typeof b.col === "number" && typeof b.row === "number" && b.col >= 0 && b.row >= 0;
-      if (hasPos && canPlace(placed, b.col, b.row, w, h)) {
-        placed.push(b);
-      } else {
-        const slot = findSlotFor(placed, w, h, hasPos ? b.col : null, hasPos ? b.row : null);
-        if (slot) {
-          b.col = slot.col;
-          b.row = slot.row;
-          placed.push(b);
-        }
-      }
-    }
-    return placed;
-  }
-
-  function usedCellCount(buttons) {
-    return buttons.reduce((acc, b) => {
-      const { w, h } = parseSize(b.size);
-      return acc + w * h;
-    }, 0);
-  }
-
-  // ── Profile & Page Helpers ────────────────────────────────────────────────
-  function getProfiles() {
-    return latestState?.settings?.deck_profiles || [];
-  }
-
-  function getActiveProfile() {
-    const profiles = getProfiles();
-    if (!profiles.length) return null;
-    const bySel = profiles.find((p) => p.id === selectedProfileId);
-    if (bySel) return bySel;
-    const bySetting = profiles.find((p) => p.id === latestState?.settings?.active_profile);
-    const chosen = bySetting || profiles[0];
-    selectedProfileId = chosen.id;
-    return chosen;
-  }
-
-  function getActivePage() {
-    const prof = getActiveProfile();
-    if (!prof || !prof.pages?.length) return null;
-    const found = prof.pages.find((pg) => pg.id === selectedPageId) || prof.pages[0];
-    selectedPageId = found.id;
-    return found;
-  }
-
-  async function saveSettings(mutator, toastMsg) {
-    if (!latestState?.settings) return;
-    const nextSettings = JSON.parse(JSON.stringify(latestState.settings));
-    mutator(nextSettings);
-    try {
-      // FIX: Tauri command update_pc_settings expects `{ settings: nextSettings }`
-      const updated = await invoke("update_pc_settings", { settings: nextSettings });
-      if (updated) {
-        latestState = updated;
-        if (typeof window.__solenneSetState === "function") {
-          window.__solenneSetState(updated);
-        }
-      } else {
-        latestState.settings = nextSettings;
-      }
-      renderStudio();
-      if (toastMsg) flashStatus(toastMsg);
-    } catch (err) {
-      flashStatus(String(err), true);
-    }
-  }
-
-  function buildDefaultDeckButtons() {
-    return [
-      { id: uid("w"), name: "Brightness", icon: "sun", color: "neutral", size: "2x1", action: "widget_brightness", target: "", col: 0, row: 0 },
-      { id: uid("w"), name: "Master Volume", icon: "vol", color: "neutral", size: "2x1", action: "widget_volume", target: "", col: 2, row: 0 },
-      { id: uid("b"), name: "Displays", icon: "monitor", color: "neutral", size: "1x1", action: "display_mode", target: "", col: 0, row: 1 },
-      { id: uid("b"), name: "Windows", icon: "windows", color: "neutral", size: "1x1", action: "open_windows", target: "", col: 1, row: 1 },
-      { id: uid("b"), name: "Clipboard", icon: "clipboard", color: "neutral", size: "1x1", action: "open_clipboard", target: "", col: 2, row: 1 },
-      { id: uid("b"), name: "Mic Mute", icon: "mic", color: "neutral", size: "1x1", action: "mic_mute", target: "", col: 3, row: 1 },
-      { id: uid("b"), name: "Show Desktop", icon: "desktop", color: "neutral", size: "1x1", action: "show_desktop", target: "", col: 0, row: 2 },
-      { id: uid("b"), name: "Screen Snip", icon: "camera", color: "neutral", size: "1x1", action: "screen_snip", target: "", col: 1, row: 2 },
-      { id: uid("b"), name: "Night Light", icon: "moon", color: "neutral", size: "1x1", action: "night_light", target: "", col: 2, row: 2 },
-      { id: uid("b"), name: "Lock PC", icon: "lock", color: "neutral", size: "1x1", action: "lock", target: "", col: 3, row: 2 },
-    ];
-  }
-
-  // ── Intelligent Add / Move / Swap / Resize ────────────────────────────────
-  function addTileToPage(tileSpec) {
-    const page = getActivePage();
-    if (!page) return;
-    const normalized = normalizePageLayout(page.buttons || []);
-    if (isSliderAction(tileSpec.action)) {
-      const existing = normalized.find((b) => b.action === tileSpec.action);
-      if (existing) {
-        selectedTileId = existing.id;
-        selectedEmptyCell = null;
-        renderStudio();
-        flashStatus(`${existing.name} already on canvas — edit orientation on the right`);
-        return;
-      }
-    }
-    const { w, h } = parseSize(tileSpec.size || "1x1");
-    const prefCol = selectedEmptyCell ? selectedEmptyCell.col : null;
-    const prefRow = selectedEmptyCell ? selectedEmptyCell.row : null;
-    const slot = findSlotFor(normalized, w, h, prefCol, prefRow);
-    if (!slot) {
-      flashStatus(`Not enough space for ${tileSpec.size || "1x1"} (${usedCellCount(normalized)}/12 cells used)`, true);
-      return;
-    }
-
-    const newTile = {
-      id: uid("tile"),
-      name: tileSpec.name || "Tile",
-      icon: tileSpec.icon || "spark",
-      color: "neutral",
-      size: tileSpec.size || "1x1",
-      action: tileSpec.action,
-      target: tileSpec.target || "",
-      col: slot.col,
-      row: slot.row,
-    };
-
-    saveSettings((s) => {
-      const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-      const pg = p?.pages.find((x) => x.id === selectedPageId);
-      if (!pg) return;
-      pg.buttons = [...normalizePageLayout(pg.buttons || []), newTile];
-    }, `Added ${newTile.name}`);
-
-    selectedTileId = newTile.id;
-    selectedEmptyCell = null;
-  }
-
-  function removeTileFromPage(tileId) {
-    saveSettings((s) => {
-      const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-      const pg = p?.pages.find((x) => x.id === selectedPageId);
-      if (!pg) return;
-      pg.buttons = normalizePageLayout(pg.buttons || []).filter((b) => b.id !== tileId);
-    }, "Removed");
-    if (selectedTileId === tileId) selectedTileId = null;
-  }
-
-  function moveOrSwapTile(sourceId, targetCol, targetRow) {
-    const page = getActivePage();
-    if (!page) return;
-    const buttons = normalizePageLayout(page.buttons || []);
-    const src = buttons.find((b) => b.id === sourceId);
-    if (!src) return;
-    const { w, h } = parseSize(src.size);
-    const clampedCol = Math.max(0, Math.min(COLS - w, targetCol));
-    const clampedRow = Math.max(0, Math.min(ROWS - h, targetRow));
-
-    if (clampedCol === src.col && clampedRow === src.row) return;
-
-    // 1. Direct move into empty space
-    if (canPlace(buttons, clampedCol, clampedRow, w, h, src.id)) {
-      saveSettings((s) => {
-        const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-        const pg = p?.pages.find((x) => x.id === selectedPageId);
-        if (!pg) return;
-        const norm = normalizePageLayout(pg.buttons || []);
-        const item = norm.find((b) => b.id === sourceId);
-        if (item) {
-          item.col = clampedCol;
-          item.row = clampedRow;
-        }
-        pg.buttons = norm;
-      }, "Moved");
-      return;
-    }
-
-    // 2. Smart swap if colliding with exactly ONE other tile and both fit swapped
-    const occ = buildOccupancy(buttons, src.id);
-    const hitIds = new Set();
-    for (let r = clampedRow; r < clampedRow + h; r++) {
-      for (let c = clampedCol; c < clampedCol + w; c++) {
-        if (occ[r][c]) hitIds.add(occ[r][c]);
-      }
-    }
-    if (hitIds.size === 1) {
-      const otherId = [...hitIds][0];
-      const other = buttons.find((b) => b.id === otherId);
-      if (other) {
-        const ow = parseSize(other.size).w;
-        const oh = parseSize(other.size).h;
-        const withoutBoth = buttons.filter((b) => b.id !== src.id && b.id !== other.id);
-        const otherNewCol = Math.max(0, Math.min(COLS - ow, src.col));
-        const otherNewRow = Math.max(0, Math.min(ROWS - oh, src.row));
-        if (
-          canPlace(withoutBoth, clampedCol, clampedRow, w, h) &&
-          canPlace([...withoutBoth, { ...src, col: clampedCol, row: clampedRow }], otherNewCol, otherNewRow, ow, oh)
-        ) {
-          saveSettings((s) => {
-            const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-            const pg = p?.pages.find((x) => x.id === selectedPageId);
-            if (!pg) return;
-            const norm = normalizePageLayout(pg.buttons || []);
-            const a = norm.find((b) => b.id === src.id);
-            const b = norm.find((x) => x.id === other.id);
-            if (a && b) {
-              a.col = clampedCol;
-              a.row = clampedRow;
-              b.col = otherNewCol;
-              b.row = otherNewRow;
-            }
-            pg.buttons = norm;
-          }, "Swapped");
-          return;
-        }
-      }
-    }
-    flashStatus("Slot blocked — move or resize nearby tiles first", true);
-  }
-
-  function resizeTileIntelligently(tileId, newSize) {
-    const page = getActivePage();
-    if (!page) return;
-    const buttons = normalizePageLayout(page.buttons || []);
-    const tile = buttons.find((b) => b.id === tileId);
-    if (!tile || tile.size === newSize) return;
-    const { w, h } = parseSize(newSize);
-    const slot = findSlotFor(buttons, w, h, tile.col, tile.row, tile.id);
-    if (!slot) {
-      flashStatus(`No free ${newSize} space on this 4×3 grid`, true);
-      return;
-    }
-    saveSettings((s) => {
-      const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-      const pg = p?.pages.find((x) => x.id === selectedPageId);
-      if (!pg) return;
-      const norm = normalizePageLayout(pg.buttons || []);
-      const item = norm.find((b) => b.id === tileId);
-      if (item) {
-        item.size = newSize;
-        item.col = slot.col;
-        item.row = slot.row;
-      }
-      pg.buttons = norm;
-    }, `Resized to ${newSize}`);
-  }
-
-  // ── Main Render ────────────────────────────────────────────────────────────
-  function renderStudio() {
-    if (!latestState?.settings) return;
-    renderProfileBar();
-    renderPageBar();
-    renderCanvas();
-    renderQuickSliderBar();
-    renderSafetyToggles();
-    renderRightPane();
-    renderAutoContextPill();
-  }
-
-  function renderProfileBar() {
-    const host = $("dsProfileTabs");
-    const phoneProfs = $("dsPhoneProfiles");
-    if (!host) return;
-    const profiles = getProfiles();
-    const active = getActiveProfile();
-    host.innerHTML = "";
-    if (phoneProfs) phoneProfs.innerHTML = "";
-
-    profiles.forEach((p) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `ds-pill ${active && p.id === active.id ? "active" : ""}`;
-      btn.textContent = p.name;
-      btn.onclick = () => {
-        selectedProfileId = p.id;
-        selectedPageId = p.pages?.[0]?.id || null;
-        selectedTileId = null;
-        selectedEmptyCell = null;
-        saveSettings((s) => {
-          s.active_profile = p.id;
-        });
-      };
-      host.appendChild(btn);
-
-      if (phoneProfs) {
-        const chip = document.createElement("span");
-        chip.className = `ds-phone-prof ${active && p.id === active.id ? "active" : ""}`;
-        chip.textContent = p.name;
-        phoneProfs.appendChild(chip);
-      }
-    });
-  }
-
-  function renderPageBar() {
-    const host = $("dsPageTabs");
-    if (!host) return;
-    const prof = getActiveProfile();
-    const activePage = getActivePage();
-    host.innerHTML = "";
-    (prof?.pages || []).forEach((pg, idx) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `ds-pill sm ${activePage && pg.id === activePage.id ? "active" : ""}`;
-      btn.textContent = pg.name || `Page ${idx + 1}`;
-      btn.onclick = () => {
-        selectedPageId = pg.id;
-        selectedTileId = null;
-        selectedEmptyCell = null;
-        renderStudio();
-      };
-      host.appendChild(btn);
-    });
-    const delBtn = $("dsBtnDelPage");
-    if (delBtn) delBtn.classList.toggle("hidden", (prof?.pages?.length || 0) <= 1);
-  }
-
-  function renderQuickSliderBar() {
-    const page = getActivePage();
-    const buttons = normalizePageLayout(page?.buttons || []);
-    const bright = buttons.find((b) => b.action === "widget_brightness");
-    const vol = buttons.find((b) => b.action === "widget_volume");
-
-    const bBtn = $("dsBtnQuickBright");
-    if (bBtn) {
-      bBtn.classList.toggle("active", !!bright);
-      bBtn.textContent = bright ? `✓ Brightness (${bright.size})` : "+ Brightness Slider";
-    }
-    const vBtn = $("dsBtnQuickVol");
-    if (vBtn) {
-      vBtn.classList.toggle("active", !!vol);
-      vBtn.textContent = vol ? `✓ Volume (${vol.size})` : "+ Volume Slider";
-    }
-    const hint = $("dsTargetHint");
-    if (hint) {
-      if (selectedEmptyCell) {
-        hint.textContent = `Target: Row ${selectedEmptyCell.row + 1}, Col ${selectedEmptyCell.col + 1} · Pick any item →`;
-      } else {
-        hint.textContent = "Click any + slot to place there · Drag tiles to move or swap";
-      }
-    }
-  }
-
-  function clearDropHighlights() {
-    document.querySelectorAll(".ds-grid-cell.drop-valid, .ds-grid-cell.drop-invalid").forEach((el) => {
-      el.classList.remove("drop-valid", "drop-invalid");
-    });
-  }
-
-  function previewDropFootprint(buttons, sourceId, targetCol, targetRow) {
-    clearDropHighlights();
-    const src = buttons.find((b) => b.id === sourceId);
-    if (!src) return;
-    const { w, h } = parseSize(src.size);
-    const cc = Math.max(0, Math.min(COLS - w, targetCol));
-    const cr = Math.max(0, Math.min(ROWS - h, targetRow));
-    const ok = canPlace(buttons, cc, cr, w, h, src.id);
-    for (let r = cr; r < cr + h; r++) {
-      for (let c = cc; c < cc + w; c++) {
-        const cell = document.querySelector(`.ds-grid-cell[data-col="${c}"][data-row="${r}"]`);
-        if (cell) cell.classList.add(ok ? "drop-valid" : "drop-invalid");
-      }
-    }
-  }
-
-  function renderCanvas() {
-    const gridEl = $("dsCanvasGrid");
-    const counter = $("dsSlotCounter");
-    const blankNotice = $("dsBlankNotice");
-    if (!gridEl) return;
-
-    const page = getActivePage();
-    const buttons = normalizePageLayout(page?.buttons || []);
-    const occ = buildOccupancy(buttons);
-    const used = usedCellCount(buttons);
-
-    if (counter) counter.textContent = `${used} / 12 cells`;
-    if (blankNotice) blankNotice.classList.toggle("hidden", buttons.length > 0);
-
-    gridEl.innerHTML = "";
-
-    // 1. Render background 4×3 empty slots so user can click OR drop on ANY cell
-    for (let r = 0; r < ROWS; r++) {
-      for (let c = 0; c < COLS; c++) {
-        if (occ[r][c] !== null) continue;
-        const cell = document.createElement("button");
-        cell.type = "button";
-        cell.className = "ds-grid-cell";
-        cell.dataset.col = String(c);
-        cell.dataset.row = String(r);
-        cell.style.gridColumn = `${c + 1} / span 1`;
-        cell.style.gridRow = `${r + 1} / span 1`;
-        const isTargeted = selectedEmptyCell && selectedEmptyCell.col === c && selectedEmptyCell.row === r;
-        if (isTargeted) cell.classList.add("targeted");
-        cell.innerHTML = isTargeted ? '<span style="font-size:11px;font-weight:600;">TARGET</span>' : "<span>+</span>";
-        cell.title = `Row ${r + 1}, Col ${c + 1} — Click to target this cell`;
-
-        cell.onclick = () => {
-          selectedTileId = null;
-          selectedEmptyCell = isTargeted ? null : { col: c, row: r };
-          renderStudio();
-        };
-        cell.ondragover = (e) => {
-          e.preventDefault();
-          if (dragTileId) previewDropFootprint(buttons, dragTileId, c, r);
-        };
-        cell.ondrop = (e) => {
-          e.preventDefault();
-          clearDropHighlights();
-          if (dragTileId) moveOrSwapTile(dragTileId, c, r);
-        };
-        gridEl.appendChild(cell);
-      }
-    }
-
-    // 2. Render every placed Slider & Tile at its exact (col, row, w, h)
-    buttons.forEach((btn) => {
-      const { w, h } = parseSize(btn.size);
-      const isSlider = isSliderAction(btn.action);
-      const isVert = isVerticalSlider(btn);
-      const isSel = selectedTileId === btn.id;
-
-      const card = document.createElement("div");
-      card.draggable = true;
-      card.dataset.tileId = btn.id;
-      card.style.gridColumn = `${btn.col + 1} / span ${w}`;
-      card.style.gridRow = `${btn.row + 1} / span ${h}`;
-
-      if (isSlider) {
-        const isBright = btn.action === "widget_brightness";
-        const pct = isBright
-          ? (latestState?.monitors?.[0]?.brightness ?? 75)
-          : (latestState?.master_volume ?? 65);
-        card.className = `ds-tile ds-slider-tile ${isVert ? "vertical" : ""} ${isSel ? "selected" : ""}`;
-        const fillStyle = isVert ? `height:${pct}%` : `width:${pct}%`;
-        card.innerHTML = `
-          <div class="ds-slider-fill" style="${fillStyle}"></div>
-          <button type="button" class="ds-tile-del" title="Remove slider">×</button>
-          ${isVert ? `<span class="ds-slider-val mono-num">${pct}%</span>` : ""}
-          <div class="ds-slider-meta">
-            <span class="ds-ico">${svgFor(isBright ? "sun" : "vol")}</span>
-            <span class="ds-tile-name">${escHtml(btn.name)}</span>
-          </div>
-          ${!isVert ? `<span class="ds-slider-val mono-num">${pct}%</span>` : ""}
-          <span class="ds-slider-orient-badge">${isVert ? "VERT" : "HORIZ"}</span>
-        `;
-      } else {
-        card.className = `ds-tile ${w > 1 ? "is-wide" : ""} ${h > 1 ? "is-tall" : ""} ${isSel ? "selected" : ""}`;
-        const sub =
-          btn.action === "hotkey"
-            ? btn.target.toUpperCase()
-            : btn.action === "open_app"
-              ? (btn.target.split(/[\\/]/).pop() || "App").replace(/\.(lnk|exe)$/i, "")
-              : btn.action === "open_website"
-                ? btn.target.replace(/^https?:\/\//i, "").split("/")[0]
-                : "";
-        card.innerHTML = `
-          <button type="button" class="ds-tile-del" title="Remove tile">×</button>
-          <span class="ds-ico">${svgFor(btn.icon)}</span>
-          <span class="ds-tile-name">${escHtml(btn.name)}</span>
-          ${sub ? `<span class="ds-tile-sub">${escHtml(sub)}</span>` : ""}
-        `;
-      }
-
-      card.onclick = (e) => {
-        if (e.target.closest(".ds-tile-del")) return;
-        selectedTileId = btn.id;
-        selectedEmptyCell = null;
-        renderStudio();
-      };
-      card.querySelector(".ds-tile-del").onclick = (e) => {
-        e.stopPropagation();
-        removeTileFromPage(btn.id);
-      };
-
-      card.ondragstart = (e) => {
-        dragTileId = btn.id;
-        card.classList.add("dragging");
-        e.dataTransfer.effectAllowed = "move";
-      };
-      card.ondragend = () => {
-        dragTileId = null;
-        card.classList.remove("dragging");
-        clearDropHighlights();
-      };
-      card.ondragover = (e) => {
-        e.preventDefault();
-        if (dragTileId && dragTileId !== btn.id) {
-          card.classList.add("drop-over");
-        }
-      };
-      card.ondragleave = () => card.classList.remove("drop-over");
-      card.ondrop = (e) => {
-        e.preventDefault();
-        card.classList.remove("drop-over");
-        clearDropHighlights();
-        if (dragTileId && dragTileId !== btn.id) {
-          moveOrSwapTile(dragTileId, btn.col, btn.row);
-        }
-      };
-
-      gridEl.appendChild(card);
-    });
-  }
-
-  function renderSafetyToggles() {
-    const pwr = $("toggleDeckPower");
-    const cnf = $("toggleDeckConfirmPower");
-    if (pwr) pwr.checked = !!latestState?.settings?.deck_power_actions_enabled;
-    if (cnf) cnf.checked = !!latestState?.settings?.deck_confirm_power;
-  }
-
-  // ── Right Pane: Library OR Tile Inspector ─────────────────────────────────
-  function renderRightPane() {
-    const libWrap = $("dsLibraryWrap");
-    const inspWrap = $("dsInspectorWrap");
-    const page = getActivePage();
-    const selTile = (page?.buttons || []).find((b) => b.id === selectedTileId) || null;
-
-    if (selTile) {
-      libWrap?.classList.add("hidden");
-      inspWrap?.classList.remove("hidden");
-      renderInspector(selTile);
-    } else {
-      inspWrap?.classList.add("hidden");
-      libWrap?.classList.remove("hidden");
-      renderLibraryTab();
-    }
-  }
-
-  function renderLibraryTab() {
-    document.querySelectorAll(".ds-tab-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.dsTab === activeTab);
-    });
-    ["widgets", "apps", "keys", "links"].forEach((t) => {
-      const pane = $(`dsTab${t.charAt(0).toUpperCase() + t.slice(1)}`);
-      pane?.classList.toggle("hidden", t !== activeTab);
-    });
-
-    if (activeTab === "widgets") renderWidgetsTab();
-    else if (activeTab === "apps") renderAppsTab();
-    else if (activeTab === "keys") renderKeysTab();
-    else if (activeTab === "links") renderLinksTab();
-  }
-
-  function renderWidgetsTab() {
-    const host = $("dsWidgetsList");
-    if (!host) return;
-    const q = ($("dsWidgetsSearch")?.value || "").trim().toLowerCase();
-    host.innerHTML = "";
-
-    let any = false;
-    WIDGET_GROUPS.forEach((grp) => {
-      const items = grp.items.filter(
-        (it) =>
-          !q ||
-          it.name.toLowerCase().includes(q) ||
-          it.sub.toLowerCase().includes(q) ||
-          it.action.toLowerCase().includes(q) ||
-          grp.title.toLowerCase().includes(q)
-      );
-      if (!items.length) return;
-      any = true;
-
-      const sec = document.createElement("div");
-      sec.className = "ds-lib-group";
-      sec.innerHTML = `<div class="ds-group-label">${escHtml(grp.title)}</div>`;
-      const grid = document.createElement("div");
-      grid.className = "ds-lib-grid";
-
-      items.forEach((it) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "ds-lib-item";
-        b.innerHTML = `
-          <span class="ds-ico">${svgFor(it.icon)}</span>
-          <span class="ds-lib-text">
-            <strong>${escHtml(it.name)}</strong>
-            <small>${escHtml(it.sub)}</small>
-          </span>
-        `;
-        b.onclick = () => addTileToPage(it);
-        grid.appendChild(b);
-      });
-      sec.appendChild(grid);
-      host.appendChild(sec);
-    });
-
-    if (!any) {
-      host.innerHTML = `<div class="ds-empty-state">No system presets match "${escHtml(q)}".</div>`;
-    }
-  }
-
-  // ── MacDock-Style Installed Apps Scanner ──────────────────────────────────
-  async function loadInstalledApps(force = false) {
-    if (appsLoading) return;
-    appsLoading = true;
-    renderAppsList();
-    try {
-      const list = await invoke("list_installed_apps", { forceRefresh: force });
-      installedApps = Array.isArray(list) ? list : [];
-      appsLoaded = true;
-    } catch (e) {
-      flashStatus(`App scan error: ${e}`, true);
-    } finally {
-      appsLoading = false;
-      renderAppsList();
-    }
-  }
-
-  function renderAppsTab() {
-    if (!appsLoaded && !appsLoading) loadInstalledApps(false);
-    else renderAppsList();
-  }
-
-  function renderAppsList() {
-    const listEl = $("dsAppsList");
-    if (!listEl) return;
-    if (appsLoading && !installedApps.length) {
-      listEl.innerHTML = `<div class="ds-empty-state">Scanning Windows apps &amp; extracting icons…</div>`;
-      return;
-    }
-    const q = ($("dsAppsSearch")?.value || "").trim().toLowerCase();
-    const filtered = installedApps.filter((a) => !q || a.name.toLowerCase().includes(q));
-    if (!filtered.length) {
-      listEl.innerHTML = `<div class="ds-empty-state">No installed apps match "${escHtml(q)}".</div>`;
-      return;
-    }
-
-    listEl.innerHTML = "";
-    filtered.slice(0, 120).forEach((app) => {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "ds-app-row";
-      const iconHtml = app.icon_b64
-        ? `<img class="ds-app-img" src="${app.icon_b64}" alt="" />`
-        : `<span class="ds-app-fallback">${svgFor("app")}</span>`;
-      row.innerHTML = `
-        ${iconHtml}
-        <span class="ds-app-name">${escHtml(app.name)}</span>
-        <span class="ds-app-add">+ Add</span>
-      `;
-      row.onclick = () =>
-        addTileToPage({
-          name: app.name.slice(0, 16),
-          action: "open_app",
-          target: app.path,
-          icon: "app",
-          size: "1x1",
-        });
-      listEl.appendChild(row);
-    });
-  }
-
-  // ── Physical Keyboard Shortcut Recorder + Multi-Step Macro ────────────────
-  function eventToCombo(e) {
-    const mods = [];
-    if (e.ctrlKey) mods.push("ctrl");
-    if (e.shiftKey) mods.push("shift");
-    if (e.altKey) mods.push("alt");
-    if (e.metaKey) mods.push("win");
-
-    const k = e.key;
-    if (["Control", "Shift", "Alt", "Meta"].includes(k)) return null;
-
-    let main = k.toLowerCase();
-    const map = {
-      " ": "space",
-      escape: "esc",
-      arrowup: "up",
-      arrowdown: "down",
-      arrowleft: "left",
-      arrowright: "right",
-      backspace: "backspace",
-      delete: "delete",
-      enter: "enter",
-      tab: "tab",
-      home: "home",
-      end: "end",
-      pageup: "pageup",
-      pagedown: "pagedown",
-    };
-    if (map[main]) main = map[main];
-    if (main.length === 1 || /^f([1-9]|1[0-2])$/.test(main) || Object.values(map).includes(main)) {
-      return [...mods, main].join("+");
+  function detectSitePreset(urlStr) {
+    const lower = String(urlStr || "").toLowerCase();
+    for (const s of POPULAR_SITES) {
+      if (s.match.some((m) => lower.includes(m))) return s;
     }
     return null;
   }
 
-  function renderKeycapHtml(combo) {
-    if (!combo) return `<span class="ds-rec-placeholder">Click here &amp; press keys…</span>`;
-    return combo
-      .split("+")
-      .map((k) => `<kbd class="ds-kbd">${escHtml(k.toUpperCase())}</kbd>`)
-      .join('<span class="ds-kbd-plus">+</span>');
+  function svgIcon(name) {
+    const p = ICON_PATHS[name] || ICON_PATHS.spark;
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
   }
 
-  function renderKeysTab() {
-    const box = $("dsKeyRecorderBox");
-    if (box) {
-      box.classList.toggle("recording", isRecordingNew);
-      box.innerHTML = isRecordingNew
-        ? `<span class="ds-rec-live">Listening… press any key combo</span>`
-        : renderKeycapHtml(recordedCombo);
-    }
-    const presets = $("dsKeyPresets");
-    if (presets && !presets.childElementCount) {
-      QUICK_SHORTCUTS.forEach((sc) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "ds-chip-btn";
-        b.innerHTML = `<strong>${escHtml(sc.name)}</strong><span>${escHtml(sc.combo.toUpperCase())}</span>`;
-        b.onclick = () =>
-          addTileToPage({
-            name: sc.name,
-            action: "hotkey",
-            target: sc.combo,
-            icon: "keyboard",
-            size: "1x1",
-          });
-        presets.appendChild(b);
-      });
-    }
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
-  function renderLinksTab() {
-    const presets = $("dsLinkPresets");
-    if (presets && !presets.childElementCount) {
-      QUICK_LINKS.forEach((lk) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "ds-chip-btn";
-        b.innerHTML = `<strong>${escHtml(lk.name)}</strong><span>${escHtml(lk.url.replace(/^https?:\/\//, ""))}</span>`;
-        b.onclick = () =>
-          addTileToPage({
-            name: lk.name,
-            action: "open_website",
-            target: lk.url,
-            icon: "globe",
-            size: "1x1",
-          });
-        presets.appendChild(b);
-      });
-    }
+  function parseSize(size) {
+    const [a, b] = String(size || "1x1").toLowerCase().split("x");
+    return [Math.max(1, Number(a) || 1), Math.max(1, Number(b) || 1)];
   }
 
-  // ── Tile Inspector (Pure Monochrome — Zero Color Picker) ──────────────────
-  function renderInspector(tile) {
-    const isSlider = isSliderAction(tile.action);
-    const isHotkey = tile.action === "hotkey";
-    const needsTarget = [
-      "open_app",
-      "open_website",
-      "open_folder",
-      "custom_command",
-      "custom_webhook",
-      "hotkey",
-      "macro_chain",
-      "volume_set",
-    ].includes(tile.action);
+  function isSliderAction(action) {
+    return action === "widget_brightness" || action === "widget_volume";
+  }
 
-    if ($("dsInspName")) $("dsInspName").value = tile.name || "";
-    if ($("dsInspActionBadge")) $("dsInspActionBadge").textContent = tile.action.replace(/_/g, " ").toUpperCase();
+  /* =========================================================
+     UI VIEW STATE (Rust PcSettings is sole source of truth)
+  ========================================================= */
+  let deckState = null;
+  let catalog = null;
+  let installedApps = [];
+  let appsLoaded = false;
+  let appsLoading = false;
+  let selectedTileId = null;
+  let activeLibTab = "controls";
+  let searchQuery = "";
+  let linkType = "open_website";
+  let recordedShortcut = "";
+  let isRecordingKey = false;
+  let recManualMods = { Win: false, Ctrl: false, Alt: false, Shift: false };
+  let recLivePreview = "";
+  let recHadNonMod = false;
+  let recPeakMods = [];
+  let liveVolumePct = 65;
+  let liveBrightPct = 75;
+  let booted = false;
 
-    // Button Size Row vs Slider Orientation Row
-    $("dsInspSizeRow")?.classList.toggle("hidden", isSlider);
-    $("dsInspSliderLayoutRow")?.classList.toggle("hidden", !isSlider);
+  const $ = (id) => document.getElementById(id);
 
-    if (!isSlider) {
-      document.querySelectorAll("[data-ds-size]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.dsSize === (tile.size || "1x1"));
-      });
+  function showError(msg) {
+    const b = $("dsErrorBanner");
+    const t = $("dsErrorText");
+    if (!b || !t) return;
+    t.textContent = String(msg);
+    b.classList.remove("hidden");
+  }
+
+  function hideError() {
+    $("dsErrorBanner")?.classList.add("hidden");
+  }
+
+  function updateSyncPill(ms, syncing = false) {
+    const pill = $("dsSyncPill");
+    const text = $("dsSyncText");
+    if (!pill || !text) return;
+    pill.classList.toggle("syncing", syncing);
+    if (syncing) {
+      text.textContent = "Syncing…";
+    } else if (ms > 0) {
+      text.textContent = `Synced · ${ms}ms`;
     } else {
-      document.querySelectorAll("[data-ds-slider-size]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.dsSliderSize === (tile.size || "2x1"));
-      });
+      text.textContent = "Synced";
     }
-
-    $("dsInspTargetRow")?.classList.toggle("hidden", !needsTarget || isHotkey);
-    if ($("dsInspTarget") && needsTarget && !isHotkey) {
-      $("dsInspTarget").value = tile.target || "";
-    }
-
-    $("dsInspRecWrap")?.classList.toggle("hidden", !isHotkey);
-    const editBox = $("dsInspRecorderBox");
-    if (editBox && isHotkey) {
-      editBox.classList.toggle("recording", isRecordingEdit);
-      editBox.innerHTML = isRecordingEdit
-        ? `<span class="ds-rec-live">Listening… press new combo</span>`
-        : renderKeycapHtml(tile.target);
-    }
-
-    const iconHost = $("dsInspIconPicker");
-    if (iconHost) {
-      iconHost.innerHTML = "";
-      Object.keys(ICONS).forEach((k) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = `ds-ico-opt ${tile.icon === k ? "active" : ""}`;
-        b.innerHTML = ICONS[k];
-        b.title = k.replace(/_/g, " ");
-        b.onclick = () => {
-          saveSettings((s) => {
-            const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-            const pg = p?.pages.find((x) => x.id === selectedPageId);
-            const t = pg?.buttons?.find((x) => x.id === tile.id);
-            if (t) t.icon = k;
-          });
-        };
-        iconHost.appendChild(b);
-      });
-    }
-
-    $("dsBtnInspTest")?.classList.toggle("hidden", isSlider);
-    $("dsBtnInspDup")?.classList.toggle("hidden", isSlider);
   }
 
-  // ── Auto-Context Engine Drawer ────────────────────────────────────────────
-  async function loadAutoContext() {
-    try {
-      acConfig = await invoke("get_auto_context_config");
-      renderAutoContextPill();
-      renderAutoContextDrawer();
-    } catch {}
+  function getActiveProfile() {
+    if (!deckState || !deckState.profiles.length) return null;
+    return (
+      deckState.profiles.find((p) => p.name === deckState.active_profile) ||
+      deckState.profiles[0]
+    );
   }
 
-  function renderAutoContextPill() {
-    const pill = $("acStatusPill");
-    if (!pill || !acConfig) return;
-    pill.textContent = acConfig.enabled ? "Auto ON" : "Auto OFF";
+  function getActivePage() {
+    const prof = getActiveProfile();
+    if (!prof || !prof.pages.length) return null;
+    return (
+      prof.pages.find((pg) => pg.id === deckState.active_page_id) ||
+      prof.pages[0]
+    );
   }
 
-  function renderAutoContextDrawer() {
-    if (!acConfig) return;
-    if ($("toggleAcEnabled")) $("toggleAcEnabled").checked = !!acConfig.enabled;
-    if ($("toggleAcFullscreenGame")) $("toggleAcFullscreenGame").checked = !!acConfig.detect_fullscreen_games;
-    if ($("selectAcDebounce")) $("selectAcDebounce").value = String(acConfig.debounce_ms || 650);
-
-    const profSelect = $("inputAcRuleProfile");
-    if (profSelect) {
-      profSelect.innerHTML = "";
-      getProfiles().forEach((p) => {
-        const opt = document.createElement("option");
-        opt.value = p.name;
-        opt.textContent = p.name;
-        profSelect.appendChild(opt);
-      });
-    }
-
-    const list = $("acRulesList");
-    if (!list) return;
-    const rules = acConfig.custom_rules || [];
-    if (!rules.length) {
-      list.innerHTML = `<div class="ds-empty-state">No custom rules yet. Built-in rules handle 50+ apps automatically.</div>`;
+  /* =========================================================
+     TAURI COMMAND DISPATCH (NO SILENT CATCHES)
+  ========================================================= */
+  async function loadDeckFromRust() {
+    if (!invoke) {
+      showError("Tauri IPC is unavailable.");
       return;
     }
-    list.innerHTML = "";
-    rules.forEach((r, idx) => {
-      const row = document.createElement("div");
-      row.className = "ds-rule-row";
-      row.innerHTML = `
-        <span><strong>${escHtml(r.pattern)}</strong> → ${escHtml(r.profile)}</span>
-        <button type="button" class="ghost-btn danger">×</button>
-      `;
-      row.querySelector("button").onclick = async () => {
-        acConfig.custom_rules.splice(idx, 1);
-        await saveAutoContext();
-      };
-      list.appendChild(row);
-    });
-  }
-
-  async function saveAutoContext() {
-    if (!acConfig) return;
     try {
-      acConfig = await invoke("save_auto_context_config", { config: acConfig });
-      renderAutoContextPill();
-      renderAutoContextDrawer();
-      flashStatus("Auto-Context updated");
-    } catch (e) {
-      flashStatus(String(e), true);
+      const [st, cat] = await Promise.all([
+        invoke("deck_get_state"),
+        catalog ? Promise.resolve(catalog) : invoke("deck_get_catalog"),
+      ]);
+      deckState = st;
+      catalog = cat;
+      hideError();
+      renderAll();
+    } catch (err) {
+      showError(`Failed to load Deck Studio: ${err}`);
     }
   }
 
-  // ── Event Binding (Runs Once) ─────────────────────────────────────────────
-  function bindEvents() {
-    // Tabs
-    document.querySelectorAll(".ds-tab-btn").forEach((b) => {
-      b.onclick = () => {
-        activeTab = b.dataset.dsTab;
-        renderLibraryTab();
-      };
-    });
+  async function sendIntent(intent) {
+    if (!invoke) {
+      showError("Tauri IPC is unavailable.");
+      return null;
+    }
+    updateSyncPill(0, true);
+    try {
+      const next = await invoke("deck_apply_intent", { intent });
+      deckState = next;
+      hideError();
+      updateSyncPill(next.last_sync_ms, false);
+      $("dsFullBanner")?.classList.toggle("hidden", !next.page_full);
+      renderAll();
+      return next;
+    } catch (err) {
+      updateSyncPill(0, false);
+      showError(String(err));
+      return null;
+    }
+  }
 
-    // Quick Slider Buttons
-    $("dsBtnQuickBright")?.addEventListener("click", () => {
-      addTileToPage({ name: "Brightness", action: "widget_brightness", icon: "sun", size: "2x1" });
-    });
-    $("dsBtnQuickVol")?.addEventListener("click", () => {
-      addTileToPage({ name: "Master Volume", action: "widget_volume", icon: "vol", size: "2x1" });
-    });
-
-    // Clear Canvas (True 100% Blank Canvas)
-    $("dsBtnClearCanvas")?.addEventListener("click", () => {
-      saveSettings((s) => {
-        const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-        const pg = p?.pages.find((x) => x.id === selectedPageId);
-        if (pg) pg.buttons = [];
-      }, "Canvas cleared — 100% blank");
+  async function runUndo() {
+    if (!invoke) return;
+    try {
+      deckState = await invoke("deck_undo");
       selectedTileId = null;
-      selectedEmptyCell = null;
-    });
+      closePopover();
+      hideError();
+      updateSyncPill(deckState.last_sync_ms, false);
+      renderAll();
+    } catch (err) {
+      showError(String(err));
+    }
+  }
 
-    // Reset Default Layout
-    $("dsBtnResetDefault")?.addEventListener("click", () => {
-      saveSettings((s) => {
-        const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-        const pg = p?.pages.find((x) => x.id === selectedPageId);
-        if (pg) pg.buttons = buildDefaultDeckButtons();
-      }, "Default Deck restored");
+  async function runRedo() {
+    if (!invoke) return;
+    try {
+      deckState = await invoke("deck_redo");
       selectedTileId = null;
-      selectedEmptyCell = null;
-    });
+      closePopover();
+      hideError();
+      updateSyncPill(deckState.last_sync_ms, false);
+      renderAll();
+    } catch (err) {
+      showError(String(err));
+    }
+  }
 
-    // Profiles CRUD
-    $("dsBtnNewProfile")?.addEventListener("click", () => {
-      const name = window.prompt("New profile name (e.g. Coding, Video, Gaming):", "Custom");
-      if (!name || !name.trim()) return;
-      const newProf = {
-        id: uid("prof"),
-        name: name.trim(),
-        pages: [{ id: uid("page"), name: "Page 1", buttons: [] }],
-      };
-      selectedProfileId = newProf.id;
-      selectedPageId = newProf.pages[0].id;
-      selectedTileId = null;
-      selectedEmptyCell = null;
-      saveSettings((s) => {
-        s.deck_profiles.push(newProf);
-        s.active_profile = newProf.id;
-      }, `Created "${newProf.name}" (Blank Canvas)`);
-    });
+  async function loadInstalledApps(forceRefresh = false) {
+    if (!invoke || appsLoading) return;
+    appsLoading = true;
+    renderLibrary();
+    try {
+      installedApps = await invoke("deck_list_apps", { forceRefresh });
+      appsLoaded = true;
+      hideError();
+    } catch (err) {
+      showError(`Failed to scan Windows apps: ${err}`);
+    } finally {
+      appsLoading = false;
+      renderLibrary();
+    }
+  }
 
-    $("dsBtnRenameProfile")?.addEventListener("click", () => {
-      const prof = getActiveProfile();
-      if (!prof) return;
-      const next = window.prompt("Rename profile:", prof.name);
-      if (!next || !next.trim()) return;
-      saveSettings((s) => {
-        const p = s.deck_profiles.find((x) => x.id === prof.id);
-        if (p) p.name = next.trim();
-      }, "Profile renamed");
-    });
-
-    $("dsBtnDelProfile")?.addEventListener("click", () => {
-      const profiles = getProfiles();
-      if (profiles.length <= 1) return flashStatus("Keep at least 1 profile", true);
-      const prof = getActiveProfile();
-      if (!prof || !window.confirm(`Delete profile "${prof.name}"?`)) return;
-      saveSettings((s) => {
-        s.deck_profiles = s.deck_profiles.filter((x) => x.id !== prof.id);
-        s.active_profile = s.deck_profiles[0]?.id || "";
-      }, "Profile deleted");
-      selectedProfileId = null;
-      selectedPageId = null;
-      selectedTileId = null;
-    });
-
-    // Pages CRUD
-    $("dsBtnAddPage")?.addEventListener("click", () => {
-      const prof = getActiveProfile();
-      if (!prof) return;
-      const pg = { id: uid("page"), name: `Page ${(prof.pages?.length || 0) + 1}`, buttons: [] };
-      selectedPageId = pg.id;
-      selectedTileId = null;
-      selectedEmptyCell = null;
-      saveSettings((s) => {
-        const p = s.deck_profiles.find((x) => x.id === prof.id);
-        p?.pages.push(pg);
-      }, `Added ${pg.name}`);
-    });
-
-    $("dsBtnDelPage")?.addEventListener("click", () => {
-      const prof = getActiveProfile();
-      if (!prof || (prof.pages?.length || 0) <= 1) return;
-      const pgId = selectedPageId;
-      saveSettings((s) => {
-        const p = s.deck_profiles.find((x) => x.id === prof.id);
-        if (p) p.pages = p.pages.filter((x) => x.id !== pgId);
-      }, "Page removed");
-      selectedPageId = null;
-      selectedTileId = null;
-    });
-
-    // System Presets Filter
-    $("dsWidgetsSearch")?.addEventListener("input", () => renderWidgetsTab());
-
-    // Apps Search & Refresh
-    $("dsAppsSearch")?.addEventListener("input", () => renderAppsList());
-    $("dsBtnRefreshApps")?.addEventListener("click", () => loadInstalledApps(true));
-
-    // Shortcut Recorder (New)
-    const recBox = $("dsKeyRecorderBox");
-    recBox?.addEventListener("click", () => {
-      isRecordingNew = true;
-      isRecordingEdit = false;
-      renderKeysTab();
-      recBox.focus();
-    });
-    recBox?.addEventListener("blur", () => {
-      isRecordingNew = false;
-      renderKeysTab();
-    });
-
-    // Shortcut Recorder (Inspector Edit)
-    const editBox = $("dsInspRecorderBox");
-    editBox?.addEventListener("click", () => {
-      isRecordingEdit = true;
-      isRecordingNew = false;
-      renderRightPane();
-      editBox.focus();
-    });
-    editBox?.addEventListener("blur", () => {
-      isRecordingEdit = false;
-      renderRightPane();
-    });
-
-    // Global keydown capture when recorder is active
-    window.addEventListener("keydown", (e) => {
-      if (!isRecordingNew && !isRecordingEdit) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const combo = eventToCombo(e);
-      if (!combo) return;
-      if (isRecordingNew) {
-        recordedCombo = combo;
-        isRecordingNew = false;
-        const nameInput = $("dsKeyName");
-        if (nameInput && !nameInput.value.trim()) {
-          nameInput.value = combo.toUpperCase();
-        }
-        renderKeysTab();
-      } else if (isRecordingEdit && selectedTileId) {
-        isRecordingEdit = false;
-        saveSettings((s) => {
-          const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-          const pg = p?.pages.find((x) => x.id === selectedPageId);
-          const t = pg?.buttons?.find((x) => x.id === selectedTileId);
-          if (t) t.target = combo;
-        }, `Shortcut set to ${combo.toUpperCase()}`);
+  async function testTile(buttonId, confirmed = false) {
+    if (!invoke) return;
+    try {
+      const msg = await invoke("deck_test_tile", { buttonId, confirmed });
+      hideError();
+      updateSyncPill(0, false);
+      if ($("dsSyncText")) $("dsSyncText").textContent = msg.replace(/^Deck:\s*/i, "");
+    } catch (err) {
+      const msg = String(err);
+      if (msg.toLowerCase().includes("confirmation required")) {
+        openConfirmModal(
+          "Confirm Power Action",
+          "Power safety confirmation is enabled. Execute this action on your PC now?",
+          "Execute",
+          () => testTile(buttonId, true)
+        );
+      } else {
+        showError(msg);
       }
-    });
+    }
+  }
 
-    $("dsBtnAddShortcut")?.addEventListener("click", () => {
-      if (!recordedCombo) return flashStatus("Click the recorder box & press keys first", true);
-      const name = $("dsKeyName")?.value.trim() || recordedCombo.toUpperCase();
-      addTileToPage({ name, action: "hotkey", target: recordedCombo, icon: "keyboard", size: "1x1" });
-      recordedCombo = "";
-      if ($("dsKeyName")) $("dsKeyName").value = "";
-      renderKeysTab();
-    });
+  /* =========================================================
+     RENDERING
+  ========================================================= */
+  function renderAll() {
+    if (!deckState) return;
+    renderProfiles();
+    renderPages();
+    renderGrid();
+    renderLibrary();
 
-    $("dsBtnAddMacro")?.addEventListener("click", () => {
-      const name = $("dsMacroName")?.value.trim() || "Macro";
-      const steps = $("dsMacroSteps")?.value.trim();
-      if (!steps) return flashStatus("Enter macro steps separated by ;", true);
-      addTileToPage({ name, action: "macro_chain", target: steps, icon: "macro", size: "1x1" });
-      if ($("dsMacroName")) $("dsMacroName").value = "";
-      if ($("dsMacroSteps")) $("dsMacroSteps").value = "";
-    });
+    const btnUndo = $("dsBtnUndo");
+    const btnRedo = $("dsBtnRedo");
+    if (btnUndo) btnUndo.disabled = !deckState.can_undo;
+    if (btnRedo) btnRedo.disabled = !deckState.can_redo;
 
-    $("dsBtnAddLink")?.addEventListener("click", () => {
-      const kind = $("dsLinkKind")?.value || "open_website";
-      const target = $("dsLinkTarget")?.value.trim();
-      if (!target) return flashStatus("Enter a URL, folder path, or command", true);
-      const name = $("dsLinkName")?.value.trim() || target.replace(/^https?:\/\//, "").split(/[\\/]/)[0] || "Link";
-      const iconMap = {
-        open_website: "globe",
-        open_folder: "folder",
-        custom_command: "terminal",
-        custom_webhook: "spark",
-      };
-      addTileToPage({ name, action: kind, target, icon: iconMap[kind] || "globe", size: "1x1" });
-      if ($("dsLinkName")) $("dsLinkName").value = "";
-      if ($("dsLinkTarget")) $("dsLinkTarget").value = "";
-    });
+    const pwr = $("toggleDeckPower");
+    const cfm = $("toggleDeckConfirmPower");
+    if (pwr) pwr.checked = Boolean(deckState.power_actions_enabled);
+    if (cfm) cfm.checked = Boolean(deckState.confirm_power);
 
-    // Inspector Actions
-    $("dsBtnBackLib")?.addEventListener("click", () => {
-      selectedTileId = null;
-      renderStudio();
-    });
-
-    document.querySelectorAll("[data-ds-size]").forEach((b) => {
-      b.onclick = () => {
-        if (!selectedTileId) return;
-        resizeTileIntelligently(selectedTileId, b.dataset.dsSize);
-      };
-    });
-
-    document.querySelectorAll("[data-ds-slider-size]").forEach((b) => {
-      b.onclick = () => {
-        if (!selectedTileId) return;
-        resizeTileIntelligently(selectedTileId, b.dataset.dsSliderSize);
-      };
-    });
-
-    $("dsBtnInspSave")?.addEventListener("click", () => {
-      if (!selectedTileId) return;
-      const name = $("dsInspName")?.value.trim();
-      const target = $("dsInspTarget")?.value.trim();
-      saveSettings((s) => {
-        const p = s.deck_profiles.find((x) => x.id === selectedProfileId);
-        const pg = p?.pages.find((x) => x.id === selectedPageId);
-        const t = pg?.buttons?.find((x) => x.id === selectedTileId);
-        if (!t) return;
-        if (name) t.name = name;
-        if (!$("dsInspTargetRow")?.classList.contains("hidden") && target !== undefined) {
-          t.target = target;
-        }
-      }, "Tile saved");
-    });
-
-    $("dsBtnInspTest")?.addEventListener("click", async () => {
-      if (!selectedTileId) return;
-      try {
-        await invoke("execute_deck_action", { buttonId: selectedTileId, confirmed: false });
-        flashStatus("Triggered on PC");
-      } catch (e) {
-        flashStatus(String(e), true);
-      }
-    });
-
-    $("dsBtnInspDup")?.addEventListener("click", () => {
+    if (selectedTileId) {
       const page = getActivePage();
-      const tile = (page?.buttons || []).find((b) => b.id === selectedTileId);
-      if (!tile) return;
-      addTileToPage({
-        name: tile.name,
-        action: tile.action,
-        target: tile.target,
-        icon: tile.icon,
-        size: tile.size,
+      const btn = page?.buttons.find((b) => b.id === selectedTileId);
+      if (btn) {
+        renderPopover(btn);
+      } else {
+        selectedTileId = null;
+        closePopover();
+      }
+    }
+  }
+
+  function renderProfiles() {
+    const bar = $("dsProfileTabs");
+    const phoneProfs = $("dsPhoneProfiles");
+    const active = getActiveProfile();
+    if (!bar || !phoneProfs || !active) return;
+
+    bar.innerHTML = deckState.profiles
+      .map(
+        (p) =>
+          `<button type="button" class="ds-pill ${p.id === active.id ? "active" : ""}" data-prof-name="${escapeHtml(p.name)}">${escapeHtml(p.name)}</button>`
+      )
+      .join("");
+
+    phoneProfs.innerHTML = deckState.profiles
+      .map(
+        (p) =>
+          `<span class="ds-phone-chip ${p.id === active.id ? "active" : ""}">${escapeHtml(p.name)}</span>`
+      )
+      .join("");
+
+    bar.querySelectorAll("[data-prof-name]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedTileId = null;
+        closePopover();
+        sendIntent({ type: "select_profile", profile_name: btn.dataset.profName });
       });
     });
 
-    $("dsBtnInspDel")?.addEventListener("click", () => {
-      if (selectedTileId) removeTileFromPage(selectedTileId);
-    });
+    const delBtn = $("dsBtnDelProfile");
+    if (delBtn) delBtn.disabled = deckState.profiles.length <= 1;
+  }
 
-    // Safety toggles
-    $("toggleDeckPower")?.addEventListener("change", (e) => {
-      saveSettings((s) => {
-        s.deck_power_actions_enabled = !!e.target.checked;
+  function renderPages() {
+    const tabs = $("dsPageTabs");
+    const counter = $("dsSlotCounter");
+    const phoneLabel = $("dsPhonePageLabel");
+    const prof = getActiveProfile();
+    const page = getActivePage();
+    if (!tabs || !prof || !page) return;
+
+    tabs.innerHTML = prof.pages
+      .map(
+        (pg) => `
+      <button type="button" class="ds-pill ${pg.id === page.id ? "active" : ""}" data-page-id="${escapeHtml(pg.id)}">
+        <span>${escapeHtml(pg.name)}</span>
+        ${prof.pages.length > 1 ? `<span class="ds-pill-close" data-del-page="${escapeHtml(pg.id)}" title="Delete page">×</span>` : ""}
+      </button>`
+      )
+      .join("");
+
+    tabs.querySelectorAll("[data-page-id]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        if (e.target.dataset.delPage) {
+          e.stopPropagation();
+          selectedTileId = null;
+          closePopover();
+          sendIntent({ type: "delete_page", page_id: e.target.dataset.delPage });
+          return;
+        }
+        selectedTileId = null;
+        closePopover();
+        sendIntent({ type: "select_page", page_id: btn.dataset.pageId });
       });
     });
-    $("toggleDeckConfirmPower")?.addEventListener("change", (e) => {
-      saveSettings((s) => {
-        s.deck_confirm_power = !!e.target.checked;
-      });
+
+    const used = page.buttons.reduce((acc, b) => {
+      const [cs, rs] = parseSize(b.size);
+      return acc + cs * rs;
+    }, 0);
+    if (counter) counter.textContent = `${used} / 24 cells`;
+    const idx = prof.pages.findIndex((p) => p.id === page.id) + 1;
+    if (phoneLabel) phoneLabel.textContent = `PAGE ${idx} / ${prof.pages.length}`;
+  }
+
+  function renderGrid() {
+    const layer = $("dsTilesLayer");
+    const blank = $("dsBlankOverlay");
+    const page = getActivePage();
+    if (!layer || !page) return;
+
+    if (blank) blank.classList.toggle("hidden", page.buttons.length > 0);
+    layer.innerHTML = "";
+
+    for (const btn of page.buttons) {
+      const [cs, rs] = parseSize(btn.size);
+      const col = Math.max(0, btn.col);
+      const row = Math.max(0, btn.row);
+
+      const el = document.createElement("div");
+      el.className = "ds-tile";
+      el.dataset.tileId = btn.id;
+      el.style.gridColumn = `${col + 1} / span ${cs}`;
+      el.style.gridRow = `${row + 1} / span ${rs}`;
+
+      if (btn.id === selectedTileId) el.classList.add("selected");
+
+      if (isSliderAction(btn.action)) {
+        const isHoriz = cs > rs;
+        el.classList.add("is-slider", isHoriz ? "slider-horiz" : "slider-vert");
+        const pct = btn.action === "widget_volume" ? liveVolumePct : liveBrightPct;
+        const fillStyle = isHoriz ? `width:${pct}%` : `height:${pct}%`;
+        el.innerHTML = `
+          <div class="ds-slider-track">
+            <div class="ds-slider-fill" style="${fillStyle}"></div>
+            <div class="ds-slider-content">
+              <div class="ds-slider-meta">
+                ${svgIcon(btn.icon)}
+                <span class="ds-slider-name">${escapeHtml(btn.name)}</span>
+              </div>
+              <span class="ds-slider-pct mono-num">${pct}%</span>
+            </div>
+          </div>
+          <div class="ds-resize-handle" data-resize="${escapeHtml(btn.id)}" title="Drag corner to resize"></div>
+        `;
+      } else {
+        if (cs > rs) el.classList.add("wide-btn");
+        const iconMarkup = btn.icon_data_url
+          ? `<img src="${escapeHtml(btn.icon_data_url)}" alt="" />`
+          : svgIcon(btn.icon);
+        const sub =
+          btn.action === "hotkey" && btn.target
+            ? btn.target
+            : btn.action === "macro_chain"
+            ? `${(btn.steps || []).length || btn.target.split(";").filter(Boolean).length} steps`
+            : "";
+
+        el.innerHTML = `
+          <div class="ds-tile-icon">${iconMarkup}</div>
+          <div style="min-width:0;max-width:100%;overflow:hidden;">
+            <div class="ds-tile-label">${escapeHtml(btn.name)}</div>
+            ${sub ? `<div class="ds-tile-sub mono-num">${escapeHtml(sub)}</div>` : ""}
+          </div>
+          <div class="ds-resize-handle" data-resize="${escapeHtml(btn.id)}" title="Drag corner to resize"></div>
+        `;
+      }
+
+      attachTileEvents(el, btn);
+      layer.appendChild(el);
+    }
+  }
+
+  /* =========================================================
+     LIBRARY (ALWAYS VISIBLE, GLOBAL SEARCH, 4 TABS)
+  ========================================================= */
+  function renderLibrary() {
+    const body = $("dsLibBody");
+    if (!body || !catalog) return;
+
+    document.querySelectorAll(".ds-tab-btn").forEach((t) => {
+      t.classList.toggle("active", t.dataset.dsTab === activeLibTab);
     });
 
-    // Auto-Context Drawer
-    $("dsBtnToggleAc")?.addEventListener("click", () => {
-      acOpen = !acOpen;
-      $("dsAutoContextDrawer")?.classList.toggle("hidden", !acOpen);
-      if (acOpen && !acConfig) loadAutoContext();
-    });
-    $("toggleAcEnabled")?.addEventListener("change", (e) => {
-      if (!acConfig) return;
-      acConfig.enabled = !!e.target.checked;
-      saveAutoContext();
-    });
-    $("toggleAcFullscreenGame")?.addEventListener("change", (e) => {
-      if (!acConfig) return;
-      acConfig.detect_fullscreen_games = !!e.target.checked;
-      saveAutoContext();
-    });
-    $("selectAcDebounce")?.addEventListener("change", (e) => {
-      if (!acConfig) return;
-      acConfig.debounce_ms = parseInt(e.target.value, 10) || 650;
-      saveAutoContext();
-    });
-    $("btnAddAcRule")?.addEventListener("click", () => {
-      if (!acConfig) return;
-      const pattern = $("inputAcRulePattern")?.value.trim();
-      const profile = $("inputAcRuleProfile")?.value || getActiveProfile()?.name || "General";
-      if (!pattern) return flashStatus("Enter an app or window title keyword", true);
-      acConfig.custom_rules = acConfig.custom_rules || [];
-      acConfig.custom_rules.push({ pattern, profile });
-      if ($("inputAcRulePattern")) $("inputAcRulePattern").value = "";
-      saveAutoContext();
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      const results = [];
+      catalog.controls.forEach((g) =>
+        g.items.forEach((it) => {
+          if (
+            it.label.toLowerCase().includes(q) ||
+            it.meta.toLowerCase().includes(q) ||
+            it.action.toLowerCase().includes(q)
+          ) {
+            results.push({ type: "catalog", item: it });
+          }
+        })
+      );
+      catalog.shortcut_presets.forEach((it) => {
+        if (it.label.toLowerCase().includes(q) || it.meta.toLowerCase().includes(q)) {
+          results.push({ type: "catalog", item: it });
+        }
+      });
+      POPULAR_SITES.forEach((site) => {
+        if (site.label.toLowerCase().includes(q) || site.url.toLowerCase().includes(q)) {
+          results.push({
+            type: "catalog",
+            item: {
+              label: site.label,
+              icon: site.icon,
+              size: "1x1",
+              action: "open_website",
+              target: site.url,
+              meta: site.url.replace(/^https?:\/\//, ""),
+              link_type: "open_website",
+            },
+          });
+        }
+      });
+      installedApps.forEach((app) => {
+        if (app.name.toLowerCase().includes(q) || app.aumid.toLowerCase().includes(q)) {
+          results.push({ type: "app", app });
+        }
+      });
+
+      if (!results.length) {
+        body.innerHTML = `<div class="row-sub" style="text-align:center;padding:24px 8px;">No matches for "${escapeHtml(searchQuery)}"</div>`;
+        return;
+      }
+      body.innerHTML = `<div class="ds-group-title"><span>Results (${results.length})</span></div><div class="ds-lib-grid" id="dsSearchResultsGrid"></div>`;
+      const grid = $("dsSearchResultsGrid");
+      results.forEach((r) => {
+        if (r.type === "app") grid.appendChild(buildAppItemEl(r.app));
+        else grid.appendChild(buildCatalogItemEl(r.item));
+      });
+      return;
+    }
+
+    body.innerHTML = "";
+
+    if (activeLibTab === "controls") {
+      catalog.controls.forEach((group) => {
+        const wrap = document.createElement("div");
+        wrap.innerHTML = `<div class="ds-group-title"><span>${escapeHtml(group.group)}</span></div>`;
+        const grid = document.createElement("div");
+        grid.className = "ds-lib-grid";
+        group.items.forEach((it) => grid.appendChild(buildCatalogItemEl(it)));
+        wrap.appendChild(grid);
+        body.appendChild(wrap);
+      });
+    } else if (activeLibTab === "apps") {
+      if (!appsLoaded && !appsLoading) {
+        loadInstalledApps(false);
+      }
+      const head = document.createElement("div");
+      head.className = "ds-builder-card";
+      head.innerHTML = `
+        <div class="inline-actions" style="justify-content:space-between;">
+          <span class="field-label" style="margin:0;">Windows &amp; Store Apps (${installedApps.length})</span>
+          <div class="inline-actions">
+            <button type="button" class="secondary-btn sm" id="dsBtnRefreshApps">${appsLoading ? "Scanning…" : "Refresh"}</button>
+            <button type="button" class="primary-btn sm" id="dsBtnBrowseExe">Browse .exe</button>
+          </div>
+        </div>
+      `;
+      body.appendChild(head);
+
+      head.querySelector("#dsBtnRefreshApps").addEventListener("click", () => loadInstalledApps(true));
+      head.querySelector("#dsBtnBrowseExe").addEventListener("click", async () => {
+        try {
+          const picked = await invoke("deck_browse_path", { kind: "exe" });
+          if (!picked) return;
+          const base = picked.split(/[\\/]/).pop().replace(/\.(exe|lnk|bat|cmd)$/i, "");
+          addNewButton({
+            name: base || "App",
+            icon: "app",
+            size: "1x1",
+            action: "open_app",
+            target: picked,
+          });
+        } catch (err) {
+          showError(`Browse failed: ${err}`);
+        }
+      });
+
+      if (appsLoading && !installedApps.length) {
+        const loading = document.createElement("div");
+        loading.className = "row-sub";
+        loading.style.padding = "18px 4px";
+        loading.textContent = "Scanning shell:AppsFolder natively…";
+        body.appendChild(loading);
+      } else {
+        const grid = document.createElement("div");
+        grid.className = "ds-lib-grid";
+        installedApps.forEach((app) => grid.appendChild(buildAppItemEl(app)));
+        body.appendChild(grid);
+      }
+    } else if (activeLibTab === "shortcuts") {
+      const card = document.createElement("div");
+      card.className = "ds-builder-card";
+      const recDisplay = isRecordingKey
+        ? (recLivePreview || "Press any key or combo…")
+        : (recordedShortcut || "Click here & press keys");
+      const modChips = ["Win", "Ctrl", "Alt", "Shift"]
+        .map(
+          (m) =>
+            `<button type="button" class="ds-type-pill ${recManualMods[m] ? "active" : ""}" data-rec-mod="${m}">${m}</button>`
+        )
+        .join("");
+      card.innerHTML = `
+        <span class="field-label" style="margin:0;">Key Recorder (every key + modifiers)</span>
+        <div id="dsKeyRecorder" class="ds-rec-box ${isRecordingKey ? "recording" : ""}" tabindex="0">${escapeHtml(recDisplay)}</div>
+        <div class="ds-type-pills" title="Toggle modifiers (handy for Win+D, Alt+Tab, etc.)">${modChips}</div>
+        <div class="inline-actions">
+          <input id="dsKeyLabel" class="glass-input" type="text" placeholder="Button label" value="${escapeHtml(recordedShortcut)}" />
+          <button id="dsBtnAddKey" class="primary-btn sm" type="button" ${recordedShortcut ? "" : "disabled"}>Add</button>
+        </div>
+      `;
+      body.appendChild(card);
+
+      const recBox = card.querySelector("#dsKeyRecorder");
+      recBox.addEventListener("click", () => {
+        isRecordingKey = true;
+        recLivePreview = "";
+        recHadNonMod = false;
+        recPeakMods = [];
+        renderLibrary();
+        $("dsKeyRecorder")?.focus();
+      });
+      if (isRecordingKey) {
+        setTimeout(() => $("dsKeyRecorder")?.focus(), 0);
+      }
+
+      card.querySelectorAll("[data-rec-mod]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const m = btn.dataset.recMod;
+          recManualMods[m] = !recManualMods[m];
+          const activeList = ["Win", "Ctrl", "Alt", "Shift"].filter((k) => recManualMods[k]);
+          if (activeList.length && !isRecordingKey) {
+            // If user already has a base key, update combo; otherwise start recording with those modifiers
+            isRecordingKey = true;
+            recLivePreview = activeList.join("+") + " + …";
+            recPeakMods = [...activeList];
+          }
+          renderLibrary();
+          if (isRecordingKey) $("dsKeyRecorder")?.focus();
+        });
+      });
+
+      card.querySelector("#dsBtnAddKey").addEventListener("click", () => {
+        if (!recordedShortcut) return;
+        const name = card.querySelector("#dsKeyLabel").value.trim() || recordedShortcut;
+        addNewButton({
+          name,
+          icon: "command",
+          size: "1x1",
+          action: "hotkey",
+          target: recordedShortcut.toLowerCase(),
+        });
+        recordedShortcut = "";
+        recManualMods = { Win: false, Ctrl: false, Alt: false, Shift: false };
+        recLivePreview = "";
+        renderLibrary();
+      });
+
+      const wrap = document.createElement("div");
+      wrap.innerHTML = `<div class="ds-group-title"><span>Presets</span></div>`;
+      const grid = document.createElement("div");
+      grid.className = "ds-lib-grid";
+      catalog.shortcut_presets.forEach((it) => grid.appendChild(buildCatalogItemEl(it)));
+      wrap.appendChild(grid);
+      body.appendChild(wrap);
+    } else if (activeLibTab === "links") {
+      const placeholders = {
+        open_website: "https://github.com/omkarnub/Solenne",
+        open_folder: "C:\\Users\\Omkar\\Projects",
+        open_file: "C:\\Docs\\notes.pdf",
+        custom_command: "wt.exe -d .",
+      };
+      const canBrowse = linkType === "open_folder" || linkType === "open_file";
+      const card = document.createElement("div");
+      card.className = "ds-builder-card";
+      card.innerHTML = `
+        <div class="ds-type-pills">
+          <button type="button" class="ds-type-pill ${linkType === "open_website" ? "active" : ""}" data-lt="open_website">Website</button>
+          <button type="button" class="ds-type-pill ${linkType === "open_folder" ? "active" : ""}" data-lt="open_folder">Folder</button>
+          <button type="button" class="ds-type-pill ${linkType === "open_file" ? "active" : ""}" data-lt="open_file">File</button>
+          <button type="button" class="ds-type-pill ${linkType === "custom_command" ? "active" : ""}" data-lt="custom_command">Command</button>
+        </div>
+        <input id="dsLinkLabel" class="glass-input" type="text" placeholder="Tile label" />
+        <div class="inline-actions">
+          <input id="dsLinkTarget" class="glass-input mono-num" type="text" placeholder="${placeholders[linkType]}" />
+          ${canBrowse ? `<button type="button" class="secondary-btn sm" id="dsBtnBrowseLink">Browse</button>` : ""}
+        </div>
+        <button type="button" class="primary-btn sm" id="dsBtnAddLink">Add to Deck</button>
+      `;
+      body.appendChild(card);
+
+      card.querySelectorAll("[data-lt]").forEach((b) => {
+        b.addEventListener("click", () => {
+          linkType = b.dataset.lt;
+          renderLibrary();
+        });
+      });
+
+      const browseBtn = card.querySelector("#dsBtnBrowseLink");
+      if (browseBtn) {
+        browseBtn.addEventListener("click", async () => {
+          try {
+            const kind = linkType === "open_folder" ? "folder" : "file";
+            const picked = await invoke("deck_browse_path", { kind });
+            if (picked) {
+              card.querySelector("#dsLinkTarget").value = picked;
+              const lbl = card.querySelector("#dsLinkLabel");
+              if (!lbl.value) lbl.value = picked.split(/[\\/]/).pop() || "Link";
+            }
+          } catch (err) {
+            showError(`Browse failed: ${err}`);
+          }
+        });
+      }
+
+      card.querySelector("#dsBtnAddLink").addEventListener("click", () => {
+        const target = card.querySelector("#dsLinkTarget").value.trim();
+        if (!target) {
+          showError("Enter a URL, path, or command first.");
+          return;
+        }
+        const iconMap = {
+          open_website: "globe",
+          open_folder: "folder",
+          open_file: "file",
+          custom_command: "terminal",
+        };
+        const detected = linkType === "open_website" ? detectSitePreset(target) : null;
+        const name =
+          card.querySelector("#dsLinkLabel").value.trim() ||
+          detected?.label ||
+          target.split(/[\\/]/).pop().slice(0, 18) ||
+          "Link";
+        addNewButton({
+          name,
+          icon: detected?.icon || iconMap[linkType] || "globe",
+          size: "1x1",
+          action: linkType,
+          target,
+          link_type: linkType,
+        });
+        card.querySelector("#dsLinkLabel").value = "";
+        card.querySelector("#dsLinkTarget").value = "";
+      });
+
+      // Popular Websites quick-add grid with dedicated monochrome SVGs
+      const popWrap = document.createElement("div");
+      popWrap.innerHTML = `<div class="ds-group-title"><span>Popular Websites</span></div>`;
+      const popGrid = document.createElement("div");
+      popGrid.className = "ds-lib-grid";
+      POPULAR_SITES.forEach((site) => {
+        popGrid.appendChild(
+          buildCatalogItemEl({
+            label: site.label,
+            icon: site.icon,
+            size: "1x1",
+            action: "open_website",
+            target: site.url,
+            meta: site.url.replace(/^https?:\/\//, ""),
+            link_type: "open_website",
+          })
+        );
+      });
+      popWrap.appendChild(popGrid);
+      body.appendChild(popWrap);
+    }
+  }
+
+  function makeButtonPayload(spec) {
+    return {
+      id: "",
+      name: spec.name,
+      icon: spec.icon || "spark",
+      color: "neutral",
+      size: spec.size || "1x1",
+      action: spec.action,
+      target: spec.target || "",
+      col: -1,
+      row: -1,
+      icon_data_url: spec.icon_data_url || "",
+      steps: spec.steps || [],
+      link_type: spec.link_type || "",
+    };
+  }
+
+  function addNewButton(spec, col = null, row = null) {
+    const page = getActivePage();
+    if (!page) return;
+    sendIntent({
+      type: "add_tile",
+      page_id: page.id,
+      button: makeButtonPayload(spec),
+      col,
+      row,
     });
   }
 
-  let initialized = false;
-  window.__SOLENNE_DECK_STUDIO__ = true;
-  window.__solenneRenderDeckStudio = function (state) {
-    latestState = state;
-    if (!initialized) {
-      initialized = true;
-      bindEvents();
-      loadAutoContext();
+  function buildCatalogItemEl(item) {
+    const el = document.createElement("div");
+    el.className = "ds-lib-item";
+    el.innerHTML = `
+      <div class="ds-lib-ico">${svgIcon(item.icon)}</div>
+      <div class="ds-lib-text">
+        <div class="ds-lib-name">${escapeHtml(item.label)}</div>
+        <div class="ds-lib-meta mono-num">${escapeHtml(item.meta)}</div>
+      </div>
+    `;
+    attachLibraryDrag(el, {
+      name: item.label,
+      icon: item.icon,
+      size: item.size || "1x1",
+      action: item.action,
+      target: item.target || "",
+      steps: item.steps || [],
+      link_type: item.link_type || "",
+    });
+    return el;
+  }
+
+  function buildAppItemEl(app) {
+    const el = document.createElement("div");
+    el.className = "ds-lib-item";
+    const ico = app.icon_data_url
+      ? `<img src="${escapeHtml(app.icon_data_url)}" alt="" />`
+      : svgIcon("app");
+    el.innerHTML = `
+      <div class="ds-lib-ico">${ico}</div>
+      <div class="ds-lib-text">
+        <div class="ds-lib-name">${escapeHtml(app.name)}</div>
+        <div class="ds-lib-meta">App</div>
+      </div>
+    `;
+    attachLibraryDrag(el, {
+      name: app.name,
+      icon: "app",
+      size: "1x1",
+      action: "open_app",
+      target: app.target,
+      icon_data_url: app.icon_data_url || "",
+    });
+    return el;
+  }
+
+  /* =========================================================
+     POINTER DRAG, DROP, SWAP, REMOVE OFF-GRID, CORNER RESIZE
+  ========================================================= */
+  function getGridCell(x, y) {
+    const grid = $("dsDeckGrid");
+    if (!grid) return null;
+    const r = grid.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
+    return {
+      col: Math.min(COLS - 1, Math.max(0, Math.floor(((x - r.left) / r.width) * COLS))),
+      row: Math.min(ROWS - 1, Math.max(0, Math.floor(((y - r.top) / r.height) * ROWS))),
+    };
+  }
+
+  function clearHighlights() {
+    document.querySelectorAll(".ds-grid-slot.drop-valid").forEach((s) => s.classList.remove("drop-valid"));
+    document.querySelectorAll(".ds-tile.swap-target").forEach((t) => t.classList.remove("swap-target"));
+  }
+
+  function getTileAtCell(col, row) {
+    const page = getActivePage();
+    if (!page) return null;
+    return (
+      page.buttons.find((b) => {
+        const [cs, rs] = parseSize(b.size);
+        return col >= b.col && col < b.col + cs && row >= b.row && row < b.row + rs;
+      }) || null
+    );
+  }
+
+  function attachLibraryDrag(el, spec) {
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const sx = e.clientX;
+      const sy = e.clientY;
+      let dragging = false;
+      const ghost = $("dsDragGhost");
+
+      const onMove = (ev) => {
+        if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
+          dragging = true;
+          ghost.innerHTML = `<span>${escapeHtml(spec.name)}</span>`;
+          ghost.classList.remove("hidden", "removing");
+        }
+        if (!dragging) return;
+        ghost.style.left = ev.clientX + "px";
+        ghost.style.top = ev.clientY + "px";
+        clearHighlights();
+        const cell = getGridCell(ev.clientX, ev.clientY);
+        if (cell) {
+          const slot = document.querySelector(`.ds-grid-slot[data-col="${cell.col}"][data-row="${cell.row}"]`);
+          if (slot) slot.classList.add("drop-valid");
+        }
+      };
+
+      const onUp = (ev) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        ghost.classList.add("hidden");
+        clearHighlights();
+        if (!dragging) {
+          addNewButton(spec, null, null);
+          return;
+        }
+        const cell = getGridCell(ev.clientX, ev.clientY);
+        if (cell) addNewButton(spec, cell.col, cell.row);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+
+  function attachTileEvents(el, btn) {
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      selectedTileId = btn.id;
+      renderGrid();
+      openContextMenu(e.clientX, e.clientY, btn);
+    });
+
+    const handle = el.querySelector(".ds-resize-handle");
+    if (handle) {
+      handle.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+        startResize(btn);
+      });
     }
-    renderStudio();
+
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest(".ds-resize-handle")) return;
+      e.preventDefault();
+      closeContextMenu();
+      const sx = e.clientX;
+      const sy = e.clientY;
+      let dragging = false;
+      const ghost = $("dsDragGhost");
+
+      const onMove = (ev) => {
+        if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
+          dragging = true;
+          closePopover();
+          el.classList.add("dragging-source");
+          ghost.classList.remove("hidden");
+        }
+        if (!dragging) return;
+        ghost.style.left = ev.clientX + "px";
+        ghost.style.top = ev.clientY + "px";
+        clearHighlights();
+
+        const cell = getGridCell(ev.clientX, ev.clientY);
+        if (!cell) {
+          ghost.classList.add("removing");
+          ghost.textContent = `Release to remove "${btn.name}"`;
+          return;
+        }
+        ghost.classList.remove("removing");
+        ghost.textContent = btn.name;
+
+        const target = getTileAtCell(cell.col, cell.row);
+        if (target && target.id !== btn.id) {
+          document.querySelector(`.ds-tile[data-tile-id="${target.id}"]`)?.classList.add("swap-target");
+        } else {
+          document.querySelector(`.ds-grid-slot[data-col="${cell.col}"][data-row="${cell.row}"]`)?.classList.add("drop-valid");
+        }
+      };
+
+      const onUp = (ev) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        el.classList.remove("dragging-source");
+        ghost.classList.add("hidden");
+        clearHighlights();
+
+        if (!dragging) {
+          selectedTileId = btn.id;
+          renderGrid();
+          renderPopover(btn);
+          return;
+        }
+
+        const page = getActivePage();
+        if (!page) return;
+        const cell = getGridCell(ev.clientX, ev.clientY);
+        if (!cell) {
+          if (selectedTileId === btn.id) selectedTileId = null;
+          sendIntent({ type: "remove_tile", page_id: page.id, button_id: btn.id });
+          return;
+        }
+        const target = getTileAtCell(cell.col, cell.row);
+        if (target && target.id !== btn.id) {
+          sendIntent({ type: "swap_tiles", page_id: page.id, source_id: btn.id, target_id: target.id });
+        } else {
+          sendIntent({ type: "move_tile", page_id: page.id, button_id: btn.id, col: cell.col, row: cell.row });
+        }
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+
+  function startResize(btn) {
+    const page = getActivePage();
+    const layer = $("dsTilesLayer");
+    if (!page || !layer) return;
+    closePopover();
+
+    const [origCS, origRS] = parseSize(btn.size);
+    const ghost = document.createElement("div");
+    ghost.className = "ds-resize-ghost";
+    layer.appendChild(ghost);
+
+    let nextCS = origCS;
+    let nextRS = origRS;
+
+    function update(cs, rs) {
+      nextCS = cs;
+      nextRS = rs;
+      ghost.style.gridColumn = `${btn.col + 1} / span ${cs}`;
+      ghost.style.gridRow = `${btn.row + 1} / span ${rs}`;
+      const orient = isSliderAction(btn.action) ? (cs > rs ? " · Horiz" : " · Vert") : "";
+      ghost.textContent = `${cs}×${rs}${orient}`;
+    }
+
+    update(origCS, origRS);
+
+    const onMove = (ev) => {
+      const grid = $("dsDeckGrid");
+      const r = grid.getBoundingClientRect();
+      const rx = Math.max(0, Math.min(r.width - 1, ev.clientX - r.left));
+      const ry = Math.max(0, Math.min(r.height - 1, ev.clientY - r.top));
+      const tc = Math.floor((rx / r.width) * COLS);
+      const tr = Math.floor((ry / r.height) * ROWS);
+      const cs = Math.max(1, Math.min(COLS - btn.col, tc - btn.col + 1));
+      const rs = Math.max(1, Math.min(ROWS - btn.row, tr - btn.row + 1));
+      update(cs, rs);
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      ghost.remove();
+      if (nextCS !== origCS || nextRS !== origRS) {
+        sendIntent({
+          type: "resize_tile",
+          page_id: page.id,
+          button_id: btn.id,
+          col_span: nextCS,
+          row_span: nextRS,
+        });
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  /* =========================================================
+     FLOATING TILE POPOVER (NEVER REPLACES LIBRARY)
+  ========================================================= */
+  function closePopover() {
+    $("dsTilePopover")?.classList.add("hidden");
+  }
+
+  function positionPopover(tileId) {
+    const pop = $("dsTilePopover");
+    const tileEl = document.querySelector(`.ds-tile[data-tile-id="${tileId}"]`);
+    const libEl = document.querySelector(".ds-library");
+    if (!pop || !tileEl) return;
+
+    const tr = tileEl.getBoundingClientRect();
+    const maxRight = libEl && window.innerWidth > 1020 ? libEl.getBoundingClientRect().left - 12 : window.innerWidth - 12;
+    const popW = 310;
+    const popH = Math.min(pop.scrollHeight || 420, window.innerHeight - 90);
+
+    let left = tr.right + 12;
+    if (left + popW > maxRight) left = tr.left - popW - 12;
+    if (left < 12) left = Math.max(12, Math.min(maxRight - popW, tr.left));
+
+    let top = Math.max(56, Math.min(window.innerHeight - popH - 14, tr.top));
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+  }
+
+  function renderPopover(btn) {
+    const pop = $("dsTilePopover");
+    const page = getActivePage();
+    if (!pop || !page || !catalog) return;
+
+    const sizeChoices = isSliderAction(btn.action)
+      ? ["1x2", "1x3", "2x3", "2x1", "3x1", "4x1", "6x1", "8x1"]
+      : ["1x1", "2x1", "3x1", "4x1", "1x2", "2x2"];
+
+    const sizeHtml = sizeChoices
+      .map((s) => `<button type="button" class="ds-size-pill ${btn.size === s ? "active" : ""}" data-pop-size="${s}">${s}</button>`)
+      .join("");
+
+    const iconsHtml = catalog.icon_names
+      .map(
+        (name) =>
+          `<button type="button" class="ds-ico-opt ${btn.icon === name && !btn.icon_data_url ? "active" : ""}" data-pop-ico="${name}" title="${name}">${svgIcon(name)}</button>`
+      )
+      .join("");
+
+    let extraHtml = "";
+    if (btn.action === "hotkey") {
+      extraHtml = `
+        <div class="field-group">
+          <span class="field-label">Hotkey</span>
+          <div id="dsPopKeyRec" class="ds-rec-box mono-num" tabindex="0">${escapeHtml(btn.target || "Click to record")}</div>
+        </div>
+      `;
+    } else if (["open_app", "open_website", "open_folder", "open_file", "custom_command", "custom_webhook"].includes(btn.action)) {
+      extraHtml = `
+        <div class="field-group">
+          <label class="field-label" for="dsPopTarget">Target</label>
+          <input id="dsPopTarget" class="glass-input mono-num" type="text" value="${escapeHtml(btn.target)}" />
+        </div>
+      `;
+    } else if (btn.action === "macro_chain") {
+      const steps = btn.steps || [];
+      const stepsHtml = steps.length
+        ? steps
+            .map(
+              (st, i) => `
+            <div class="ds-macro-step">
+              <span class="ds-macro-idx mono-num">${i + 1}</span>
+              <span class="ds-macro-text">${escapeHtml(st.label)}</span>
+              <button type="button" class="ds-mini-btn" data-mup="${i}" ${i === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="ds-mini-btn" data-mdown="${i}" ${i === steps.length - 1 ? "disabled" : ""}>↓</button>
+              <button type="button" class="ds-mini-btn" data-mdel="${i}">×</button>
+            </div>`
+            )
+            .join("")
+        : `<div class="row-sub">No steps yet. Add a step below.</div>`;
+      const opts = catalog.macro_step_options
+        .map((o, i) => `<option value="${i}">${escapeHtml(o.label)}</option>`)
+        .join("");
+
+      extraHtml = `
+        <div class="field-group">
+          <span class="field-label">Macro Steps (${steps.length})</span>
+          <div class="ds-macro-steps">${stepsHtml}</div>
+          <div class="inline-actions" style="margin-top:6px;">
+            <select id="dsPopMacroSel" class="glass-select" style="flex:1;">${opts}</select>
+            <button type="button" id="dsPopMacroAdd" class="primary-btn sm">+ Step</button>
+          </div>
+        </div>
+      `;
+    }
+
+    pop.innerHTML = `
+      <div class="ds-pop-head">
+        <span class="micro-pill">${escapeHtml(btn.action)}</span>
+        <div class="inline-actions">
+          <button type="button" class="secondary-btn sm" id="dsPopTest">Test</button>
+          <button type="button" class="ghost-btn danger" id="dsPopDel">Delete</button>
+          <button type="button" class="ghost-btn" id="dsPopClose">×</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="dsPopName">Label</label>
+        <input id="dsPopName" class="glass-input" type="text" value="${escapeHtml(btn.name)}" maxlength="32" />
+      </div>
+
+      <div class="field-group">
+        <span class="field-label">Size (${escapeHtml(btn.size)})</span>
+        <div class="ds-size-grid">${sizeHtml}</div>
+      </div>
+
+      ${extraHtml}
+
+      <div class="field-group">
+        <span class="field-label">Icon</span>
+        <div class="ds-ico-picker">${iconsHtml}</div>
+      </div>
+    `;
+
+    pop.classList.remove("hidden");
+    positionPopover(btn.id);
+
+    pop.querySelector("#dsPopClose").addEventListener("click", () => {
+      selectedTileId = null;
+      closePopover();
+      renderGrid();
+    });
+    pop.querySelector("#dsPopTest").addEventListener("click", () => testTile(btn.id, false));
+    pop.querySelector("#dsPopDel").addEventListener("click", () => {
+      selectedTileId = null;
+      closePopover();
+      sendIntent({ type: "remove_tile", page_id: page.id, button_id: btn.id });
+    });
+
+    const nameInp = pop.querySelector("#dsPopName");
+    nameInp.addEventListener("change", () => {
+      sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, name: nameInp.value });
+    });
+
+    pop.querySelectorAll("[data-pop-size]").forEach((b) => {
+      b.addEventListener("click", () => {
+        sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, size: b.dataset.popSize });
+      });
+    });
+
+    pop.querySelectorAll("[data-pop-ico]").forEach((b) => {
+      b.addEventListener("click", () => {
+        sendIntent({
+          type: "update_tile",
+          page_id: page.id,
+          button_id: btn.id,
+          icon: b.dataset.popIco,
+          icon_data_url: "",
+        });
+      });
+    });
+
+    const targetInp = pop.querySelector("#dsPopTarget");
+    if (targetInp) {
+      targetInp.addEventListener("change", () => {
+        sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, target: targetInp.value });
+      });
+    }
+
+    const keyRec = pop.querySelector("#dsPopKeyRec");
+    if (keyRec) {
+      keyRec.addEventListener("click", () => {
+        keyRec.classList.add("recording");
+        keyRec.textContent = "Press any key or combo…";
+        let peakMods = [];
+        let done = false;
+        const finish = (combo) => {
+          if (done) return;
+          done = true;
+          window.removeEventListener("keydown", onKeyDown, true);
+          window.removeEventListener("keyup", onKeyUp, true);
+          sendIntent({
+            type: "update_tile",
+            page_id: page.id,
+            button_id: btn.id,
+            target: combo.toLowerCase(),
+          });
+        };
+        const onKeyDown = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const mods = getModifierList(ev, false);
+          if (mods.length >= peakMods.length) peakMods = mods;
+          const combo = formatKeyEvent(ev, false);
+          if (combo) {
+            finish(combo);
+          } else if (mods.length) {
+            keyRec.textContent = mods.join("+") + " + …";
+          }
+        };
+        const onKeyUp = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (!done && peakMods.length && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) {
+            finish(peakMods.join("+"));
+          }
+        };
+        window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("keyup", onKeyUp, true);
+      });
+    }
+
+    const macroAdd = pop.querySelector("#dsPopMacroAdd");
+    if (macroAdd) {
+      macroAdd.addEventListener("click", () => {
+        const idx = Number(pop.querySelector("#dsPopMacroSel").value);
+        const opt = catalog.macro_step_options[idx];
+        if (!opt) return;
+        const nextSteps = [...(btn.steps || []), { ...opt }];
+        sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, steps: nextSteps });
+      });
+      pop.querySelectorAll("[data-mup]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const i = Number(b.dataset.mup);
+          const nextSteps = [...(btn.steps || [])];
+          if (i <= 0) return;
+          [nextSteps[i - 1], nextSteps[i]] = [nextSteps[i], nextSteps[i - 1]];
+          sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, steps: nextSteps });
+        });
+      });
+      pop.querySelectorAll("[data-mdown]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const i = Number(b.dataset.mdown);
+          const nextSteps = [...(btn.steps || [])];
+          if (i >= nextSteps.length - 1) return;
+          [nextSteps[i + 1], nextSteps[i]] = [nextSteps[i], nextSteps[i + 1]];
+          sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, steps: nextSteps });
+        });
+      });
+      pop.querySelectorAll("[data-mdel]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const i = Number(b.dataset.mdel);
+          const nextSteps = [...(btn.steps || [])];
+          nextSteps.splice(i, 1);
+          sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, steps: nextSteps });
+        });
+      });
+    }
+  }
+
+  /* =========================================================
+     RIGHT-CLICK CONTEXT MENU & IN-PAGE MODALS
+  ========================================================= */
+  function openContextMenu(x, y, btn) {
+    const menu = $("dsCtxMenu");
+    const prof = getActiveProfile();
+    const page = getActivePage();
+    if (!menu || !prof || !page) return;
+
+    const otherPages = prof.pages
+      .filter((p) => p.id !== page.id)
+      .map((p) => `<button type="button" class="ds-ctx-item" data-move-pg="${escapeHtml(p.id)}">${escapeHtml(p.name)}</button>`)
+      .join("");
+
+    menu.innerHTML = `
+      <button type="button" class="ds-ctx-item" data-ctx="edit"><span>Edit</span></button>
+      <button type="button" class="ds-ctx-item" data-ctx="dup"><span>Duplicate</span><span class="row-sub">Ctrl+D</span></button>
+      <div class="ds-ctx-sep"></div>
+      <div class="ds-ctx-label">Move to page</div>
+      ${otherPages}
+      <button type="button" class="ds-ctx-item" data-ctx="move-new"><span>+ New blank page</span></button>
+      <div class="ds-ctx-sep"></div>
+      <button type="button" class="ds-ctx-item" data-ctx="del"><span>Delete</span><span class="row-sub">Del</span></button>
+    `;
+
+    menu.classList.remove("hidden");
+    menu.style.left = Math.min(window.innerWidth - 190, x) + "px";
+    menu.style.top = Math.min(window.innerHeight - 220, y) + "px";
+
+    menu.querySelector('[data-ctx="edit"]').addEventListener("click", () => {
+      closeContextMenu();
+      renderPopover(btn);
+    });
+    menu.querySelector('[data-ctx="dup"]').addEventListener("click", () => {
+      closeContextMenu();
+      sendIntent({ type: "duplicate_tile", page_id: page.id, button_id: btn.id });
+    });
+    menu.querySelector('[data-ctx="del"]').addEventListener("click", () => {
+      closeContextMenu();
+      selectedTileId = null;
+      closePopover();
+      sendIntent({ type: "remove_tile", page_id: page.id, button_id: btn.id });
+    });
+    menu.querySelector('[data-ctx="move-new"]').addEventListener("click", () => {
+      closeContextMenu();
+      sendIntent({ type: "move_tile_to_page", from_page_id: page.id, to_page_id: null, button_id: btn.id });
+    });
+    menu.querySelectorAll("[data-move-pg]").forEach((b) => {
+      b.addEventListener("click", () => {
+        closeContextMenu();
+        sendIntent({
+          type: "move_tile_to_page",
+          from_page_id: page.id,
+          to_page_id: b.dataset.movePg,
+          button_id: btn.id,
+        });
+      });
+    });
+  }
+
+  function closeContextMenu() {
+    $("dsCtxMenu")?.classList.add("hidden");
+  }
+
+  function openPromptModal(title, initial, onConfirm) {
+    const bd = $("dsModalBackdrop");
+    const box = $("dsModalBox");
+    if (!bd || !box) return;
+    box.innerHTML = `
+      <div class="card-title-lg">${escapeHtml(title)}</div>
+      <input id="dsModalInput" class="glass-input" type="text" value="${escapeHtml(initial)}" maxlength="28" />
+      <div class="inline-actions" style="justify-content:flex-end;">
+        <button type="button" class="ghost-btn" id="dsModalCancel">Cancel</button>
+        <button type="button" class="primary-btn sm" id="dsModalOk">Confirm</button>
+      </div>
+    `;
+    bd.classList.remove("hidden");
+    const inp = $("dsModalInput");
+    inp.focus();
+    inp.select();
+    const submit = () => {
+      const v = inp.value.trim();
+      if (!v) return;
+      bd.classList.add("hidden");
+      onConfirm(v);
+    };
+    $("dsModalCancel").addEventListener("click", () => bd.classList.add("hidden"));
+    $("dsModalOk").addEventListener("click", submit);
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") submit();
+    });
+  }
+
+  function openConfirmModal(title, desc, confirmLabel, onConfirm) {
+    const bd = $("dsModalBackdrop");
+    const box = $("dsModalBox");
+    if (!bd || !box) return;
+    box.innerHTML = `
+      <div class="card-title-lg">${escapeHtml(title)}</div>
+      <div class="row-sub">${escapeHtml(desc)}</div>
+      <div class="inline-actions" style="justify-content:flex-end;">
+        <button type="button" class="ghost-btn" id="dsModalCancel">Cancel</button>
+        <button type="button" class="primary-btn sm" id="dsModalOk">${escapeHtml(confirmLabel)}</button>
+      </div>
+    `;
+    bd.classList.remove("hidden");
+    $("dsModalCancel").addEventListener("click", () => bd.classList.add("hidden"));
+    $("dsModalOk").addEventListener("click", () => {
+      bd.classList.add("hidden");
+      onConfirm();
+    });
+  }
+
+  function getModifierList(ev, includeManual = false) {
+    const mods = [];
+    const hasWin = ev.metaKey || ev.key === "Meta" || (includeManual && recManualMods.Win);
+    const hasCtrl = ev.ctrlKey || ev.key === "Control" || (includeManual && recManualMods.Ctrl);
+    const hasAlt = ev.altKey || ev.key === "Alt" || (includeManual && recManualMods.Alt);
+    const hasShift = ev.shiftKey || ev.key === "Shift" || (includeManual && recManualMods.Shift);
+    if (hasWin) mods.push("Win");
+    if (hasCtrl) mods.push("Ctrl");
+    if (hasAlt) mods.push("Alt");
+    if (hasShift) mods.push("Shift");
+    return mods;
+  }
+
+  function normalizePrimaryKey(ev) {
+    if (["Control", "Shift", "Alt", "Meta", "OS"].includes(ev.key)) return null;
+    const code = ev.code || "";
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    if (/^Numpad[0-9]$/.test(code)) return code;
+    if (/^F([1-9]|1[0-9]|2[0-4])$/.test(ev.key)) return ev.key;
+    const map = {
+      " ": "Space",
+      Escape: "Esc",
+      ArrowLeft: "Left",
+      ArrowRight: "Right",
+      ArrowUp: "Up",
+      ArrowDown: "Down",
+      Delete: "Del",
+      Insert: "Ins",
+      PageUp: "PageUp",
+      PageDown: "PageDown",
+      PrintScreen: "PrintScreen",
+      CapsLock: "CapsLock",
+      NumLock: "NumLock",
+      ScrollLock: "ScrollLock",
+      Backspace: "Backspace",
+      Enter: "Enter",
+      Tab: "Tab",
+      Home: "Home",
+      End: "End",
+      Pause: "Pause",
+    };
+    if (map[ev.key]) return map[ev.key];
+    if (ev.key === "+") return "Plus";
+    if (ev.key && ev.key.length === 1) return ev.key.toUpperCase();
+    return ev.key || null;
+  }
+
+  function formatKeyEvent(ev, includeManual = false) {
+    const primary = normalizePrimaryKey(ev);
+    if (!primary) return null;
+    const parts = getModifierList(ev, includeManual);
+    parts.push(primary);
+    return parts.join("+");
+  }
+
+  /* =========================================================
+     WIRE STATIC DOM EVENTS ONCE
+  ========================================================= */
+  function wireEvents() {
+    if (booted) return;
+    booted = true;
+
+    $("dsErrorDismiss")?.addEventListener("click", hideError);
+    $("dsBtnUndo")?.addEventListener("click", runUndo);
+    $("dsBtnRedo")?.addEventListener("click", runRedo);
+
+    $("dsBtnNewProfile")?.addEventListener("click", () => {
+      openPromptModal("New Profile", "", (name) => sendIntent({ type: "add_profile", name }));
+    });
+    $("dsBtnRenameProfile")?.addEventListener("click", () => {
+      const p = getActiveProfile();
+      if (!p) return;
+      openPromptModal("Rename Profile", p.name, (name) =>
+        sendIntent({ type: "rename_profile", profile_id: p.id, name })
+      );
+    });
+    $("dsBtnDupProfile")?.addEventListener("click", () => {
+      const p = getActiveProfile();
+      if (p) sendIntent({ type: "duplicate_profile", profile_id: p.id });
+    });
+    $("dsBtnDelProfile")?.addEventListener("click", () => {
+      const p = getActiveProfile();
+      if (!p) return;
+      openConfirmModal(`Delete "${p.name}"?`, "You can undo this with Ctrl+Z.", "Delete", () => {
+        selectedTileId = null;
+        closePopover();
+        sendIntent({ type: "delete_profile", profile_id: p.id });
+      });
+    });
+
+    $("dsBtnAddPage")?.addEventListener("click", () => sendIntent({ type: "add_page" }));
+    $("dsBtnFullAddPage")?.addEventListener("click", () => sendIntent({ type: "add_page" }));
+    $("dsBtnFullDismiss")?.addEventListener("click", () => $("dsFullBanner")?.classList.add("hidden"));
+
+    $("dsBtnClearPage")?.addEventListener("click", () => {
+      const pg = getActivePage();
+      if (!pg) return;
+      selectedTileId = null;
+      closePopover();
+      sendIntent({ type: "clear_page", page_id: pg.id });
+    });
+
+    $("dsBtnResetDefault")?.addEventListener("click", () => {
+      openConfirmModal("Reset Deck to Defaults?", "You can undo this with Ctrl+Z.", "Reset", () => {
+        selectedTileId = null;
+        closePopover();
+        sendIntent({ type: "reset_defaults" });
+      });
+    });
+
+    $("dsBtnToggleAc")?.addEventListener("click", () => {
+      $("dsAutoContextDrawer")?.classList.toggle("hidden");
+    });
+
+    const syncPower = () => {
+      sendIntent({
+        type: "set_power_safety",
+        power_actions_enabled: Boolean($("toggleDeckPower")?.checked),
+        confirm_power: Boolean($("toggleDeckConfirmPower")?.checked),
+      });
+    };
+    $("toggleDeckPower")?.addEventListener("change", syncPower);
+    $("toggleDeckConfirmPower")?.addEventListener("change", syncPower);
+
+    document.querySelectorAll(".ds-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeLibTab = btn.dataset.dsTab;
+        isRecordingKey = false;
+        renderLibrary();
+      });
+    });
+
+    $("dsLibSearch")?.addEventListener("input", (e) => {
+      searchQuery = e.target.value;
+      renderLibrary();
+    });
+
+    document.addEventListener("pointerdown", (e) => {
+      const pop = $("dsTilePopover");
+      const ctx = $("dsCtxMenu");
+      if (ctx && !ctx.classList.contains("hidden") && !ctx.contains(e.target)) closeContextMenu();
+      if (pop && !pop.classList.contains("hidden") && !pop.contains(e.target) && !e.target.closest(".ds-tile")) {
+        selectedTileId = null;
+        closePopover();
+        renderGrid();
+      }
+    });
+
+    window.addEventListener(
+      "keyup",
+      (e) => {
+        if (!isRecordingKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!recHadNonMod && recPeakMods.length && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+          recordedShortcut = recPeakMods.join("+");
+          isRecordingKey = false;
+          recLivePreview = "";
+          recPeakMods = [];
+          recManualMods = { Win: false, Ctrl: false, Alt: false, Shift: false };
+          renderLibrary();
+        }
+      },
+      true
+    );
+
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        const deckView = $("view-deck");
+        if (!deckView || !deckView.classList.contains("active")) return;
+
+        if (isRecordingKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          const mods = getModifierList(e, true);
+          if (mods.length >= recPeakMods.length) recPeakMods = mods;
+          const combo = formatKeyEvent(e, true);
+          if (combo) {
+            recHadNonMod = true;
+            recordedShortcut = combo;
+            isRecordingKey = false;
+            recLivePreview = "";
+            recPeakMods = [];
+            recManualMods = { Win: false, Ctrl: false, Alt: false, Shift: false };
+            renderLibrary();
+          } else if (mods.length) {
+            recLivePreview = mods.join("+") + " + …";
+            const box = $("dsKeyRecorder");
+            if (box) box.textContent = recLivePreview;
+          }
+          return;
+        }
+
+      const tag = document.activeElement?.tagName || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        runUndo();
+      } else if ((mod && e.key.toLowerCase() === "y") || (mod && e.shiftKey && e.key.toLowerCase() === "z")) {
+        e.preventDefault();
+        runRedo();
+      } else if (mod && e.key.toLowerCase() === "d" && selectedTileId) {
+        e.preventDefault();
+        const pg = getActivePage();
+        if (pg) sendIntent({ type: "duplicate_tile", page_id: pg.id, button_id: selectedTileId });
+      } else if ((e.key === "Delete" || e.key === "Backspace") && selectedTileId) {
+        e.preventDefault();
+        const pg = getActivePage();
+        const id = selectedTileId;
+        selectedTileId = null;
+        closePopover();
+        if (pg) sendIntent({ type: "remove_tile", page_id: pg.id, button_id: id });
+      } else if (e.key === "Escape") {
+        selectedTileId = null;
+        closePopover();
+        closeContextMenu();
+        renderGrid();
+      }
+      },
+      true
+    );
+  }
+
+  /* =========================================================
+     HOOK CALLED BY app.js ON STATE UPDATES
+  ========================================================= */
+  window.__solenneRenderDeckStudio = function (guiState) {
+    wireEvents();
+    if (guiState?.volume && typeof guiState.volume.master === "number") {
+      liveVolumePct = guiState.volume.master;
+    }
+    if (!deckState) {
+      loadDeckFromRust();
+    } else if (guiState?.settings) {
+      // Keep sliders live-updated when master volume changes
+      renderGrid();
+    }
   };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      wireEvents();
+      loadDeckFromRust();
+    });
+  } else {
+    wireEvents();
+    loadDeckFromRust();
+  }
 })();

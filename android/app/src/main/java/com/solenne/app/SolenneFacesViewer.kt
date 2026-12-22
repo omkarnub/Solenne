@@ -7,6 +7,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -34,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -245,6 +248,10 @@ fun SolenneFacesPage(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         setBackgroundColor(android.graphics.Color.BLACK)
+                        isClickable = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        setOnTouchListener { _, _ -> false }
                         this@apply.settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -291,8 +298,53 @@ fun SolenneFacesPage(
                 },
             )
 
+            // Dock Mode: gently dim clock + background when PC locks or after inactivity timeout
+            var lastTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            var tapWakeUntilMs by remember { mutableLongStateOf(0L) }
+            var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            val latestPcLocked by rememberUpdatedState(ui.pcLocked)
+
+            LaunchedEffect(settings.dockModeEnabled, settings.dockIdleTimeoutSec, ui.pcLocked) {
+                if (!settings.dockModeEnabled) return@LaunchedEffect
+                while (true) {
+                    nowMs = System.currentTimeMillis()
+                    delay(1000L)
+                }
+            }
+
+            // Clear temporary tap-wake once PC unlocks so next lock dims immediately
+            LaunchedEffect(ui.pcLocked) {
+                if (!ui.pcLocked) {
+                    tapWakeUntilMs = 0L
+                    lastTouchMs = System.currentTimeMillis()
+                }
+            }
+
+            val wakeOverride = nowMs < tapWakeUntilMs
+            val lockedTrigger = settings.dockDimOnPcLock && ui.isConnected && ui.pcLocked && !wakeOverride
+            val phoneIdleSec = ((nowMs - lastTouchMs).coerceAtLeast(0L) / 1000L).toInt()
+            val idleTrigger = settings.dockIdleTimeoutSec > 0 &&
+                !wakeOverride &&
+                phoneIdleSec >= settings.dockIdleTimeoutSec &&
+                (!ui.isConnected || ui.pcIdleSec >= settings.dockIdleTimeoutSec)
+            val isDockDimmed = settings.dockModeEnabled && (lockedTrigger || idleTrigger)
+
+            val dockDimAlpha by animateFloatAsState(
+                targetValue = if (isDockDimmed) 0.44f else 0f,
+                animationSpec = tween(durationMillis = 700),
+                label = "dockModeDim",
+            )
+
+            if (dockDimAlpha > 0.005f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = dockDimAlpha)),
+                )
+            }
+
             // Fast, glitch-free vertical swipe layer (triggers immediately past threshold,
-            // never waits on parent cancellation, plus tap-to-show minimal HUD)
+            // passes horizontal swipes untouched to HorizontalPager, plus tap-to-wake / HUD)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -310,6 +362,9 @@ fun SolenneFacesPage(
                                     startY = change.position.y
                                     active = true
                                     switched = false
+                                    val ts = System.currentTimeMillis()
+                                    lastTouchMs = ts
+                                    nowMs = ts
                                 } else if (change.pressed && active && !switched && deck.size > 1) {
                                     val dx = change.position.x - startX
                                     val dy = change.position.y - startY
@@ -330,6 +385,12 @@ fun SolenneFacesPage(
                                         val dx = change.position.x - startX
                                         val dy = change.position.y - startY
                                         if (abs(dx) < 18f && abs(dy) < 18f) {
+                                            val ts = System.currentTimeMillis()
+                                            lastTouchMs = ts
+                                            nowMs = ts
+                                            if (latestPcLocked) {
+                                                tapWakeUntilMs = ts + 15_000L
+                                            }
                                             hudTrigger++
                                         }
                                     }

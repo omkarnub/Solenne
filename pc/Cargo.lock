@@ -3487,6 +3487,7 @@ dependencies = [
  "discord-rich-presence",
  "futures-util",
  "hex",
+ "image",
  "lofty",
  "mdns-sd",
  "qrcode",

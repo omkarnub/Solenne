@@ -25,9 +25,7 @@ use metrics::{ProcessMetricsSampler, ResourceUsage};
 use weather::{fetch_weather, WeatherData};
 use pc_settings::{
     check_windows_firewall, default_deck_profiles, lock_windows_workstation,
-    open_data_folder as open_solenne_folder, open_windows_app, open_windows_folder,
-    open_windows_url, restart_windows_pc, run_adb_reverse, run_custom_command,
-    run_custom_webhook, set_windows_autostart, shutdown_windows_pc, sleep_windows_pc, PcSettings,
+    open_data_folder as open_solenne_folder, run_adb_reverse, set_windows_autostart, PcSettings,
 };
 use protocol::{AppAudioSession, ClipboardEntry, NotificationItem, ServerMessage};
 use qrcode::render::svg;
@@ -109,7 +107,7 @@ struct TrayHandles {
     prof_gaming: CheckMenuItem<tauri::Wry>,
 }
 
-struct AppState {
+pub(crate) struct AppState {
     security: Arc<Mutex<SecurityState>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     connected: Arc<RwLock<Vec<ConnectedDevice>>>,
@@ -148,10 +146,10 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn build_deck_sync_msg(s: &PcSettings) -> ServerMessage {
+pub(crate) fn build_deck_sync_msg(s: &PcSettings) -> ServerMessage {
     ServerMessage::DeckSync {
         active_profile: s.active_profile.clone(),
-        profiles: s.deck_profiles.clone(),
+        profiles: deck_studio::profiles_for_phone_sync(&s.deck_profiles),
         power_actions_enabled: s.deck_power_actions_enabled,
         confirm_power: s.deck_confirm_power,
     }
@@ -220,229 +218,19 @@ fn execute_deck_action_core(
     audio_cmd_tx: &std_mpsc::Sender<AudioCommand>,
     logs: &Arc<StdRwLock<Vec<LogEntry>>>,
 ) -> Result<(), String> {
-    let mut found = None;
-    'outer: for prof in &cur.deck_profiles {
-        for page in &prof.pages {
-            for btn in &page.buttons {
-                if btn.id == button_id {
-                    found = Some(btn.clone());
-                    break 'outer;
-                }
-            }
+    match deck_studio::actions::execute_button(button_id, confirmed, cur, audio_cmd_tx) {
+        Ok(msg) => {
+            push_log(logs, "info", msg);
+            Ok(())
+        }
+        Err(err) => {
+            push_log(logs, "warn", err.clone());
+            Err(err)
         }
     }
-    let btn = found.ok_or_else(|| "Deck button not found".to_string())?;
-    let is_power = matches!(
-        btn.action.as_str(),
-        "lock" | "sleep" | "hibernate" | "sign_out" | "shutdown" | "restart"
-    );
-    if is_power && !cur.deck_power_actions_enabled {
-        let msg = format!("Blocked '{}' — power actions are disabled in Deck Safety", btn.name);
-        push_log(logs, "warn", msg.clone());
-        return Err(msg);
-    }
-    if matches!(btn.action.as_str(), "shutdown" | "restart" | "hibernate" | "sign_out")
-        && cur.deck_confirm_power
-        && !confirmed
-    {
-        return Err("Confirmation required before power/session action".into());
-    }
-
-    match btn.action.as_str() {
-        "open_app" => open_windows_app(&btn.target)?,
-        "open_website" => open_windows_url(&btn.target)?,
-        "open_folder" => open_windows_folder(&btn.target)?,
-        "custom_command" => run_custom_command(&btn.target)?,
-        "custom_webhook" => run_custom_webhook(&btn.target)?,
-        "volume_set" => {
-            let pct = btn.target.trim().parse::<u8>().unwrap_or(50).min(100);
-            let _ = audio_cmd_tx.send(AudioCommand::SetMaster(pct));
-        }
-        "volume_up" => {
-            let _ = audio_cmd_tx.send(AudioCommand::StepMaster(10));
-        }
-        "volume_down" => {
-            let _ = audio_cmd_tx.send(AudioCommand::StepMaster(-10));
-        }
-        "mute_audio" => {
-            let _ = audio_cmd_tx.send(AudioCommand::ToggleMute);
-        }
-        "mic_mute" => {
-            let _ = audio_cmd_tx.send(AudioCommand::ToggleMicMute);
-        }
-        "night_light" => {
-            deck_controls::handle_deck_system_command("night_light_toggle");
-        }
-        "dnd_toggle" => {
-            deck_controls::handle_deck_system_command("dnd_toggle");
-        }
-        "screen_snip" => {
-            deck_controls::handle_deck_system_command("screen_snip");
-        }
-        "audio_cycle" => {
-            deck_controls::handle_deck_system_command("audio_output_cycle");
-        }
-        "hotkey" => {
-            deck_controls::send_hotkey_combo(&btn.target)?;
-        }
-        "macro_chain" => {
-            for raw_step in btn.target.split(';') {
-                let step = raw_step.trim();
-                if step.is_empty() {
-                    continue;
-                }
-                let lower = step.to_lowercase();
-                if lower == "night_light" || lower == "night_light_toggle" {
-                    deck_controls::handle_deck_system_command("night_light_toggle");
-                } else if lower == "dnd" || lower == "dnd_toggle" {
-                    deck_controls::handle_deck_system_command("dnd_toggle");
-                } else if lower == "screen_snip" || lower == "snip" {
-                    deck_controls::handle_deck_system_command("screen_snip");
-                } else if lower == "audio_cycle" {
-                    deck_controls::handle_deck_system_command("audio_output_cycle");
-                } else if lower == "mute_audio" {
-                    let _ = audio_cmd_tx.send(AudioCommand::ToggleMute);
-                } else if lower == "mic_mute" {
-                    let _ = audio_cmd_tx.send(AudioCommand::ToggleMicMute);
-                } else if let Some(rest) = step.strip_prefix("volume:").or_else(|| step.strip_prefix("vol:")) {
-                    let pct = rest.trim().parse::<u8>().unwrap_or(50).min(100);
-                    let _ = audio_cmd_tx.send(AudioCommand::SetMaster(pct));
-                } else if let Some(rest) = step.strip_prefix("brightness:").or_else(|| step.strip_prefix("bright:")) {
-                    let pct = rest.trim().parse::<u8>().unwrap_or(65).min(100);
-                    deck_controls::set_monitor_brightness("both", pct, "sync");
-                } else if let Some(rest) = step.strip_prefix("hotkey:") {
-                    let _ = deck_controls::send_hotkey_combo(rest.trim());
-                } else if let Some(rest) = step.strip_prefix("open_app:") {
-                    let _ = open_windows_app(rest.trim());
-                } else if let Some(rest) = step.strip_prefix("open_website:") {
-                    let _ = open_windows_url(rest.trim());
-                } else if let Some(rest) = step.strip_prefix("cmd:") {
-                    let _ = run_custom_command(rest.trim());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(60));
-            }
-        }
-        "task_manager" => {
-            deck_controls::send_hotkey_combo("ctrl+shift+esc")?;
-        }
-        "show_desktop" => {
-            deck_controls::send_hotkey_combo("win+d")?;
-        }
-        "file_explorer" => {
-            deck_controls::send_hotkey_combo("win+e")?;
-        }
-        "win_settings" => {
-            deck_controls::send_hotkey_combo("win+i")?;
-        }
-        "desktop_next" => {
-            deck_controls::send_hotkey_combo("ctrl+win+right")?;
-        }
-        "desktop_prev" => {
-            deck_controls::send_hotkey_combo("ctrl+win+left")?;
-        }
-        "media_play_pause" => {
-            deck_controls::send_hotkey_combo("play_pause")?;
-        }
-        "media_next" => {
-            deck_controls::send_hotkey_combo("next")?;
-        }
-        "media_prev" => {
-            deck_controls::send_hotkey_combo("prev")?;
-        }
-        "brightness_up" => {
-            deck_controls::step_monitor_brightness(10);
-        }
-        "brightness_down" => {
-            deck_controls::step_monitor_brightness(-10);
-        }
-        "display_off" => {
-            let _ = run_custom_command(r##"powershell -NoProfile -WindowStyle Hidden -Command "(Add-Type '[DllImport(\"user32.dll\")]public static extern int SendMessage(int hWnd,int hMsg,int wParam,int lParam);' -Name a -Pas)::SendMessage(-1,0x0112,0xF170,2)""##);
-        }
-        "power_saver" => {
-            let _ = run_custom_command("powercfg /setactive a1841308-3541-4fab-bc81-f71556f20b4a");
-        }
-        "power_balanced" => {
-            let _ = run_custom_command("powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e");
-        }
-        "power_performance" => {
-            let _ = run_custom_command("powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
-        }
-        "task_view" => {
-            deck_controls::send_hotkey_combo("win+tab")?;
-        }
-        "snap_left" => {
-            deck_controls::send_hotkey_combo("win+left")?;
-        }
-        "snap_right" => {
-            deck_controls::send_hotkey_combo("win+right")?;
-        }
-        "win_maximize" => {
-            deck_controls::send_hotkey_combo("win+up")?;
-        }
-        "win_minimize" => {
-            deck_controls::send_hotkey_combo("win+down")?;
-        }
-        "win_close" => {
-            deck_controls::send_hotkey_combo("alt+f4")?;
-        }
-        "win_search" => {
-            deck_controls::send_hotkey_combo("win+s")?;
-        }
-        "quick_settings" => {
-            deck_controls::send_hotkey_combo("win+a")?;
-        }
-        "emoji_picker" => {
-            deck_controls::send_hotkey_combo("win+.")?;
-        }
-        "win_clipboard" => {
-            deck_controls::send_hotkey_combo("win+v")?;
-        }
-        "wifi_settings" => {
-            let _ = open_windows_url("ms-settings:network-wifi");
-        }
-        "bluetooth_settings" => {
-            let _ = open_windows_url("ms-settings:bluetooth");
-        }
-        "battery_settings" => {
-            let _ = open_windows_url("ms-settings:powersleep");
-        }
-        "sound_settings" => {
-            let _ = open_windows_url("ms-settings:sound");
-        }
-        "empty_trash" => {
-            let _ = run_custom_command(r#"powershell -NoProfile -WindowStyle Hidden -Command "Clear-RecycleBin -Force -ErrorAction SilentlyContinue""#);
-        }
-        "calculator" => {
-            let _ = open_windows_app("calc.exe");
-        }
-        "terminal" => {
-            let _ = open_windows_app("wt.exe");
-        }
-        "widget_brightness" | "widget_volume" | "display_mode" | "open_windows" | "open_clipboard" => {
-            // Interactive live sliders & popups handled directly on the Android Deck
-        }
-        "lock" => lock_windows_workstation(),
-        "sleep" => sleep_windows_pc(),
-        "hibernate" => {
-            let _ = run_custom_command("shutdown /h");
-        }
-        "sign_out" => {
-            let _ = run_custom_command("shutdown /l");
-        }
-        "shutdown" => shutdown_windows_pc(),
-        "restart" => restart_windows_pc(),
-        other => return Err(format!("Unsupported deck action: {other}")),
-    }
-
-    push_log(
-        logs,
-        "info",
-        format!("Deck: triggered '{}' ({})", btn.name, btn.action),
-    );
-    Ok(())
 }
 
-fn push_log(logs: &Arc<StdRwLock<Vec<LogEntry>>>, level: &str, message: impl Into<String>) {
+pub(crate) fn push_log(logs: &Arc<StdRwLock<Vec<LogEntry>>>, level: &str, message: impl Into<String>) {
     if let Ok(mut guard) = logs.write() {
         guard.push(LogEntry {
             ts_ms: now_unix_ms(),
@@ -816,7 +604,7 @@ fn spawn_local_lyrics_lookup(
     });
 }
 
-async fn current_gui_from_state(state: &State<'_, AppState>) -> GuiState {
+pub(crate) async fn current_gui_from_state(state: &State<'_, AppState>) -> GuiState {
     build_gui_state(
         &state.security,
         &state.snapshot,
@@ -1220,11 +1008,8 @@ fn save_auto_context_config(
 }
 
 #[tauri::command]
-async fn list_installed_apps(force_refresh: Option<bool>) -> Vec<deck_studio::InstalledApp> {
-    let force = force_refresh.unwrap_or(false);
-    tokio::task::spawn_blocking(move || deck_studio::scan_installed_apps(force))
-        .await
-        .unwrap_or_default()
+async fn list_installed_apps(force_refresh: Option<bool>) -> Result<Vec<deck_studio::InstalledApp>, String> {
+    deck_studio::commands::deck_list_apps(force_refresh).await
 }
 
 #[tauri::command]
@@ -2329,6 +2114,9 @@ fn main() {
                         if matches!(msg, ServerMessage::Volume { .. }) {
                             snap_bcast.write().await.volume = Some(msg.clone());
                         }
+                        if matches!(msg, ServerMessage::SystemToggles { .. }) {
+                            snap_bcast.write().await.system_toggles = Some(msg.clone());
+                        }
                         if matches!(msg, ServerMessage::AudioMixer { .. }) {
                             snap_bcast.write().await.audio_mixer = Some(msg.clone());
                         }
@@ -2457,6 +2245,14 @@ fn main() {
             get_auto_context_config,
             save_auto_context_config,
             list_installed_apps,
+            deck_studio::commands::deck_get_state,
+            deck_studio::commands::deck_get_catalog,
+            deck_studio::commands::deck_apply_intent,
+            deck_studio::commands::deck_undo,
+            deck_studio::commands::deck_redo,
+            deck_studio::commands::deck_test_tile,
+            deck_studio::commands::deck_list_apps,
+            deck_studio::commands::deck_browse_path,
             list_running_apps,
             execute_deck_action,
             update_pc_settings,

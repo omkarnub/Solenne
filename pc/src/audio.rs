@@ -10,8 +10,9 @@ use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    eCapture, eConsole, eRender, EDataFlow, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDeviceEnumerator, ISimpleAudioVolume, AUDIO_VOLUME_NOTIFICATION_DATA,
+    eCapture, eCommunications, eConsole, eRender, EDataFlow, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume,
+    AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -52,6 +53,7 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
 #[implement(IAudioEndpointVolumeCallback)]
 struct MicVolumeCallback {
     mic_muted: Arc<AtomicBool>,
+    out_tx: mpsc::UnboundedSender<ServerMessage>,
     on_mic_changed: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -63,6 +65,18 @@ impl IAudioEndpointVolumeCallback_Impl for MicVolumeCallback_Impl {
                 let muted = data.bMuted.as_bool();
                 let prev = self.mic_muted.swap(muted, Ordering::Relaxed);
                 if prev != muted {
+                    let (night_light, dnd, dark_mode) =
+                        crate::deck_controls::read_windows_toggle_states();
+                    let pc_locked = crate::deck_controls::is_pc_locked();
+                    let pc_idle_sec = crate::deck_controls::get_pc_idle_seconds();
+                    let _ = self.out_tx.send(ServerMessage::SystemToggles {
+                        mic_muted: muted,
+                        night_light,
+                        dnd,
+                        dark_mode,
+                        pc_locked,
+                        pc_idle_sec,
+                    });
                     (self.on_mic_changed)();
                 }
             }
@@ -346,6 +360,7 @@ unsafe fn bind_default_endpoint(
 unsafe fn bind_default_mic_endpoint(
     enumerator: &IMMDeviceEnumerator,
     mic_muted: &Arc<AtomicBool>,
+    out_tx: &mpsc::UnboundedSender<ServerMessage>,
     on_mic_changed: &Arc<dyn Fn() + Send + Sync>,
 ) -> Option<BoundEndpoint> {
     let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
@@ -356,6 +371,7 @@ unsafe fn bind_default_mic_endpoint(
     let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
     let cb: IAudioEndpointVolumeCallback = MicVolumeCallback {
         mic_muted: mic_muted.clone(),
+        out_tx: out_tx.clone(),
         on_mic_changed: on_mic_changed.clone(),
     }
     .into();
@@ -406,6 +422,7 @@ unsafe fn ensure_current_mic_endpoint(
     enumerator: &IMMDeviceEnumerator,
     bound_mic: &mut Option<BoundEndpoint>,
     mic_muted: &Arc<AtomicBool>,
+    out_tx: &mpsc::UnboundedSender<ServerMessage>,
     on_mic_changed: &Arc<dyn Fn() + Send + Sync>,
 ) {
     let latest_id = get_default_device_id(enumerator, eCapture);
@@ -421,7 +438,7 @@ unsafe fn ensure_current_mic_endpoint(
             old.unbind();
         }
         if latest_id.is_some() {
-            *bound_mic = bind_default_mic_endpoint(enumerator, mic_muted, on_mic_changed);
+            *bound_mic = bind_default_mic_endpoint(enumerator, mic_muted, out_tx, on_mic_changed);
         } else {
             let prev = mic_muted.swap(false, Ordering::Relaxed);
             if prev {
@@ -451,10 +468,30 @@ pub fn spawn_audio_thread(
 
         let mut bound: Option<BoundEndpoint> = bind_default_endpoint(&enumerator, &out_tx);
         let mut bound_mic: Option<BoundEndpoint> =
-            bind_default_mic_endpoint(&enumerator, &mic_muted, &on_mic_changed);
+            bind_default_mic_endpoint(&enumerator, &mic_muted, &out_tx, &on_mic_changed);
         let mut last_sessions: Vec<AppAudioSession> = enumerate_app_sessions(&enumerator);
         let _ = out_tx.send(ServerMessage::AudioMixer {
             sessions: last_sessions.clone(),
+        });
+        let (init_nl, init_dnd, init_dark) = crate::deck_controls::read_windows_toggle_states();
+        let init_locked = crate::deck_controls::is_pc_locked();
+        let init_idle = crate::deck_controls::get_pc_idle_seconds();
+        let idle_bucket = |sec: u32| if sec < 10 { 0 } else { sec / 10 };
+        let mut last_toggles = (
+            mic_muted.load(Ordering::Relaxed),
+            init_nl,
+            init_dnd,
+            init_dark,
+            init_locked,
+            idle_bucket(init_idle),
+        );
+        let _ = out_tx.send(ServerMessage::SystemToggles {
+            mic_muted: last_toggles.0,
+            night_light: last_toggles.1,
+            dnd: last_toggles.2,
+            dark_mode: last_toggles.3,
+            pc_locked: init_locked,
+            pc_idle_sec: init_idle,
         });
 
         let publish_sessions = |enumerator: &IMMDeviceEnumerator,
@@ -475,16 +512,64 @@ pub fn spawn_audio_thread(
                             &enumerator,
                             &mut bound_mic,
                             &mic_muted,
+                            &out_tx,
                             &on_mic_changed,
                         );
-                        if let Some(ref m) = bound_mic {
-                            if let Ok(muted) = m.endpoint.GetMute() {
-                                let next = !muted.as_bool();
-                                if m.endpoint.SetMute(next, std::ptr::null()).is_ok() {
-                                    mic_muted.store(next, Ordering::Relaxed);
-                                    (on_mic_changed)();
+                        // Determine current mute state from default endpoint (or fallback atomic)
+                        let current_muted = bound_mic
+                            .as_ref()
+                            .and_then(|m| m.endpoint.GetMute().ok())
+                            .map(|b| b.as_bool())
+                            .unwrap_or_else(|| mic_muted.load(Ordering::Relaxed));
+                        let next = !current_muted;
+
+                        let mut applied = 0usize;
+                        // Mute/unmute EVERY active capture endpoint (built-in mic array driving
+                        // hardware keyboard mute LED, headset mic, eConsole, eCommunications)
+                        if let Ok(collection) =
+                            enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
+                        {
+                            let count = collection.GetCount().unwrap_or(0);
+                            for idx in 0..count {
+                                if let Ok(dev) = collection.Item(idx) {
+                                    if let Ok(ep) =
+                                        dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                                    {
+                                        if ep.SetMute(next, std::ptr::null()).is_ok() {
+                                            applied += 1;
+                                        }
+                                    }
                                 }
                             }
+                        }
+                        // Also explicitly ensure default eConsole & eCommunications endpoints
+                        for role in [eConsole, eCommunications] {
+                            if let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eCapture, role) {
+                                if let Ok(ep) =
+                                    dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+                                {
+                                    if ep.SetMute(next, std::ptr::null()).is_ok() {
+                                        applied += 1;
+                                    }
+                                }
+                            }
+                        }
+
+                        if applied > 0 {
+                            mic_muted.store(next, Ordering::Relaxed);
+                            let (nl, dnd, dark) = crate::deck_controls::read_windows_toggle_states();
+                            let pc_locked = crate::deck_controls::is_pc_locked();
+                            let pc_idle_sec = crate::deck_controls::get_pc_idle_seconds();
+                            last_toggles = (next, nl, dnd, dark, pc_locked, idle_bucket(pc_idle_sec));
+                            let _ = out_tx.send(ServerMessage::SystemToggles {
+                                mic_muted: next,
+                                night_light: nl,
+                                dnd,
+                                dark_mode: dark,
+                                pc_locked,
+                                pc_idle_sec,
+                            });
+                            (on_mic_changed)();
                         }
                     }
                     AudioCommand::SetAppVolume { id, volume } => {
@@ -532,8 +617,31 @@ pub fn spawn_audio_thread(
                         &enumerator,
                         &mut bound_mic,
                         &mic_muted,
+                        &out_tx,
                         &on_mic_changed,
                     );
+                    let (nl, dnd, dark) = crate::deck_controls::read_windows_toggle_states();
+                    let pc_locked = crate::deck_controls::is_pc_locked();
+                    let pc_idle_sec = crate::deck_controls::get_pc_idle_seconds();
+                    let cur_toggles = (
+                        mic_muted.load(Ordering::Relaxed),
+                        nl,
+                        dnd,
+                        dark,
+                        pc_locked,
+                        idle_bucket(pc_idle_sec),
+                    );
+                    if cur_toggles != last_toggles {
+                        last_toggles = cur_toggles;
+                        let _ = out_tx.send(ServerMessage::SystemToggles {
+                            mic_muted: cur_toggles.0,
+                            night_light: cur_toggles.1,
+                            dnd: cur_toggles.2,
+                            dark_mode: cur_toggles.3,
+                            pc_locked,
+                            pc_idle_sec,
+                        });
+                    }
                     publish_sessions(&enumerator, &mut last_sessions, &out_tx);
                 }
                 Err(std_mpsc::RecvTimeoutError::Disconnected) => break,

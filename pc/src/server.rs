@@ -568,6 +568,9 @@ where
     if let Some(vol) = snap.volume {
         ws.send(Message::Text(serde_json::to_string(&vol)?.into())).await?;
     }
+    if let Some(toggles) = snap.system_toggles {
+        ws.send(Message::Text(serde_json::to_string(&toggles)?.into())).await?;
+    }
     if let Some(mixer) = snap.audio_mixer {
         ws.send(Message::Text(serde_json::to_string(&mixer)?.into())).await?;
     }

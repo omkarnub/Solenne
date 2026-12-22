@@ -68,6 +68,9 @@ data class SolenneSettings(
     val idleAutoDimSec: Int = 0,                  // 0=Off, 15, 30, 60
     val nightClockModeEnabled: Boolean = true,    // Pure-black desk clock + date + battery when idle/paused
     val nightClockDelaySec: Int = 12,             // 12, 30, 60, 120s
+    val dockModeEnabled: Boolean = true,          // Gently dim clock + background when PC locks or idle
+    val dockDimOnPcLock: Boolean = true,          // Dim immediately on Windows Lock (Win+L)
+    val dockIdleTimeoutSec: Int = 60,             // 0=Off, 30, 60, 120, 300s
 
     // Swipeable Screens & Scratchpad (v6.0)
     val enabledPages: String = SolennePage.DEFAULT_CSV,
@@ -155,6 +158,9 @@ class SettingsStore(private val context: Context) {
         val IDLE_DIM_SEC = intPreferencesKey("ui_idle_auto_dim_sec")
         val NIGHT_CLOCK_MODE = booleanPreferencesKey("ui_night_clock_mode")
         val NIGHT_CLOCK_DELAY_SEC = intPreferencesKey("ui_night_clock_delay_sec")
+        val DOCK_MODE_ENABLED = booleanPreferencesKey("ui_dock_mode_enabled")
+        val DOCK_DIM_ON_PC_LOCK = booleanPreferencesKey("ui_dock_dim_on_pc_lock")
+        val DOCK_IDLE_TIMEOUT_SEC = intPreferencesKey("ui_dock_idle_timeout_sec")
         val ENABLED_PAGES = stringPreferencesKey("ui_enabled_pages")
         val SCRATCHPAD_NOTE = stringPreferencesKey("ui_scratchpad_note")
         val CW_FACE = stringPreferencesKey("cw_face_local")
@@ -246,6 +252,9 @@ class SettingsStore(private val context: Context) {
             idleAutoDimSec = p[Keys.IDLE_DIM_SEC] ?: 0,
             nightClockModeEnabled = p[Keys.NIGHT_CLOCK_MODE] ?: true,
             nightClockDelaySec = (p[Keys.NIGHT_CLOCK_DELAY_SEC] ?: 12).let { if (it in listOf(12, 30, 60, 120)) it else 12 },
+            dockModeEnabled = p[Keys.DOCK_MODE_ENABLED] ?: true,
+            dockDimOnPcLock = p[Keys.DOCK_DIM_ON_PC_LOCK] ?: true,
+            dockIdleTimeoutSec = (p[Keys.DOCK_IDLE_TIMEOUT_SEC] ?: 60).let { if (it in listOf(0, 30, 60, 120, 300)) it else 60 },
             enabledPages = p[Keys.ENABLED_PAGES]?.takeIf { it.isNotBlank() } ?: SolennePage.DEFAULT_CSV,
             scratchpadNote = p[Keys.SCRATCHPAD_NOTE] ?: "",
             clockFaceLocal = p[Keys.CW_FACE] ?: "",
@@ -331,6 +340,9 @@ class SettingsStore(private val context: Context) {
             p[Keys.IDLE_DIM_SEC] = s.idleAutoDimSec
             p[Keys.NIGHT_CLOCK_MODE] = s.nightClockModeEnabled
             p[Keys.NIGHT_CLOCK_DELAY_SEC] = s.nightClockDelaySec
+            p[Keys.DOCK_MODE_ENABLED] = s.dockModeEnabled
+            p[Keys.DOCK_DIM_ON_PC_LOCK] = s.dockDimOnPcLock
+            p[Keys.DOCK_IDLE_TIMEOUT_SEC] = s.dockIdleTimeoutSec
             p[Keys.ENABLED_PAGES] = s.enabledPages.ifBlank { SolennePage.DEFAULT_CSV }
             p[Keys.SCRATCHPAD_NOTE] = s.scratchpadNote
             p[Keys.CW_FACE] = s.clockFaceLocal

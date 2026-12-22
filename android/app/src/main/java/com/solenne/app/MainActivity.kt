@@ -24,6 +24,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -336,6 +337,11 @@ fun SolennePagedWorkspace(
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = !isFacesEditing,
+            beyondViewportPageCount = 1,
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapPositionalThreshold = 0.24f,
+            ),
             modifier = Modifier.fillMaxSize(),
         ) { pageIdx ->
             when (enabledPages[pageIdx]) {
@@ -3283,24 +3289,7 @@ private fun ArtworkCard(
                 )
             }
         }
-        .pointerInput(gesturesEnabled) {
-            if (gesturesEnabled) {
-                detectHorizontalDragGestures(
-                    onDragStart = { isSwiping = true; rawDragPx = 0f },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        rawDragPx = (rawDragPx + dragAmount * 0.85f).coerceIn(-maxDragPx, maxDragPx)
-                    },
-                    onDragEnd = {
-                        if (rawDragPx <= -swipeThresholdPx) curOnNext()
-                        else if (rawDragPx >= swipeThresholdPx) curOnPrev()
-                        isSwiping = false
-                        rawDragPx = 0f
-                    },
-                    onDragCancel = { isSwiping = false; rawDragPx = 0f },
-                )
-            }
-        }
+        // Horizontal drag intentionally left unhandled so main HorizontalPager swipes smoothly across Music
 
     if (coverStyle == "vinyl" || coverStyle == "cassette" || coverStyle == "cd") {
         BoxWithConstraints(

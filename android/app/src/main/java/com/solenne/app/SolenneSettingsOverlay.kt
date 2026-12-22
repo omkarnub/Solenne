@@ -652,7 +652,7 @@ private fun ControlsAndGesturesTab(
             onCommit(settings.copy(softVolumeFadeEnabled = v))
         }
         SettingsHairline()
-        SettingsToggleItem("Artwork Gestures", "Slide left/right for Next/Prev, double-tap Play", settings.artworkGesturesEnabled) { v ->
+        SettingsToggleItem("Artwork Gestures", "Double-tap artwork to Play/Pause", settings.artworkGesturesEnabled) { v ->
             onCommit(settings.copy(artworkGesturesEnabled = v))
         }
         SettingsHairline()
@@ -767,6 +767,38 @@ private fun StandByAndPcTab(
                     options = listOf(12 to "12s", 30 to "30s", 60 to "60s", 120 to "2m"),
                     selected = settings.nightClockDelaySec,
                     onSelect = { sec -> onCommit(settings.copy(nightClockDelaySec = sec)) },
+                )
+            }
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "Dock Mode",
+            subtitle = "Gently dim clock & background when PC locks or goes idle",
+            checked = settings.dockModeEnabled,
+        ) { v ->
+            onCommit(settings.copy(dockModeEnabled = v))
+        }
+        AnimatedVisibility(
+            visible = settings.dockModeEnabled,
+            enter = expandVertically(tween(220, easing = AppleFluidEasing)) + fadeIn(),
+            exit = shrinkVertically(tween(180, easing = AppleFluidEasing)) + fadeOut(),
+        ) {
+            Column {
+                SettingsHairline()
+                SettingsToggleItem(
+                    title = "Dim on PC Lock",
+                    subtitle = "Dim automatically when Windows locks (Win+L)",
+                    checked = settings.dockDimOnPcLock,
+                ) { v ->
+                    onCommit(settings.copy(dockDimOnPcLock = v))
+                }
+                SettingsHairline()
+                SegmentedSettingRow(
+                    title = "Inactivity Timeout",
+                    subtitle = "Dim clock after no PC or screen activity",
+                    options = listOf(0 to "Off", 30 to "30s", 60 to "1m", 120 to "2m", 300 to "5m"),
+                    selected = settings.dockIdleTimeoutSec,
+                    onSelect = { sec -> onCommit(settings.copy(dockIdleTimeoutSec = sec)) },
                 )
             }
         }

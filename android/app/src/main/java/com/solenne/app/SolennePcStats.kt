@@ -673,7 +673,7 @@ fun SolennePcStatsScreen(
 
                         HorizontalPager(
                             state = drivePagerState,
-                            userScrollEnabled = hasMultiDrives,
+                            userScrollEnabled = false,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable(

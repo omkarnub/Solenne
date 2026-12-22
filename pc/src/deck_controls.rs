@@ -17,8 +17,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LWIN,
-    VK_S, VK_SHIFT,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_LWIN, VK_S, VK_SHIFT,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -163,6 +163,15 @@ struct DisplayBrightness {
     uc_dc_brightness: u8,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct LastInputInfo {
+    cb_size: u32,
+    dw_time: u32,
+}
+
+const DESKTOP_SWITCHDESKTOP: u32 = 0x0100;
+
 const QDC_ONLY_ACTIVE_PATHS: u32 = 0x00000002;
 const DISPLAYCONFIG_PATH_ACTIVE: u32 = 0x00000001;
 const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: u32 = 1;
@@ -210,6 +219,9 @@ extern "system" {
     ) -> i32;
     fn DisplayConfigGetDeviceInfo(request_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
     fn DisplayConfigSetDeviceInfo(set_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
+    fn OpenInputDesktop(dw_flags: u32, f_inherit: i32, dw_desired_access: u32) -> *mut c_void;
+    fn CloseDesktop(h_desktop: *mut c_void) -> i32;
+    fn GetLastInputInfo(plii: *mut LastInputInfo) -> i32;
 }
 
 #[link(name = "dxva2")]
@@ -232,6 +244,7 @@ extern "system" {
 
 #[link(name = "kernel32")]
 extern "system" {
+    fn GetTickCount() -> u32;
     fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
     fn CreateFileW(
@@ -1676,6 +1689,30 @@ pub fn sample_top_processes(metric: &str) -> Vec<crate::protocol::TopProcessItem
 // Supports combos like: "ctrl+shift+m", "win+alt+r", "alt+f4", "f12"
 // =========================================================================
 
+fn is_extended_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x21..=0x28 // PageUp, PageDown, End, Home, Left, Up, Right, Down
+            | 0x2C  // PrintScreen
+            | 0x2D  // Insert
+            | 0x2E  // Delete
+            | 0x5B  // LWin
+            | 0x5C  // RWin
+            | 0x5D  // Apps
+            | 0xA3  // RControl
+            | 0xA5  // RMenu (AltGr)
+            | 0xAD..=0xB3 // Media & Volume keys
+            | 0xA6..=0xAC // Browser keys
+    )
+}
+
+fn is_modifier_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5
+    )
+}
+
 pub fn send_hotkey_combo(combo: &str) -> Result<(), String> {
     let tokens: Vec<String> = combo
         .split('+')
@@ -1685,34 +1722,81 @@ pub fn send_hotkey_combo(combo: &str) -> Result<(), String> {
     if tokens.is_empty() {
         return Err("Empty hotkey combo".into());
     }
-    let mut vks: Vec<VIRTUAL_KEY> = Vec::with_capacity(tokens.len());
+
+    let mut modifiers: Vec<VIRTUAL_KEY> = Vec::new();
+    let mut keys: Vec<VIRTUAL_KEY> = Vec::new();
     for t in &tokens {
         let vk = parse_vk_token(t).ok_or_else(|| format!("Unknown key in hotkey: '{t}'"))?;
-        vks.push(vk);
+        if is_modifier_vk(vk.0) {
+            if !modifiers.contains(&vk) {
+                modifiers.push(vk);
+            }
+        } else {
+            keys.push(vk);
+        }
     }
 
+    // Support modifier-only taps (e.g. "win", "ctrl+alt") as well as full chords (e.g. "ctrl+c")
     unsafe {
-        let mk = |vk: VIRTUAL_KEY, up: bool| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
-                    time: 0,
-                    dwExtraInfo: 0,
+        let mk = |vk: VIRTUAL_KEY, up: bool| {
+            let scan = MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16;
+            let mut flags = KEYBD_EVENT_FLAGS(0);
+            if is_extended_vk(vk.0) {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            if up {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        wScan: scan,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
                 },
-            },
+            }
         };
-        let mut inputs: Vec<INPUT> = Vec::with_capacity(vks.len() * 2);
-        for &vk in &vks {
-            inputs.push(mk(vk, false));
+
+        let send_batch = |batch: &[INPUT]| -> Result<(), String> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let sent = SendInput(batch, std::mem::size_of::<INPUT>() as i32);
+            if sent == 0 {
+                return Err("SendInput failed for hotkey (target window may be elevated)".into());
+            }
+            Ok(())
+        };
+
+        // 1. Press modifiers down and give target window message queue time to register modifier state
+        if !modifiers.is_empty() {
+            let mod_down: Vec<INPUT> = modifiers.iter().map(|&vk| mk(vk, false)).collect();
+            send_batch(&mod_down)?;
+            std::thread::sleep(Duration::from_millis(18));
         }
-        for &vk in vks.iter().rev() {
-            inputs.push(mk(vk, true));
+
+        // 2. Press and release main keys with a brief hold so Chrome/Electron/VS Code/Office never drop chords
+        if !keys.is_empty() {
+            let keys_down: Vec<INPUT> = keys.iter().map(|&vk| mk(vk, false)).collect();
+            send_batch(&keys_down)?;
+            std::thread::sleep(Duration::from_millis(24));
+
+            let keys_up: Vec<INPUT> = keys.iter().rev().map(|&vk| mk(vk, true)).collect();
+            send_batch(&keys_up)?;
+            std::thread::sleep(Duration::from_millis(14));
+        } else {
+            // Modifier-only tap
+            std::thread::sleep(Duration::from_millis(24));
         }
-        if SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) == 0 {
-            return Err("SendInput failed for hotkey".into());
+
+        // 3. Release modifiers in reverse order
+        if !modifiers.is_empty() {
+            let mod_up: Vec<INPUT> = modifiers.iter().rev().map(|&vk| mk(vk, true)).collect();
+            send_batch(&mod_up)?;
         }
     }
     Ok(())
@@ -1729,14 +1813,18 @@ fn parse_vk_token(t: &str) -> Option<VIRTUAL_KEY> {
         }
     }
     let code: u16 = match t {
-        "ctrl" | "control" => 0x11,
-        "shift" => 0x10,
-        "alt" => 0x12,
-        "win" | "meta" | "super" => 0x5B,
+        "ctrl" | "control" | "lctrl" | "controlleft" => 0xA2,
+        "rctrl" | "controlright" => 0xA3,
+        "shift" | "lshift" | "shiftleft" => 0xA0,
+        "rshift" | "shiftright" => 0xA1,
+        "alt" | "lalt" | "altleft" => 0xA4,
+        "ralt" | "altgr" | "altright" => 0xA5,
+        "win" | "lwin" | "meta" | "metaleft" | "super" => 0x5B,
+        "rwin" | "metaright" => 0x5C,
         "enter" | "return" => 0x0D,
         "esc" | "escape" => 0x1B,
         "tab" => 0x09,
-        "space" => 0x20,
+        "space" | "spacebar" => 0x20,
         "backspace" | "bksp" => 0x08,
         "delete" | "del" => 0x2E,
         "insert" | "ins" => 0x2D,
@@ -1744,30 +1832,203 @@ fn parse_vk_token(t: &str) -> Option<VIRTUAL_KEY> {
         "end" => 0x23,
         "pageup" | "pgup" => 0x21,
         "pagedown" | "pgdn" => 0x22,
-        "left" => 0x25,
-        "up" => 0x26,
-        "right" => 0x27,
-        "down" => 0x28,
-        "printscreen" | "prtsc" => 0x2C,
-        "play_pause" | "media_play_pause" => 0xB3,
-        "next" | "media_next" => 0xB0,
-        "prev" | "media_prev" => 0xB1,
-        "mute" | "vol_mute" => 0xAD,
-        "vol_up" => 0xAF,
-        "vol_down" => 0xAE,
+        "left" | "arrowleft" => 0x25,
+        "up" | "arrowup" => 0x26,
+        "right" | "arrowright" => 0x27,
+        "down" | "arrowdown" => 0x28,
+        "printscreen" | "prtsc" | "snapshot" => 0x2C,
+        "capslock" => 0x14,
+        "numlock" => 0x90,
+        "scrolllock" => 0x91,
+        "pause" => 0x13,
+        "play_pause" | "media_play_pause" | "mediaplaypause" => 0xB3,
+        "next" | "media_next" | "mediatracknext" => 0xB0,
+        "prev" | "media_prev" | "mediatrackprevious" => 0xB1,
+        "mute" | "vol_mute" | "audiovolumemute" => 0xAD,
+        "vol_up" | "audiovolumeup" => 0xAF,
+        "vol_down" | "audiovolumedown" => 0xAE,
+        "browser_back" => 0xA6,
+        "browser_forward" => 0xA7,
+        "browser_refresh" => 0xA8,
         "f1" => 0x70, "f2" => 0x71, "f3" => 0x72, "f4" => 0x73,
         "f5" => 0x74, "f6" => 0x75, "f7" => 0x76, "f8" => 0x77,
         "f9" => 0x78, "f10" => 0x79, "f11" => 0x7A, "f12" => 0x7B,
+        "f13" => 0x7C, "f14" => 0x7D, "f15" => 0x7E, "f16" => 0x7F,
+        "f17" => 0x80, "f18" => 0x81, "f19" => 0x82, "f20" => 0x83,
+        "f21" => 0x84, "f22" => 0x85, "f23" => 0x86, "f24" => 0x87,
+        "numpad0" => 0x60, "numpad1" => 0x61, "numpad2" => 0x62, "numpad3" => 0x63,
+        "numpad4" => 0x64, "numpad5" => 0x65, "numpad6" => 0x66, "numpad7" => 0x67,
+        "numpad8" => 0x68, "numpad9" => 0x69,
         "." | "period" => 0xBE,
         "," | "comma" => 0xBC,
         ";" | "semicolon" => 0xBA,
         "/" | "slash" => 0xBF,
+        "\\" | "backslash" => 0xDC,
         "-" | "minus" => 0xBD,
-        "=" | "equal" => 0xBB,
-        "[" => 0xDB,
-        "]" => 0xDD,
-        "`" => 0xC0,
+        "=" | "equal" | "plus" => 0xBB,
+        "[" | "bracketleft" => 0xDB,
+        "]" | "bracketright" => 0xDD,
+        "'" | "quote" => 0xDE,
+        "`" | "backquote" => 0xC0,
         _ => return None,
     };
     Some(VIRTUAL_KEY(code))
+}
+
+
+// =========================================================================
+// FAST NATIVE WIN32 REGISTRY READER FOR LIVE TOGGLE STATES
+// (Night Light, Do Not Disturb, Dark Mode — zero PowerShell overhead)
+// =========================================================================
+
+const HKEY_CURRENT_USER: isize = -2147483647isize; // 0x80000001
+const KEY_READ: u32 = 0x20019;
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegOpenKeyExW(
+        hkey: isize,
+        lp_sub_key: *const u16,
+        ul_options: u32,
+        sam_desired: u32,
+        phk_result: *mut isize,
+    ) -> i32;
+    fn RegQueryValueExW(
+        hkey: isize,
+        lp_value_name: *const u16,
+        lp_reserved: *mut u32,
+        lp_type: *mut u32,
+        lp_data: *mut u8,
+        lpcb_data: *mut u32,
+    ) -> i32;
+    fn RegCloseKey(hkey: isize) -> i32;
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn read_hkcu_dword(subkey: &str, value_name: &str) -> Option<u32> {
+    unsafe {
+        let sub_w = to_wide_null(subkey);
+        let val_w = to_wide_null(value_name);
+        let mut hkey: isize = 0;
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut data: u32 = 0;
+        let mut size: u32 = 4;
+        let mut reg_type: u32 = 0;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            &mut data as *mut u32 as *mut u8,
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if rc == 0 {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
+fn read_hkcu_binary(subkey: &str, value_name: &str) -> Option<Vec<u8>> {
+    unsafe {
+        let sub_w = to_wide_null(subkey);
+        let val_w = to_wide_null(value_name);
+        let mut hkey: isize = 0;
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut size: u32 = 0;
+        let mut reg_type: u32 = 0;
+        let rc1 = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            std::ptr::null_mut(),
+            &mut size,
+        );
+        if rc1 != 0 || size == 0 || size > 4096 {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let rc2 = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            buf.as_mut_ptr(),
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if rc2 == 0 {
+            buf.truncate(size as usize);
+            Some(buf)
+        } else {
+            None
+        }
+    }
+}
+
+/// Reads current Windows (night_light, dnd, dark_mode) toggle states natively in <0.1ms.
+pub fn read_windows_toggle_states() -> (bool, bool, bool) {
+    let night_light = read_hkcu_binary(
+        r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate",
+        "Data",
+    )
+    .and_then(|d| d.get(18).copied())
+    .map(|b| b == 0x15)
+    .unwrap_or(false);
+
+    let dnd = read_hkcu_dword(
+        r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings",
+        "NOC_GLOBAL_SETTING_TOASTS_ENABLED",
+    )
+    .map(|v| v == 0)
+    .unwrap_or(false);
+
+    let dark_mode = read_hkcu_dword(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    )
+    .map(|v| v == 0)
+    .unwrap_or(true);
+
+    (night_light, dnd, dark_mode)
+}
+
+/// Returns true when Windows is on the lock screen / secure desktop (Win+L).
+pub fn is_pc_locked() -> bool {
+    unsafe {
+        let hdesk = OpenInputDesktop(0, 0, DESKTOP_SWITCHDESKTOP);
+        if hdesk.is_null() {
+            true
+        } else {
+            let _ = CloseDesktop(hdesk);
+            false
+        }
+    }
+}
+
+/// Returns seconds since last keyboard or mouse input on Windows.
+pub fn get_pc_idle_seconds() -> u32 {
+    unsafe {
+        let mut lii = LastInputInfo {
+            cb_size: std::mem::size_of::<LastInputInfo>() as u32,
+            dw_time: 0,
+        };
+        if GetLastInputInfo(&mut lii) != 0 {
+            let now = GetTickCount();
+            now.wrapping_sub(lii.dw_time) / 1000
+        } else {
+            0
+        }
+    }
 }

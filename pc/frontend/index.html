@@ -500,196 +500,140 @@
 
         <!-- 4. DECK VIEW (Full Phase 3) -->
         <section id="view-deck" class="view">
-          <!-- Clean Studio Header -->
-          <div class="ds-header">
+          <div class="view-header ds-topbar">
             <div>
               <h1 class="view-title">Deck Studio</h1>
-              <p class="view-sub">Pure monochrome canvas — live-synced to your Redmi 8</p>
+              <p class="view-sub">Live-synced 8×3 touch deck for your phone</p>
             </div>
-            <div class="inline-actions">
-              <span id="dsFeedback" class="micro-pill hidden">Saved</span>
+            <div class="inline-actions ds-top-actions">
+              <span id="dsSyncPill" class="micro-pill ds-sync-pill"><i class="ds-sync-dot"></i><span id="dsSyncText">Synced</span></span>
+              <button id="dsBtnUndo" class="secondary-btn sm" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
+              <button id="dsBtnRedo" class="secondary-btn sm" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
               <button id="dsBtnToggleAc" class="secondary-btn sm" type="button">Auto-Context · <span id="acStatusPill">Auto ON</span></button>
-              <button id="dsBtnClearCanvas" class="ghost-btn danger" type="button">Clear Canvas</button>
-              <button id="dsBtnResetDefault" class="secondary-btn sm" type="button">Reset Default</button>
+              <button id="dsBtnResetDefault" class="ghost-btn" type="button">Reset Default</button>
             </div>
           </div>
 
-          <!-- Profile Strip -->
+          <div id="dsErrorBanner" class="ds-error-banner hidden" role="alert">
+            <span id="dsErrorText"></span>
+            <button id="dsErrorDismiss" class="ghost-btn" type="button">Dismiss</button>
+          </div>
+
           <div class="ds-profile-bar">
-            <div id="dsProfileTabs" class="ds-pills"></div>
+            <div id="dsProfileTabs" class="ds-pills" role="tablist" aria-label="Deck profiles"></div>
             <div class="inline-actions">
               <button id="dsBtnNewProfile" class="secondary-btn sm" type="button">+ Profile</button>
               <button id="dsBtnRenameProfile" class="ghost-btn" type="button">Rename</button>
+              <button id="dsBtnDupProfile" class="ghost-btn" type="button">Duplicate</button>
               <button id="dsBtnDelProfile" class="ghost-btn danger" type="button">Delete</button>
             </div>
           </div>
 
-          <!-- 2-Pane Visual Deck Studio -->
           <div class="ds-workspace">
-            <!-- LEFT PANE: 1:1 REDMI 8 LANDSCAPE PHONE CANVAS -->
-            <div class="ds-left-pane">
-              <div class="ds-phone-frame">
-                <div class="ds-phone-topbar">
+            <div class="ds-stage">
+              <div class="ds-stage-head">
+                <div class="inline-actions">
+                  <div id="dsPageTabs" class="ds-pills" role="tablist" aria-label="Deck pages"></div>
+                  <button id="dsBtnAddPage" class="ghost-btn" type="button">+ Page</button>
+                </div>
+                <div class="inline-actions">
+                  <span id="dsSlotCounter" class="micro-pill mono-num">0 / 24 cells</span>
+                  <button id="dsBtnClearPage" class="ghost-btn danger" type="button">Clear Page</button>
+                </div>
+              </div>
+
+              <div id="dsFullBanner" class="ds-full-banner hidden" role="status">
+                <span>This page has no free space for that item.</span>
+                <div class="inline-actions">
+                  <button id="dsBtnFullAddPage" class="primary-btn sm" type="button">+ Add Page</button>
+                  <button id="dsBtnFullDismiss" class="ghost-btn" type="button">Dismiss</button>
+                </div>
+              </div>
+
+              <div class="ds-phone-bezel" id="dsPhoneBezel">
+                <div class="ds-phone-status">
                   <span class="ds-phone-brand">DECK</span>
                   <div id="dsPhoneProfiles" class="ds-phone-profs"></div>
-                  <span class="ds-phone-auto"><i class="ds-dot"></i> AUTO</span>
+                  <span id="dsPhonePageLabel" class="ds-phone-page mono-num">PAGE 1 / 1</span>
                 </div>
-                <div id="dsBlankNotice" class="ds-blank-notice hidden">
-                  <strong>Blank Canvas</strong>
-                  <span>Pick sliders, installed apps, key shortcuts, or Windows actions from the right panel.</span>
+
+                <div class="ds-deck-grid" id="dsDeckGrid">
+                  <div class="ds-grid-slot" data-col="0" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="1" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="2" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="3" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="4" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="5" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="6" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="7" data-row="0">+</div>
+                  <div class="ds-grid-slot" data-col="0" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="1" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="2" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="3" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="4" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="5" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="6" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="7" data-row="1">+</div>
+                  <div class="ds-grid-slot" data-col="0" data-row="2">+</div>
+                  <div class="ds-grid-slot" data-col="1" data-row="2">+</div>
+                  <div class="ds-grid-slot" data-col="2" data-row="2">+</div>
+                  <div class="ds-grid-slot" data-col="3" data-row="2">+</div>
+                  <div class="ds-grid-slot" data-col="4" data-row="2">+</div>
+                  <div class="ds-grid-slot" data-col="5" data-row="2">+</div>
+                  <div class="ds-grid-slot" data-col="6" data-row="2">+</div>
+                  <div class="ds-grid-slot" data-col="7" data-row="2">+</div>
+
+                  <div id="dsBlankOverlay" class="ds-blank-overlay hidden">
+                    <strong>Blank Page</strong>
+                    <span>Click or drag any item from the library to place it here</span>
+                  </div>
+
+                  <div id="dsTilesLayer" class="ds-tiles-layer"></div>
                 </div>
-                <div id="dsCanvasGrid" class="ds-canvas-grid"></div>
               </div>
 
-              <!-- 1-Click Slider & Placement Bar -->
-              <div class="ds-quick-bar">
-                <div class="inline-actions">
-                  <button id="dsBtnQuickBright" class="ds-pill-toggle" type="button">+ Brightness Slider</button>
-                  <button id="dsBtnQuickVol" class="ds-pill-toggle" type="button">+ Volume Slider</button>
+              <div class="ds-stage-footer">
+                <div class="ds-safety-row">
+                  <label class="ds-toggle-label">
+                    <span class="switch">
+                      <input id="toggleDeckPower" type="checkbox" />
+                      <span class="switch-track"></span>
+                    </span>
+                    <span>Enable Power Actions</span>
+                  </label>
+                  <label class="ds-toggle-label">
+                    <span class="switch">
+                      <input id="toggleDeckConfirmPower" type="checkbox" />
+                      <span class="switch-track"></span>
+                    </span>
+                    <span>Confirm Sleep / Restart / Shut Down</span>
+                  </label>
                 </div>
-                <span id="dsTargetHint" class="ds-slot-counter">Click any + slot to target · Drag to move</span>
-              </div>
-
-              <div class="ds-canvas-footer">
-                <div class="inline-actions">
-                  <div id="dsPageTabs" class="ds-pills"></div>
-                  <button id="dsBtnAddPage" class="ghost-btn" type="button">+ Page</button>
-                  <button id="dsBtnDelPage" class="ghost-btn danger hidden" type="button">Remove</button>
-                </div>
-                <span id="dsSlotCounter" class="ds-slot-counter">0 / 12 cells</span>
-              </div>
-
-              <!-- Compact Power Safety Bar -->
-              <div class="ds-safety-bar">
-                <label class="ds-check-label">
-                  <input id="toggleDeckPower" type="checkbox" />
-                  <span>Enable Power actions (Lock / Sleep / Shutdown)</span>
-                </label>
-                <label class="ds-check-label">
-                  <input id="toggleDeckConfirmPower" type="checkbox" />
-                  <span>Confirm Shutdown &amp; Restart</span>
-                </label>
+                <span class="row-sub">Click or drag to add · Drop on tile to swap · Drag off grid to remove · Drag corner to resize</span>
               </div>
             </div>
 
-            <!-- RIGHT PANE: TABBED LIBRARY OR TILE INSPECTOR -->
-            <div class="ds-right-pane">
-              <!-- Library Mode -->
-              <div id="dsLibraryWrap" class="ds-panel-card">
+            <aside class="card ds-library" aria-label="Deck Library">
+              <div class="ds-lib-head">
+                <div class="ds-search-wrap">
+                  <input id="dsLibSearch" class="glass-input ds-search-input" type="search" placeholder="Search controls, apps, shortcuts, links…" autocomplete="off" />
+                </div>
                 <div class="ds-lib-tabs" role="tablist">
-                  <button type="button" class="ds-tab-btn active" data-ds-tab="widgets">System</button>
+                  <button type="button" class="ds-tab-btn active" data-ds-tab="controls">Controls</button>
                   <button type="button" class="ds-tab-btn" data-ds-tab="apps">Apps</button>
-                  <button type="button" class="ds-tab-btn" data-ds-tab="keys">Shortcuts</button>
-                  <button type="button" class="ds-tab-btn" data-ds-tab="links">Links</button>
-                </div>
-
-                <!-- Tab 1: Sliders, Popups & All System Activities -->
-                <div id="dsTabWidgets" class="ds-tab-body">
-                  <div class="ds-apps-head">
-                    <input id="dsWidgetsSearch" class="glass-input" type="text" placeholder="Filter system presets (volume, battery, power, snap…)" autocomplete="off" />
-                  </div>
-                  <div id="dsWidgetsList"></div>
-                </div>
-
-                <!-- Tab 2: MacDock-Style Installed Windows Apps with Real Icons -->
-                <div id="dsTabApps" class="ds-tab-body hidden">
-                  <div class="ds-apps-head">
-                    <input id="dsAppsSearch" class="glass-input" type="text" placeholder="Search installed apps…" autocomplete="off" />
-                    <button id="dsBtnRefreshApps" class="secondary-btn sm" type="button" title="Rescan Start Menu apps">↻</button>
-                  </div>
-                  <div id="dsAppsList" class="ds-apps-list"></div>
-                </div>
-
-                <!-- Tab 3: Physical Keyboard Shortcut Recorder + Multi-Step Macro -->
-                <div id="dsTabKeys" class="ds-tab-body hidden">
-                  <div class="ds-group-label">RECORD KEYBOARD SHORTCUT</div>
-                  <div id="dsKeyRecorderBox" class="ds-rec-box" tabindex="0"></div>
-                  <div class="ds-inline-form">
-                    <input id="dsKeyName" class="glass-input" type="text" placeholder="Button label (e.g. Mute Discord)" autocomplete="off" />
-                    <button id="dsBtnAddShortcut" class="primary-btn sm" type="button">+ Add</button>
-                  </div>
-
-                  <div class="ds-group-label" style="margin-top:14px;">QUICK SHORTCUTS</div>
-                  <div id="dsKeyPresets" class="ds-chip-wrap"></div>
-
-                  <div class="ds-group-label" style="margin-top:14px;">MULTI-STEP MACRO</div>
-                  <input id="dsMacroName" class="glass-input" type="text" placeholder="Macro label (e.g. Focus Mode)" autocomplete="off" style="margin-bottom:6px;" />
-                  <input id="dsMacroSteps" class="glass-input mono-num" type="text" placeholder="brightness:65; dnd; night_light; open_app:code" autocomplete="off" spellcheck="false" style="margin-bottom:8px;" />
-                  <button id="dsBtnAddMacro" class="secondary-btn sm full-w" type="button">+ Add Multi-Step Macro</button>
-                </div>
-
-                <!-- Tab 4: Website Links, Folders, Commands & Webhooks -->
-                <div id="dsTabLinks" class="ds-tab-body hidden">
-                  <div class="ds-group-label">QUICK LINKS</div>
-                  <div id="dsLinkPresets" class="ds-chip-wrap"></div>
-
-                  <div class="ds-group-label" style="margin-top:14px;">CUSTOM LINK / FOLDER / COMMAND</div>
-                  <select id="dsLinkKind" class="glass-select full-w" style="margin-bottom:6px;">
-                    <option value="open_website">Website URL</option>
-                    <option value="open_folder">Windows Folder Path</option>
-                    <option value="custom_command">Shell / PowerShell Command</option>
-                    <option value="custom_webhook">HTTP Webhook (LAN / API)</option>
-                  </select>
-                  <input id="dsLinkName" class="glass-input" type="text" placeholder="Button label" autocomplete="off" style="margin-bottom:6px;" />
-                  <input id="dsLinkTarget" class="glass-input mono-num" type="text" placeholder="https://... or C:\Path or command" autocomplete="off" spellcheck="false" style="margin-bottom:8px;" />
-                  <button id="dsBtnAddLink" class="primary-btn sm full-w" type="button">+ Add to Deck</button>
+                  <button type="button" class="ds-tab-btn" data-ds-tab="shortcuts">Shortcuts</button>
+                  <button type="button" class="ds-tab-btn" data-ds-tab="links">Links &amp; Files</button>
                 </div>
               </div>
+              <div id="dsLibBody" class="ds-lib-body"></div>
+            </aside>
+          </div>
 
-              <!-- Tile Inspector Mode (Zero Color Picker — Pure Monochrome) -->
-              <div id="dsInspectorWrap" class="ds-panel-card hidden">
-                <div class="card-head" style="margin-bottom:10px;">
-                  <button id="dsBtnBackLib" class="ghost-btn" type="button">← Library</button>
-                  <span id="dsInspActionBadge" class="micro-pill">ACTION</span>
-                </div>
-
-                <div class="field-group">
-                  <label class="field-label" for="dsInspName">Label</label>
-                  <input id="dsInspName" class="glass-input" type="text" autocomplete="off" />
-                </div>
-
-                <div id="dsInspSizeRow" class="field-group">
-                  <span class="field-label">Tile Footprint</span>
-                  <div class="segmented" role="group">
-                    <button class="seg-btn active" data-ds-size="1x1" type="button">1×1 Square</button>
-                    <button class="seg-btn" data-ds-size="2x1" type="button">2×1 Wide</button>
-                    <button class="seg-btn" data-ds-size="1x2" type="button">1×2 Tall</button>
-                  </div>
-                </div>
-
-                <div id="dsInspSliderLayoutRow" class="field-group hidden">
-                  <span class="field-label">Slider Orientation &amp; Size</span>
-                  <div class="segmented" role="group">
-                    <button class="seg-btn" data-ds-slider-size="2x1" type="button">Horiz 2×1</button>
-                    <button class="seg-btn" data-ds-slider-size="4x1" type="button">Full 4×1</button>
-                    <button class="seg-btn" data-ds-slider-size="1x2" type="button">Vert 1×2</button>
-                    <button class="seg-btn" data-ds-slider-size="1x3" type="button">Tall 1×3</button>
-                  </div>
-                </div>
-
-                <div id="dsInspTargetRow" class="field-group">
-                  <label class="field-label" for="dsInspTarget">Target</label>
-                  <input id="dsInspTarget" class="glass-input mono-num" type="text" autocomplete="off" spellcheck="false" />
-                </div>
-
-                <div id="dsInspRecWrap" class="field-group hidden">
-                  <span class="field-label">Recorded Key Combo (Click to Re-Record)</span>
-                  <div id="dsInspRecorderBox" class="ds-rec-box" tabindex="0"></div>
-                </div>
-
-                <div class="field-group">
-                  <span class="field-label">Monochrome Icon</span>
-                  <div id="dsInspIconPicker" class="ds-ico-grid"></div>
-                </div>
-
-                <div class="ds-insp-actions">
-                  <button id="dsBtnInspSave" class="primary-btn sm" type="button">Save Changes</button>
-                  <button id="dsBtnInspTest" class="secondary-btn sm" type="button">Test on PC</button>
-                  <button id="dsBtnInspDup" class="secondary-btn sm" type="button">Duplicate</button>
-                  <button id="dsBtnInspDel" class="ghost-btn danger" type="button">Delete</button>
-                </div>
-              </div>
-            </div>
+          <div id="dsTilePopover" class="card ds-popover hidden" role="dialog" aria-label="Edit Tile"></div>
+          <div id="dsCtxMenu" class="card ds-ctx-menu hidden" role="menu"></div>
+          <div id="dsDragGhost" class="ds-drag-ghost hidden"></div>
+          <div id="dsModalBackdrop" class="ds-modal-backdrop hidden">
+            <div id="dsModalBox" class="card ds-modal" role="dialog" aria-modal="true"></div>
           </div>
 
           <!-- Collapsible Auto-Context Engine Drawer -->

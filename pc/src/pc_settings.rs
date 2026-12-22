@@ -8,6 +8,14 @@ use std::process::Command;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MacroStep {
+    pub kind: String, // "control" | "hotkey" | "open_app" | "open_website" | "custom_command" | "delay"
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeckButton {
     pub id: String,
     pub name: String,
@@ -16,7 +24,7 @@ pub struct DeckButton {
     #[serde(default = "default_btn_color")]
     pub color: String,
     #[serde(default = "default_btn_size")]
-    pub size: String, // "1x1" | "2x1" | "1x2" | "1x3" | "4x1"
+    pub size: String, // "1x1" | "2x1" | "1x2" | "1x3" | "2x2" | "3x1" | "4x1"
     pub action: String,
     #[serde(default)]
     pub target: String,
@@ -24,6 +32,12 @@ pub struct DeckButton {
     pub col: i32, // 0..3 (-1 = auto-place)
     #[serde(default = "default_grid_pos")]
     pub row: i32, // 0..2 (-1 = auto-place)
+    #[serde(default)]
+    pub icon_data_url: String,
+    #[serde(default)]
+    pub steps: Vec<MacroStep>,
+    #[serde(default)]
+    pub link_type: String,
 }
 
 fn default_grid_pos() -> i32 {
@@ -36,6 +50,8 @@ pub struct DeckPage {
     pub name: String,
     #[serde(default)]
     pub buttons: Vec<DeckButton>,
+    #[serde(default)]
+    pub grid_cols: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -78,6 +94,9 @@ fn mk_btn(
         target: target.into(),
         col,
         row,
+        icon_data_url: String::new(),
+        steps: Vec::new(),
+        link_type: String::new(),
     }
 }
 
@@ -89,17 +108,19 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
             pages: vec![DeckPage {
                 id: "page-general-1".into(),
                 name: "Page 1".into(),
+                grid_cols: 8,
                 buttons: vec![
-                    mk_btn("w-bright", "Brightness", "sun", "2x1", "widget_brightness", "", 0, 0),
-                    mk_btn("w-vol", "Master Volume", "vol", "2x1", "widget_volume", "", 2, 0),
-                    mk_btn("btn-g1", "Displays", "monitor", "1x1", "display_mode", "", 0, 1),
-                    mk_btn("btn-g2", "Windows", "windows", "1x1", "open_windows", "", 1, 1),
-                    mk_btn("btn-g3", "Clipboard", "clipboard", "1x1", "open_clipboard", "", 2, 1),
-                    mk_btn("btn-g4", "Mic Mute", "mic", "1x1", "mic_mute", "", 3, 1),
-                    mk_btn("btn-g5", "Show Desktop", "desktop", "1x1", "show_desktop", "", 0, 2),
-                    mk_btn("btn-g6", "Screen Snip", "camera", "1x1", "screen_snip", "", 1, 2),
-                    mk_btn("btn-g7", "Night Light", "moon", "1x1", "night_light", "", 2, 2),
-                    mk_btn("btn-g8", "Lock PC", "lock", "1x1", "lock", "", 3, 2),
+                    mk_btn("w-bright", "Brightness", "sun", "4x1", "widget_brightness", "", 0, 0),
+                    mk_btn("w-vol", "Master Volume", "vol", "4x1", "widget_volume", "", 4, 0),
+                    mk_btn("btn-g1", "Displays", "monitor", "2x1", "display_mode", "", 0, 1),
+                    mk_btn("btn-g2", "Windows", "windows", "2x1", "open_windows", "", 2, 1),
+                    mk_btn("btn-g3", "Clipboard", "clipboard", "2x1", "open_clipboard", "", 4, 1),
+                    mk_btn("btn-g4", "Mic", "mic", "1x1", "mic_mute", "", 6, 1),
+                    mk_btn("btn-g9", "Mute", "vol_mute", "1x1", "mute_audio", "", 7, 1),
+                    mk_btn("btn-g5", "Desktop", "desktop", "2x1", "show_desktop", "", 0, 2),
+                    mk_btn("btn-g6", "Snip", "camera", "2x1", "screen_snip", "", 2, 2),
+                    mk_btn("btn-g7", "Night Light", "moon", "2x1", "night_light", "", 4, 2),
+                    mk_btn("btn-g8", "Lock PC", "lock", "2x1", "lock", "", 6, 2),
                 ],
             }],
         },
@@ -109,16 +130,18 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
             pages: vec![DeckPage {
                 id: "page-study-1".into(),
                 name: "Page 1".into(),
+                grid_cols: 8,
                 buttons: vec![
-                    mk_btn("w-s-bright", "Brightness", "sun", "2x1", "widget_brightness", "", 0, 0),
-                    mk_btn("w-s-vol", "Master Volume", "vol", "2x1", "widget_volume", "", 2, 0),
-                    mk_btn("btn-s1", "Mic Mute", "mic", "1x1", "mic_mute", "", 0, 1),
+                    mk_btn("w-s-bright", "Brightness", "sun", "4x1", "widget_brightness", "", 0, 0),
+                    mk_btn("w-s-vol", "Master Volume", "vol", "4x1", "widget_volume", "", 4, 0),
+                    mk_btn("btn-s1", "Mic", "mic", "1x1", "mic_mute", "", 0, 1),
                     mk_btn("btn-s2", "DND", "bell_off", "1x1", "dnd_toggle", "", 1, 1),
-                    mk_btn("btn-s3", "GitHub", "globe", "2x1", "open_website", "https://github.com", 2, 1),
-                    mk_btn("btn-s4", "Terminal", "terminal", "1x1", "terminal", "", 0, 2),
-                    mk_btn("btn-s5", "Explorer", "folder", "1x1", "file_explorer", "", 1, 2),
-                    mk_btn("btn-s6", "Screen Snip", "camera", "1x1", "screen_snip", "", 2, 2),
-                    mk_btn("btn-s7", "Battery Saver", "battery_saver", "1x1", "power_saver", "", 3, 2),
+                    mk_btn("btn-s8", "Play", "play", "2x1", "media_play_pause", "", 2, 1),
+                    mk_btn("btn-s3", "GitHub", "globe", "4x1", "open_website", "https://github.com", 4, 1),
+                    mk_btn("btn-s4", "Terminal", "terminal", "2x1", "terminal", "", 0, 2),
+                    mk_btn("btn-s5", "Explorer", "folder", "2x1", "file_explorer", "", 2, 2),
+                    mk_btn("btn-s6", "Snip", "camera", "2x1", "screen_snip", "", 4, 2),
+                    mk_btn("btn-s7", "Battery", "battery_saver", "2x1", "power_saver", "", 6, 2),
                 ],
             }],
         },
@@ -128,16 +151,19 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
             pages: vec![DeckPage {
                 id: "page-gaming-1".into(),
                 name: "Page 1".into(),
+                grid_cols: 8,
                 buttons: vec![
-                    mk_btn("w-gm-vol", "Master Volume", "vol", "1x3", "widget_volume", "", 3, 0),
+                    mk_btn("w-gm-vol", "Volume", "vol", "2x3", "widget_volume", "", 6, 0),
                     mk_btn("btn-gm1", "Mic Mute", "mic", "2x1", "mic_mute", "", 0, 0),
-                    mk_btn("btn-gm2", "High Perf", "battery_perf", "1x1", "power_performance", "", 2, 0),
-                    mk_btn("btn-gm3", "Audio Out", "headphones", "1x1", "audio_cycle", "", 0, 1),
-                    mk_btn("btn-gm4", "Play / Pause", "play", "1x1", "media_play_pause", "", 1, 1),
-                    mk_btn("btn-gm5", "Next Track", "skip_next", "1x1", "media_next", "", 2, 1),
-                    mk_btn("btn-gm6", "DND", "bell_off", "1x1", "dnd_toggle", "", 0, 2),
-                    mk_btn("btn-gm7", "Screen Snip", "camera", "1x1", "screen_snip", "", 1, 2),
-                    mk_btn("btn-gm8", "Task Mgr", "activity", "1x1", "task_manager", "", 2, 2),
+                    mk_btn("btn-gm2", "High Perf", "battery_perf", "2x1", "power_performance", "", 2, 0),
+                    mk_btn("btn-gm3", "Audio Out", "headphones", "2x1", "audio_cycle", "", 4, 0),
+                    mk_btn("btn-gm9", "Prev", "skip_prev", "1x1", "media_prev", "", 0, 1),
+                    mk_btn("btn-gm4", "Play", "play", "2x1", "media_play_pause", "", 1, 1),
+                    mk_btn("btn-gm5", "Next", "skip_next", "1x1", "media_next", "", 3, 1),
+                    mk_btn("btn-gm10", "Mute", "vol_mute", "2x1", "mute_audio", "", 4, 1),
+                    mk_btn("btn-gm6", "DND", "bell_off", "2x1", "dnd_toggle", "", 0, 2),
+                    mk_btn("btn-gm7", "Snip", "camera", "2x1", "screen_snip", "", 2, 2),
+                    mk_btn("btn-gm8", "Task Mgr", "activity", "2x1", "task_manager", "", 4, 2),
                 ],
             }],
         },
@@ -515,11 +541,18 @@ pub fn open_data_folder() {
     let _ = Command::new("explorer.exe").arg(dir).spawn();
 }
 
-/// Launches an application or executable on Windows.
+/// Launches an application, Store AppUserModelID (`shell:AppsFolder\<id>`), .lnk, or .exe on Windows.
 pub fn open_windows_app(target: &str) -> Result<(), String> {
     let clean = target.trim();
     if clean.is_empty() {
         return Err("No application path or command configured".into());
+    }
+    if clean.to_lowercase().starts_with(r"shell:appsfolder\") {
+        return Command::new("explorer.exe")
+            .arg(clean)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch Store/Start app '{clean}': {e}"));
     }
     Command::new("cmd")
         .args(["/C", "start", "", clean])
@@ -527,6 +560,20 @@ pub fn open_windows_app(target: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Failed to launch '{clean}': {e}"))
+}
+
+/// Opens a file with its default Windows handler.
+pub fn open_windows_file(path: &str) -> Result<(), String> {
+    let clean = path.trim();
+    if clean.is_empty() {
+        return Err("No file path configured".into());
+    }
+    Command::new("cmd")
+        .args(["/C", "start", "", clean])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to open file '{clean}': {e}"))
 }
 
 /// Opens a folder path in Windows Explorer.

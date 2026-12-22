@@ -59,6 +59,7 @@ data class DeckButtonInfo(
     val target: String = "",
     val col: Int = -1,
     val row: Int = -1,
+    val iconDataUrl: String = "",
 )
 
 data class DeckPageInfo(
@@ -220,6 +221,12 @@ data class SolenneUiState(
     val lyricsLoading: Boolean = false,
     val volume: Int = 50,
     val isMuted: Boolean = false,
+    val micMuted: Boolean = false,
+    val nightLightOn: Boolean = false,
+    val dndOn: Boolean = false,
+    val darkModeOn: Boolean = true,
+    val pcLocked: Boolean = false,
+    val pcIdleSec: Int = 0,
     val clockOffsetMs: Long = 0L,
     val deckActiveProfile: String = "Music",
     val deckProfiles: List<DeckProfileInfo> = emptyList(),
@@ -775,6 +782,24 @@ class SolenneClient(
                 val muted = obj.optBoolean("muted", false)
                 _state.update { it.copy(volume = master, isMuted = muted) }
             }
+            "system_toggles" -> {
+                val micMuted = obj.optBoolean("mic_muted", false)
+                val nightLight = obj.optBoolean("night_light", false)
+                val dnd = obj.optBoolean("dnd", false)
+                val darkMode = obj.optBoolean("dark_mode", true)
+                val pcLocked = obj.optBoolean("pc_locked", false)
+                val pcIdleSec = obj.optInt("pc_idle_sec", 0).coerceAtLeast(0)
+                _state.update {
+                    it.copy(
+                        micMuted = micMuted,
+                        nightLightOn = nightLight,
+                        dndOn = dnd,
+                        darkModeOn = darkMode,
+                        pcLocked = pcLocked,
+                        pcIdleSec = pcIdleSec,
+                    )
+                }
+            }
             "audio_mixer" -> {
                 val arr = obj.optJSONArray("sessions")
                 val list = mutableListOf<AppAudioSessionInfo>()
@@ -826,6 +851,7 @@ class SolenneClient(
                                                 target = bObj.optString("target"),
                                                 col = bObj.optInt("col", -1),
                                                 row = bObj.optInt("row", -1),
+                                                iconDataUrl = bObj.optString("icon_data_url", ""),
                                             ),
                                         )
                                     }
