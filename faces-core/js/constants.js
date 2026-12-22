@@ -130,27 +130,30 @@ SFM.BUILTIN_FONTS = [
     ]
   },
   {
-    id: "sf_pro", name: "SF Pro Display", family: "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif",
-    tag: "System Sans · 6 Weights", source: "system",
+    id: "sf_pro", name: "SF Pro Display", family: "'SF Pro Display', -apple-system, BlinkMacSystemFont, sans-serif",
+    tag: "Local · 6 Weights", source: "local",
     variants: [
-      { id: "300", label: "Light", weight: 300, style: "normal" },
       { id: "400", label: "Regular", weight: 400, style: "normal" },
       { id: "500", label: "Medium", weight: 500, style: "normal" },
       { id: "600", label: "Semibold", weight: 600, style: "normal" },
       { id: "700", label: "Bold", weight: 700, style: "normal" },
+      { id: "800", label: "Heavy", weight: 800, style: "normal" },
       { id: "900", label: "Black", weight: 900, style: "normal" }
     ]
   },
   {
-    id: "google_sans", name: "Google Sans Flex", family: "'Plus Jakarta Sans', 'Inter', sans-serif",
-    tag: "Google · 6 Weights", source: "google",
+    id: "google_sans", name: "Google Sans Flex", family: "'Google Sans Flex', sans-serif",
+    tag: "Local · 9 Weights", source: "local",
     variants: [
+      { id: "100", label: "Thin", weight: 100, style: "normal" },
+      { id: "200", label: "ExtraLight", weight: 200, style: "normal" },
       { id: "300", label: "Light", weight: 300, style: "normal" },
       { id: "400", label: "Regular", weight: 400, style: "normal" },
       { id: "500", label: "Medium", weight: 500, style: "normal" },
       { id: "600", label: "Semibold", weight: 600, style: "normal" },
       { id: "700", label: "Bold", weight: 700, style: "normal" },
-      { id: "800", label: "ExtraBold", weight: 800, style: "normal" }
+      { id: "800", label: "ExtraBold", weight: 800, style: "normal" },
+      { id: "900", label: "Black", weight: 900, style: "normal" }
     ]
   },
   {
@@ -229,28 +232,25 @@ SFM.BUILTIN_FONTS = [
     variants: [{ id: "400", label: "Regular", weight: 400, style: "normal" }]
   },
   {
-    id: "redaction_50", name: "Redaction 50", family: "'Cinzel', Georgia, serif", tag: "Google · Editorial", source: "google",
+    id: "redaction_50", name: "Redaction 50", family: "'Redaction 50', Georgia, serif", tag: "Local · Editorial", source: "local",
     variants: [
       { id: "400", label: "Regular", weight: 400, style: "normal" },
-      { id: "600", label: "Semibold", weight: 600, style: "normal" },
-      { id: "700", label: "Bold", weight: 700, style: "normal" },
-      { id: "900", label: "Black", weight: 900, style: "normal" }
+      { id: "400i", label: "Italic", weight: 400, style: "italic" },
+      { id: "700", label: "Bold", weight: 700, style: "normal" }
     ]
   },
   {
-    id: "ndot_57", name: "Ndot 57", family: "'Space Mono', monospace", tag: "Google · Mono", source: "google",
+    id: "ndot_57", name: "Ndot 57", family: "'Ndot 57', monospace", tag: "Local · Dot Matrix", source: "local",
     variants: [
-      { id: "400", label: "Regular", weight: 400, style: "normal" },
-      { id: "700", label: "Bold", weight: 700, style: "normal" },
-      { id: "400i", label: "Italic", weight: 400, style: "italic" }
+      { id: "400", label: "Regular", weight: 400, style: "normal" }
     ]
   },
   {
-    id: "anton", name: "Anton", family: "'Anton', sans-serif", tag: "Google · Condensed", source: "google",
+    id: "anton", name: "Anton", family: "'Anton', sans-serif", tag: "Local · Condensed", source: "local",
     variants: [{ id: "400", label: "Regular", weight: 400, style: "normal" }]
   },
   {
-    id: "lobster", name: "Lobster", family: "'Lobster', cursive", tag: "Google · Script", source: "google",
+    id: "lobster", name: "Lobster", family: "'Lobster', cursive", tag: "Local · Script", source: "local",
     variants: [{ id: "400", label: "Regular", weight: 400, style: "normal" }]
   }
 ];

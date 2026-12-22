@@ -405,24 +405,8 @@ function WeatherSkyShader({ hour = 14, weather = "clear", speed = 1 }) {
     }
   });
 
-  // Live Open-Meteo fallback (supports ?lat=...&lon=... params)
-  const qp = new URLSearchParams(window.location.search);
-  const lat = Number(qp.get('lat')) || 18.5204;
-  const lon = Number(qp.get('lon')) || 73.8567;
-  function fetchLiveWeather() {
-    if (manualWeather) return;
-    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=weather_code`)
-      .then(r => r.json()).then(d => {
-        const mapped = mapWmoCode(d?.current?.weather_code);
-        if (!mapped) return;
-        curWeather = mapped;
-        if (wSel) wSel.value = curWeather;
-        if (wSt) wSt.textContent = 'Live Weather';
-        remount();
-      }).catch(() => {});
-  }
-  fetchLiveWeather();
-  setInterval(fetchLiveWeather, 15 * 60 * 1000);
+  // Offline-first: weather is supplied by the Solenne app via postMessage({ type: 'solenne:weather' }).
+  // No outbound network requests are made from the scene itself.
   
 </script>
 </body>
