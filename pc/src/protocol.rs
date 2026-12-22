@@ -187,6 +187,12 @@ pub enum ServerMessage {
     NotificationFeed {
         items: Vec<NotificationItem>,
     },
+    FacesDeckAssetChunk {
+        asset_hash: String,
+        chunk_index: usize,
+        total_chunks: usize,
+        data: String,
+    },
     FacesDeckSync {
         faces_json: String,
     },
@@ -226,6 +232,109 @@ fn default_device_name() -> String {
     "Android".to_string()
 }
 
+/// Split large inline media fields (> 32 KiB) in `faces_json` into hash-addressed
+/// `FacesDeckAssetChunk` messages (48 KiB each) followed by a compact `FacesDeckSync`.
+/// Small decks without large media produce a single `FacesDeckSync` message unchanged.
+pub fn build_faces_deck_messages(faces_json: &str) -> Vec<ServerMessage> {
+    use sha2::{Digest, Sha256};
+    const INLINE_THRESHOLD: usize = 32 * 1024;
+    const CHUNK_SIZE: usize = 48 * 1024;
+
+    let Ok(mut val) = serde_json::from_str::<Value>(faces_json) else {
+        return vec![ServerMessage::FacesDeckSync {
+            faces_json: faces_json.to_string(),
+        }];
+    };
+
+    let mut extracted: Vec<(String, String)> = Vec::new();
+    let mut seen_hashes = std::collections::HashSet::<String>::new();
+
+    fn hash_payload(s: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(s.as_bytes());
+        hex::encode(&hasher.finalize()[..16])
+    }
+
+    fn extract_large_strings(
+        v: &mut Value,
+        threshold: usize,
+        seen: &mut std::collections::HashSet<String>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        match v {
+            Value::Object(map) => {
+                for key in ["dataUrl", "thumbnailDataUrl", "thumbnailLandscapeDataUrl"] {
+                    if let Some(Value::String(s)) = map.get_mut(key) {
+                        if s.len() > threshold && !s.starts_with("asset_ref:") {
+                            let hash = hash_payload(s);
+                            let payload = std::mem::take(s);
+                            *s = format!("asset_ref:{hash}");
+                            if seen.insert(hash.clone()) {
+                                out.push((hash, payload));
+                            }
+                        }
+                    }
+                }
+                if let Some(Value::Object(files)) = map.get_mut("files") {
+                    for (_, fv) in files.iter_mut() {
+                        if let Value::String(s) = fv {
+                            if s.len() > threshold && !s.starts_with("asset_ref:") {
+                                let hash = hash_payload(s);
+                                let payload = std::mem::take(s);
+                                *s = format!("asset_ref:{hash}");
+                                if seen.insert(hash.clone()) {
+                                    out.push((hash, payload));
+                                }
+                            }
+                        }
+                    }
+                }
+                for (_, child) in map.iter_mut() {
+                    if matches!(child, Value::Object(_) | Value::Array(_)) {
+                        extract_large_strings(child, threshold, seen, out);
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for child in arr.iter_mut() {
+                    extract_large_strings(child, threshold, seen, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    extract_large_strings(&mut val, INLINE_THRESHOLD, &mut seen_hashes, &mut extracted);
+
+    if extracted.is_empty() {
+        return vec![ServerMessage::FacesDeckSync {
+            faces_json: faces_json.to_string(),
+        }];
+    }
+
+    let mut msgs = Vec::new();
+    for (asset_hash, payload) in extracted {
+        let bytes = payload.as_bytes();
+        let total_chunks = (bytes.len() + CHUNK_SIZE - 1) / CHUNK_SIZE;
+        for (idx, chunk) in bytes.chunks(CHUNK_SIZE).enumerate() {
+            if let Ok(chunk_str) = std::str::from_utf8(chunk) {
+                msgs.push(ServerMessage::FacesDeckAssetChunk {
+                    asset_hash: asset_hash.clone(),
+                    chunk_index: idx,
+                    total_chunks,
+                    data: chunk_str.to_string(),
+                });
+            }
+        }
+    }
+
+    let compact_json = serde_json::to_string(&val).unwrap_or_else(|_| faces_json.to_string());
+    msgs.push(ServerMessage::FacesDeckSync {
+        faces_json: compact_json,
+    });
+    msgs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +365,25 @@ mod tests {
                 value: Some(serde_json::json!(45000)),
             }
         );
+    }
+
+    #[test]
+    fn chunks_large_faces_deck_media_by_hash() {
+        let big = "A".repeat(70_000);
+        let deck = serde_json::json!([{
+            "id": "f1",
+            "name": "Big Face",
+            "background": { "dataUrl": big }
+        }])
+        .to_string();
+        let msgs = build_faces_deck_messages(&deck);
+        assert!(msgs.len() >= 3, "expected chunks + sync, got {}", msgs.len());
+        match msgs.last().unwrap() {
+            ServerMessage::FacesDeckSync { faces_json } => {
+                assert!(faces_json.contains("asset_ref:"));
+                assert!(faces_json.len() < 1024);
+            }
+            other => panic!("expected FacesDeckSync last, got {other:?}"),
+        }
     }
 }

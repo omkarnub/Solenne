@@ -1417,8 +1417,11 @@ async fn push_faces_to_phone(state: State<'_, AppState>, faces_json: String) -> 
     let count = serde_json::from_str::<Vec<serde_json::Value>>(&faces_json)
         .map(|v| v.len())
         .unwrap_or(0);
-    let msg = ServerMessage::FacesDeckSync { faces_json };
-    let receivers = state.broadcast_tx.send(msg).unwrap_or(0);
+    let msgs = crate::protocol::build_faces_deck_messages(&faces_json);
+    let mut receivers = 0usize;
+    for msg in msgs {
+        receivers = receivers.max(state.broadcast_tx.send(msg).unwrap_or(0));
+    }
     push_log(
         &state.logs,
         "info",

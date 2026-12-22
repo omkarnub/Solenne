@@ -535,8 +535,9 @@ where
     let deck_path = SecurityState::data_dir().join("faces_deck.json");
     if let Ok(faces_json) = std::fs::read_to_string(&deck_path) {
         if faces_json.trim().starts_with('[') {
-            let msg = ServerMessage::FacesDeckSync { faces_json };
-            ws.send(Message::Text(serde_json::to_string(&msg)?.into())).await?;
+            for msg in crate::protocol::build_faces_deck_messages(&faces_json) {
+                ws.send(Message::Text(serde_json::to_string(&msg)?.into())).await?;
+            }
         }
     }
     Ok(())

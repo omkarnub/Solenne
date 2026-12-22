@@ -447,6 +447,7 @@ SFM.Effects = (() => {
         html = `<div class="clk-text-run">${hHtml}${cHtml}${mHtml}${sHtml}</div>`;
         break;
       case "stacked_center":
+        innerEl.style.justifyContent = "center"; innerEl.style.textAlign = "center";
         html = `<div class="clk-text-run clk-stacked" style="text-align:center"><div>${hHtml}</div><div>${mHtml}</div>${layer.showSeconds ? `<div style="font-size:40%;opacity:0.75">${sHtml}</div>` : ""}</div>`;
         break;
       case "stacked_left":
@@ -487,6 +488,7 @@ SFM.Effects = (() => {
         html = `<div class="clk-text-run clk-split"><span>${hHtml}</span><span style="opacity:0.35">${cHtml}</span><span>${mHtml}</span></div>`;
         break;
       default:
+        innerEl.style.justifyContent = "center"; innerEl.style.textAlign = "center";
         html = `<div class="clk-text-run">${hHtml}${cHtml}${mHtml}${sHtml}</div>`;
     }
 

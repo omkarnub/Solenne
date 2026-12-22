@@ -935,9 +935,19 @@ class SolenneClient(
                 }
                 _state.update { it.copy(notifications = list) }
             }
+            "faces_deck_asset_chunk" -> {
+                val hash = obj.optString("asset_hash", "")
+                val idx = obj.optInt("chunk_index", -1)
+                val total = obj.optInt("total_chunks", 0)
+                val data = obj.optString("data", "")
+                if (hash.isNotEmpty() && idx >= 0 && total > 0) {
+                    receiveFacesAssetChunk(hash, idx, total, data)
+                }
+            }
             "faces_deck_sync" -> {
                 val raw = obj.optString("faces_json", "")
-                val items = parseFacesDeck(raw)
+                val hydrated = hydrateFacesDeckAssets(raw)
+                val items = parseFacesDeck(hydrated)
                 saveCachedFacesDeck(raw)
                 _state.update { it.copy(facesDeck = items) }
             }
@@ -1062,13 +1072,42 @@ class SolenneClient(
         }
     }
 
+    private val pendingAssetChunks = java.util.concurrent.ConcurrentHashMap<String, Array<String?>>()
+
+    private fun facesAssetsDir(): File = File(context.filesDir, "faces_assets").apply { mkdirs() }
+
+    private fun receiveFacesAssetChunk(hash: String, index: Int, total: Int, data: String) {
+        val slots = pendingAssetChunks.computeIfAbsent(hash) { arrayOfNulls(total) }
+        if (index in slots.indices) {
+            slots[index] = data
+        }
+        if (slots.all { it != null }) {
+            pendingAssetChunks.remove(hash)
+            val full = buildString {
+                for (part in slots) append(part)
+            }
+            runCatching { File(facesAssetsDir(), "$hash.txt").writeText(full) }
+        }
+    }
+
+    private fun hydrateFacesDeckAssets(raw: String): String {
+        if (!raw.contains("asset_ref:")) return raw
+        val dir = facesAssetsDir()
+        return Regex("asset_ref:([a-f0-9]{16,64})").replace(raw) { m ->
+            val hash = m.groupValues[1]
+            val f = File(dir, "$hash.txt")
+            if (f.exists()) runCatching { f.readText() }.getOrDefault(m.value) else m.value
+        }
+    }
+
     private fun facesDeckCacheFile(): File = File(context.filesDir, "faces_deck.json")
 
     private fun parseFacesDeck(raw: String): List<FaceDeckItem> {
         val items = mutableListOf<FaceDeckItem>()
         if (raw.isBlank()) return items
+        val hydrated = hydrateFacesDeckAssets(raw)
         runCatching {
-            val arr = org.json.JSONArray(raw)
+            val arr = org.json.JSONArray(hydrated)
             for (i in 0 until arr.length()) {
                 val f = arr.optJSONObject(i) ?: continue
                 items.add(

@@ -640,94 +640,9 @@
     screenEl.classList.toggle("tone-light", tone !== "dark");
   }
 
-  // Fetchers
-  async function fetchWikiMasterpiece() {
-    const candidates = WIKI_MASTERPIECES.filter(w => !seenKeys.has("w:" + w.slug));
-    const list = candidates.length ? candidates : WIKI_MASTERPIECES;
-    const pick = list[Math.floor(Math.random() * list.length)];
-    seenKeys.add("w:" + pick.slug);
-
-    const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${pick.slug}`);
-    if (!res.ok) throw new Error("Wiki HTTP " + res.status);
-    const data = await res.json();
-    const imgUrl = (data.thumbnail && data.thumbnail.source)
-      ? data.thumbnail.source.replace(/\/\d+px-/, "/1440px-")
-      : (data.originalimage && data.originalimage.source);
-    if (!imgUrl) throw new Error("No Wiki image");
-
-    return {
-      key: "w:" + pick.slug,
-      title: data.title.replace(/\s*\([^)]*\)\s*$/, ""),
-      artist: pick.artist,
-      year: pick.year,
-      museum: pick.museum,
-      url: imgUrl
-    };
-  }
-
-  async function fetchMetMasterpiece() {
-    const candidates = MET_HIGHLIGHT_IDS.filter(id => !seenKeys.has("m:" + id));
-    const list = candidates.length ? candidates : MET_HIGHLIGHT_IDS;
-    const id = list[Math.floor(Math.random() * list.length)];
-    seenKeys.add("m:" + id);
-
-    const res = await fetch(`https://collectionapi.metmuseum.org/public/collection/v1/objects/${id}`);
-    if (!res.ok) throw new Error("Met HTTP " + res.status);
-    const data = await res.json();
-    const imgUrl = data.primaryImageSmall || data.primaryImage;
-    if (!imgUrl) throw new Error("No Met image");
-
-    return {
-      key: "m:" + id,
-      title: data.title || "Untitled",
-      artist: data.artistDisplayName || data.culture || "Unknown Artist",
-      year: data.objectDate || "",
-      museum: "The Metropolitan Museum of Art",
-      url: imgUrl
-    };
-  }
-
-  async function fetchClevelandArtwork() {
-    if (clevelandPool.length < 3) {
-      const skip = Math.floor(Math.random() * 1400);
-      const res = await fetch(
-        `https://openaccess-api.clevelandart.org/api/artworks/?cc0=1&has_image=1&type=Painting&limit=18&skip=${skip}`
-      );
-      if (!res.ok) throw new Error("Cleveland HTTP " + res.status);
-      const data = await res.json();
-      const fresh = (data.data || []).filter(a => a.images && a.images.web && a.images.web.url);
-      // Shuffle fresh items
-      for (let i = fresh.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [fresh[i], fresh[j]] = [fresh[j], fresh[i]];
-      }
-      clevelandPool.push(...fresh);
-    }
-
-    const item = clevelandPool.pop();
-    if (!item) throw new Error("Empty Cleveland pool");
-    const creator = (item.creators && item.creators[0] && item.creators[0].description)
-      ? item.creators[0].description.replace(/\s*\([^)]*\)\s*/g, "").trim()
-      : (item.culture && item.culture[0]) || "Masterwork";
-
-    return {
-      key: "c:" + item.id,
-      title: item.title || "Untitled",
-      artist: creator,
-      year: item.creation_date || "",
-      museum: "Cleveland Museum of Art",
-      url: item.images.web.url
-    };
-  }
-
+  // Fully offline mode: cycle embedded gallery masterpieces (zero outbound API fetches).
   function pickFetcher() {
-    if (sourceMode === "masterpieces") return fetchWikiMasterpiece;
-    if (sourceMode === "cleveland") return fetchClevelandArtwork;
-    if (sourceMode === "met") return fetchMetMasterpiece;
-    const r = Math.random();
-    if (r < 0.48) return fetchWikiMasterpiece;
-    if (r < 0.76) return fetchMetMasterpiece;
-    return fetchClevelandArtwork;
+    return () => Promise.resolve(EMBEDDED_GALLERY[embeddedIdx % EMBEDDED_GALLERY.length]);
   }
 
   function loadImageIntoElement(el, url, ms = 6500) {
@@ -822,37 +737,9 @@
     } catch {}
   }
 
-  async function fetchNextArtwork(preferEmbedded = false) {
+  async function fetchNextArtwork() {
     if (isFetching) return;
-    if (preferEmbedded) {
-      await showEmbeddedNext();
-      return;
-    }
-
     isFetching = true;
-    nextBtn.classList.add("fetching");
-    nextBtn.textContent = "Loading…";
-
-    if (seenKeys.size > 40) seenKeys.clear();
-
-    const fetchers = [pickFetcher(), fetchWikiMasterpiece, fetchMetMasterpiece, fetchClevelandArtwork];
-    for (const fn of fetchers) {
-      try {
-        const art = await Promise.race([
-          fn(),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("API timeout")), 3500))
-        ]);
-        await displayArtwork(art, true);
-        isFetching = false;
-        nextBtn.classList.remove("fetching");
-        nextBtn.textContent = "Next ↻";
-        return;
-      } catch (e) {
-        // Current artwork stays visible; silently try next source or embedded fallback
-      }
-    }
-
-    // Guaranteed instant fallback: cycle embedded high-res masterpieces (zero black screen ever)
     await showEmbeddedNext();
     isFetching = false;
     nextBtn.classList.remove("fetching");
