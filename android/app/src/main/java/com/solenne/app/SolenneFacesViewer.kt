@@ -355,12 +355,11 @@ fun SolenneFacesPage(
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color.Black.copy(alpha = 0.52f))
                         .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
-                    val label = currentItem?.name.orEmpty()
                     Text(
-                        text = if (deck.size > 1) "$label  ·  ${safeIndex + 1} / ${deck.size}" else label,
-                        color = Color.White.copy(alpha = 0.9f),
+                        text = currentItem?.name.orEmpty(),
+                        color = Color.White.copy(alpha = 0.92f),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                     )

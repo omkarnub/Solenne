@@ -948,8 +948,11 @@ class SolenneClient(
                 val raw = obj.optString("faces_json", "")
                 val hydrated = hydrateFacesDeckAssets(raw)
                 val items = parseFacesDeck(hydrated)
-                saveCachedFacesDeck(raw)
-                _state.update { it.copy(facesDeck = items) }
+                // Persist loaded clock faces permanently on the phone unless the user clears them manually.
+                if (items.isNotEmpty()) {
+                    saveCachedFacesDeck(raw)
+                    _state.update { it.copy(facesDeck = items) }
+                }
             }
             "artwork_thumb" -> {
                 val trackId = obj.optString("track_id")

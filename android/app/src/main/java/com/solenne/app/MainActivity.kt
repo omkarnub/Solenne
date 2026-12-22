@@ -1041,11 +1041,11 @@ fun MusicScreen(
             }
         }
 
-        // Pure-black OLED/Desk Burn-In Night Clock Mode (fades in when paused >= 12s or PC stopped/off)
+        // Pure-black OLED/Desk Burn-In Night Clock Mode (smoothly fades in when paused or PC stopped/off)
         androidx.compose.animation.AnimatedVisibility(
             visible = showNightClock,
-            enter = fadeIn(tween(650, easing = AppleFluidEasing)),
-            exit = fadeOut(tween(320, easing = AppleFluidEasing)),
+            enter = fadeIn(tween(720, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(340, easing = AppleFluidEasing)),
             modifier = Modifier.fillMaxSize(),
         ) {
             DeskNightClockOverlay(
