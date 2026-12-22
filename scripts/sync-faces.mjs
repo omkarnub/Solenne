@@ -1,0 +1,106 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const CORE = path.join(ROOT, "faces-core");
+const PC_OUT = path.join(ROOT, "pc", "frontend", "face-studio");
+const ANDROID_OUT = path.join(ROOT, "android", "app", "src", "main", "assets", "face-viewer");
+
+const checkOnly = process.argv.includes("--check");
+
+const SHARED_DIRS = ["css", "js", "fonts", "bgs", "presets"];
+const PC_FILES = ["index.html"];
+const ANDROID_FILES = ["viewer.html"];
+const ANDROID_SKIP_JS = new Set(["app.js", "presets.js"]);
+
+function sha256(filePath) {
+  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+}
+
+function listFiles(dir, base = dir) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listFiles(full, base));
+    else out.push(path.relative(base, full).replace(/\\/g, "/"));
+  }
+  return out.sort();
+}
+
+function buildManifest(target) {
+  const entries = [];
+  for (const dir of SHARED_DIRS) {
+    if (target === "android" && dir === "presets") continue;
+    const srcDir = path.join(CORE, dir);
+    for (const rel of listFiles(srcDir)) {
+      if (target === "android" && dir === "js" && ANDROID_SKIP_JS.has(rel)) continue;
+      entries.push(`${dir}/${rel}`);
+    }
+  }
+  const extraFiles = target === "pc" ? PC_FILES : ANDROID_FILES;
+  for (const f of extraFiles) {
+    if (fs.existsSync(path.join(CORE, f))) entries.push(f);
+  }
+  return entries.sort();
+}
+
+function syncOrCheck(target, outRoot) {
+  const manifest = buildManifest(target);
+  const expectedSet = new Set(manifest);
+  const diffs = [];
+
+  for (const rel of manifest) {
+    const src = path.join(CORE, rel);
+    const dst = path.join(outRoot, rel);
+    if (!fs.existsSync(dst)) {
+      diffs.push({ kind: "missing", rel });
+      if (!checkOnly) {
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+      continue;
+    }
+    if (sha256(src) !== sha256(dst)) {
+      diffs.push({ kind: "modified", rel });
+      if (!checkOnly) {
+        fs.copyFileSync(src, dst);
+      }
+    }
+  }
+
+  // Remove stale extra files in managed dirs
+  for (const dir of [...SHARED_DIRS]) {
+    if (target === "android" && dir === "presets") continue;
+    const dstDir = path.join(outRoot, dir);
+    for (const rel of listFiles(dstDir)) {
+      const fullRel = `${dir}/${rel}`;
+      if (!expectedSet.has(fullRel)) {
+        diffs.push({ kind: "extra", rel: fullRel });
+        if (!checkOnly) fs.unlinkSync(path.join(outRoot, fullRel));
+      }
+    }
+  }
+
+  return diffs;
+}
+
+const pcDiffs = syncOrCheck("pc", PC_OUT);
+const androidDiffs = syncOrCheck("android", ANDROID_OUT);
+
+if (checkOnly) {
+  if (pcDiffs.length || androidDiffs.length) {
+    console.error("[sync-faces] DRIFT DETECTED:");
+    for (const d of pcDiffs) console.error(`  pc (${d.kind}): ${d.rel}`);
+    for (const d of androidDiffs) console.error(`  android (${d.kind}): ${d.rel}`);
+    console.error("Run: node scripts/sync-faces.mjs");
+    process.exit(1);
+  }
+  console.log("[sync-faces] OK — pc/frontend/face-studio and android face-viewer match faces-core.");
+} else {
+  console.log(`[sync-faces] Synced faces-core -> pc (${pcDiffs.length} updated) & android (${androidDiffs.length} updated).`);
+}

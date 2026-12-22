@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Solenne Face Viewer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Cinzel:wght@400;600;700;900&family=Inter:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400;1,700&family=Lobster&family=Outfit:wght@200;300;400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Space+Mono:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/studio.css" />
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #000000;
+      user-select: none; -webkit-user-select: none;
+    }
+    #viewerRoot {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #000000;
+      transition: opacity 0.22s ease;
+    }
+    #viewerRoot.switching {
+      opacity: 0;
+    }
+    #bgStage {
+      position: fixed; inset: 0; width: 100vw; height: 100vh;
+      overflow: hidden; z-index: 1;
+    }
+    /* Aspect-locked centered coordinate stage guarantees 1:1 layout match
+       across 16:9, 19.3:9, 19.5:9, 20:9, 21:9, and tablets with zero drift. */
+    #layersStage {
+      position: fixed;
+      left: 50%; top: 50%;
+      transform: translate(-50%, -50%);
+      overflow: visible;
+      z-index: 10;
+      isolation: isolate;
+      pointer-events: none;
+    }
+    #bgIframe, #bgImageMedia, #bgVideoMedia {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      border: 0; pointer-events: none;
+    }
+    .canvas-layer {
+      pointer-events: none !important;
+      cursor: default !important;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewerRoot">
+    <div id="bgStage">
+      <iframe id="bgIframe" class="bg-iframe" title="Face Background"></iframe>
+      <img id="bgImageMedia" class="bg-media hidden" alt="" draggable="false" />
+      <video id="bgVideoMedia" class="bg-media hidden" autoplay loop muted playsinline></video>
+      <div class="bg-ov bg-ov-warmth"></div>
+      <div class="bg-ov bg-ov-dim"></div>
+      <div class="bg-ov bg-ov-tint"></div>
+      <div class="bg-ov bg-ov-grad"></div>
+      <div class="bg-ov bg-ov-vignette"></div>
+      <div class="bg-ov bg-ov-grain"></div>
+      <div class="bg-ov bg-ov-progblur"></div>
+      <div class="bg-ov bg-ov-scanlines"></div>
+    </div>
+    <div id="layersStage"></div>
+  </div>
+
+  <script src="js/constants.js"></script>
+  <script src="js/zip.js"></script>
+  <script src="js/glass.js"></script>
+  <script src="js/effects.js"></script>
+  <script src="js/widgets.js"></script>
+  <script src="js/background.js"></script>
+  <script>
+    (function () {
+      const rootEl = document.getElementById("viewerRoot");
+      const bgStage = document.getElementById("bgStage");
+      const bgIframe = document.getElementById("bgIframe");
+      const layersStage = document.getElementById("layersStage");
+
+      let currentPreset = null;
+      let currentOrient = "portrait";
+      let tickTimer = null;
+      let lastBgKey = "";
+      let pendingWeatherCode = null;
+      let lastPresetId = "";
+
+      SFM.Background.init(bgStage, bgIframe, {});
+
+      function detectOrient() {
+        return window.innerWidth > window.innerHeight ? "landscape" : "portrait";
+      }
+
+      /* Fit the preset's exact reference aspect ratio centered inside the viewport
+         so every clock, date, and widget preserves exact relative alignment & spacing. */
+      function layoutStageAndComputeU(preset) {
+        const vw = window.innerWidth || 360;
+        const vh = window.innerHeight || 780;
+        const isLand = vw > vh;
+
+        const fr = (preset && preset.frame) || { width: 390, height: 844 };
+        const fw = Number(fr.width) || 390;
+        const fh = Number(fr.height) || 844;
+        const refW = isLand ? Math.max(fw, fh) : Math.min(fw, fh);
+        const refH = isLand ? Math.min(fw, fh) : Math.max(fw, fh);
+
+        // Uniform contain-fit with tiny 0.96 safety margin inside aspect-locked frame
+        const scale = Math.min(vw / refW, vh / refH);
+        const stageW = Math.round(refW * scale);
+        const stageH = Math.round(refH * scale);
+
+        layersStage.style.width = stageW + "px";
+        layersStage.style.height = stageH + "px";
+
+        const u = Math.min(stageW, stageH) / 100;
+        document.documentElement.style.setProperty("--u", u + "px");
+        return u;
+      }
+
+      function resolveBgEntryPath(bg) {
+        if (!bg) return "";
+        if (bg.entryPath && bg.entryPath.startsWith("bgs/")) return bg.entryPath;
+        if (bg.entryFile && bg.entryFile.startsWith("bgs/")) return bg.entryFile;
+        const raw = (bg.entryFile || bg.entryPath || "").replace(/^.*\//, "");
+        if (raw && /\.html?$/i.test(raw)) return "bgs/" + raw;
+        const name = (bg.displayName || "").toLowerCase();
+        if (name && Array.isArray(SFM.SAMPLE_BACKGROUNDS)) {
+          const hit = SFM.SAMPLE_BACKGROUNDS.find(
+            (s) => s.name.toLowerCase() === name || s.path.toLowerCase().includes(name.replace(/^\d+\s*[·\-]?\s*/, ""))
+          );
+          if (hit) return hit.path;
+        }
+        return bg.entryPath || bg.entryFile || "";
+      }
+
+      function renderLayers(now) {
+        if (!currentPreset) return;
+        const u = layoutStageAndComputeU(currentPreset);
+        const layout = (currentPreset.layouts && (currentPreset.layouts[currentOrient] || currentPreset.layouts.portrait)) || { layers: [] };
+        const layers = layout.layers || [];
+        const customFonts = currentPreset.customFonts || [];
+
+        layersStage.innerHTML = "";
+        for (const layer of layers) {
+          if (!layer || layer.visible === false) continue;
+          const l = Object.assign({}, layer);
+          if (l.type === "clock" && (l.layout === "center" || l.layout === "stacked_center")) {
+            l.align = "center";
+            if (Math.abs((l.x ?? 50) - 50) <= 3.5) l.x = 50;
+            if (Math.abs((l.y ?? 50) - 50) <= 3.5) l.y = 50;
+          }
+          const node = document.createElement("div");
+          node.className = "canvas-layer";
+          node.style.left = (l.x ?? 50) + "%";
+          node.style.top = (l.y ?? 50) + "%";
+          node.style.width = (l.w ?? 50) + "%";
+          node.style.height = (l.h ?? 15) + "%";
+          node.style.opacity = String(l.opacity ?? 1);
+          node.style.mixBlendMode = l.blendMode || "normal";
+          node.style.transform = `translate(-50%, -50%) rotate(${l.rotation || 0}deg)`;
+
+          const inner = document.createElement("div");
+          inner.className = l.type === "widget" ? "layer-inner widget-inner" : "layer-inner";
+          if (l.type === "clock" && (l.layout === "center" || l.layout === "stacked_center")) {
+            inner.style.justifyContent = "center";
+            inner.style.textAlign = "center";
+          }
+          node.appendChild(inner);
+          layersStage.appendChild(node);
+
+          try {
+            if (l.type === "clock") {
+              SFM.Effects.renderClockInto(inner, l, now, u, customFonts);
+            } else if (l.type === "date" || l.type === "text") {
+              SFM.Effects.renderTextOrDateInto(inner, l, now, u, customFonts);
+            } else if (l.type === "widget") {
+              SFM.Widgets.renderInto(inner, l, now, u, customFonts);
+            }
+          } catch (e) {
+            console.error("[SolenneViewer] layer render error:", l.type, e);
+          }
+        }
+      }
+
+      function pushWeatherToFrame() {
+        if (pendingWeatherCode == null || !bgIframe.contentWindow) return;
+        try {
+          bgIframe.contentWindow.postMessage({
+            type: "solenne:weather",
+            weatherCode: pendingWeatherCode
+          }, "*");
+        } catch (_) {}
+      }
+
+      function applyPresetNow(p) {
+        currentPreset = p;
+        currentOrient = detectOrient();
+        const u = layoutStageAndComputeU(p);
+
+        const bg = Object.assign({}, p.background || {});
+        const entry = resolveBgEntryPath(bg);
+        const bgKey = bg.sourceType === "media"
+          ? ("media:" + (bg.displayName || "") + ":" + (bg.dataUrl ? bg.dataUrl.length : 0))
+          : ("bg:" + entry);
+
+        const layout = (p.layouts && (p.layouts[currentOrient] || p.layouts.portrait)) || {};
+        if (bgKey !== lastBgKey) {
+          lastBgKey = bgKey;
+          const imgEl = document.getElementById("bgImageMedia");
+          const vidEl = document.getElementById("bgVideoMedia");
+          if (bg.sourceType === "media" && bg.dataUrl) {
+            bgIframe.onload = null;
+            bgIframe.src = "about:blank";
+            SFM.Background.load(bg);
+          } else if (entry) {
+            if (imgEl) { imgEl.classList.add("hidden"); imgEl.removeAttribute("src"); }
+            if (vidEl) { vidEl.classList.add("hidden"); vidEl.pause(); vidEl.removeAttribute("src"); }
+            bgIframe.style.display = "block";
+            bgIframe.removeAttribute("srcdoc");
+            bgIframe.onload = () => {
+              try {
+                const doc = bgIframe.contentDocument;
+                if (doc) {
+                  const st = doc.createElement("style");
+                  st.textContent =
+                    "html,body{margin:0!important;padding:0!important;width:100vw!important;height:100vh!important;overflow:hidden!important;background:#000!important;}" +
+                    "canvas,svg{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:cover!important;}" +
+                    ".hud,header.hud,.hud-group,.hud-brand,.hud-badge,#hudActiveName,.tlou-clock-block,.clock-block,.clock-card,.clock-layer,.l-clock,.mc-hud,#mcStatus,.mc-status,#clockRail,#plaqueToggle,#btnStartMenu,#btnEndMenu,#wHud,.theme-switch{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}";
+                  (doc.head || doc.documentElement).appendChild(st);
+                }
+              } catch (_) {}
+              pushWeatherToFrame();
+            };
+            // Replace iframe src cleanly so previous WebGL contexts unload immediately
+            bgIframe.src = encodeURI(entry);
+          } else {
+            bgIframe.onload = null;
+            bgIframe.src = "about:blank";
+            SFM.Background.load({ sourceType: "none" });
+          }
+        }
+        SFM.Background.applyTransformAndAdjust(
+          layout.bgTransform || SFM.defaultBgTransform(),
+          bg.adjust || SFM.defaultBgAdjust(),
+          bg.overlays || SFM.defaultBgOverlays(),
+          u
+        );
+
+        renderLayers(new Date());
+        if (tickTimer) clearInterval(tickTimer);
+        tickTimer = setInterval(() => renderLayers(new Date()), 1000);
+      }
+
+      window.renderFacePreset = function (presetJsonOrObj) {
+        try {
+          const p = typeof presetJsonOrObj === "string" ? JSON.parse(presetJsonOrObj) : presetJsonOrObj;
+          if (!p) return;
+          lastPresetId = p.id || "";
+          applyPresetNow(p);
+        } catch (err) {
+          console.error("[SolenneViewer] renderFacePreset error:", err);
+        }
+      };
+
+      window.setSolenneWeather = function (weatherCode) {
+        pendingWeatherCode = Number(weatherCode);
+        pushWeatherToFrame();
+      };
+
+      window.addEventListener("resize", () => {
+        if (!currentPreset) return;
+        currentOrient = detectOrient();
+        const u = layoutStageAndComputeU(currentPreset);
+        const layout = (currentPreset.layouts && (currentPreset.layouts[currentOrient] || currentPreset.layouts.portrait)) || {};
+        SFM.Background.applyTransformAndAdjust(
+          layout.bgTransform || SFM.defaultBgTransform(),
+          (currentPreset.background && currentPreset.background.adjust) || SFM.defaultBgAdjust(),
+          (currentPreset.background && currentPreset.background.overlays) || SFM.defaultBgOverlays(),
+          u
+        );
+        renderLayers(new Date());
+      });
+
+      window.__SOLENNE_VIEWER_READY__ = true;
+    })();
+  </script>
+</body>
+</html>
