@@ -33,7 +33,7 @@ const SWELL_GAIN = 2.8;
 const SWELL_WIDTH = 8;
 const INTRO_SECONDS = 2.6;
 const CAMERA_HEIGHT = 30;
-const QUALITY = { low: 56, medium: 84, high: 120 };
+const QUALITY = { low: 32, medium: 44, high: 64 };
 
 const VERTEX = `#version 300 es
 in vec2 aPosition;
@@ -42,7 +42,7 @@ void main() {
 }`;
 
 const FRAGMENT = `#version 300 es
-precision highp float;
+precision mediump float;
 uniform vec2 uResolution;
 uniform float uTime;
 uniform float uClock;
@@ -114,12 +114,25 @@ vec3 surface(vec2 xy) {
   return vec3(h, dx, dy);
 }
 
+float surfaceHeight(vec2 xy) {
+  vec2 freq = vec2(uWaveScale / 7.0, (uWaveScale * uWaveRatio) / 3.0);
+  vec4 tc = vec4(uTime / 0.130, uTime / 0.810, uTime / 0.200, uTime / 0.710);
+  float a = xy.x + tc.x;
+  float swellPhase = (xy.y + a) / 20.0 + tc.y;
+  float mx = a + uSwell * sin(swellPhase);
+  float crossPhase = xy.x / 23.0 + tc.w;
+  float my = xy.y - tc.z + uTurbulence * cos(crossPhase);
+  float rise = 1.0;
+  if (uIntro.z > 0.0) rise = mix(1.0, smoothstep(uIntro.y * 0.45, uIntro.y * 1.6, xy.x), uIntro.z);
+  return (sin(mx * freq.x) + sin(my * freq.y)) * (uAmplitude * rise) + uHeight;
+}
+
 float march(vec3 origin, vec3 dir) {
   float dist = 0.0;
-  for (int i = 0; i < 128; i++) {
+  for (int i = 0; i < 64; i++) {
     if (float(i) >= uSteps) break;
-    float gap = origin.z + dist * dir.z - surface(origin.xy + dist * dir.xy).x;
-    if (abs(gap) < 0.002 * dist + 0.01) break;
+    float gap = origin.z + dist * dir.z - surfaceHeight(origin.xy + dist * dir.xy);
+    if (abs(gap) < 0.012 * dist + 0.04) break;
     dist += uStride * gap;
     if (!(abs(dist) < FAR)) return FAR;
   }
@@ -281,14 +294,14 @@ function GradientWaves({
   brightness = 1,
   opacity = 1,
   grain = 0.2,
-  quality = 'medium',
+  quality = 'low',
   intro = true,
   mouseInteraction = true,
   parallaxStrength = 0.5,
   mouseStrength = 0.6,
   swellOnClick = true,
   paused = false,
-  dpr = 2,
+  dpr = 0.85,
   className = '',
   style
 }) {
@@ -349,7 +362,7 @@ function GradientWaves({
       depth: false,
       stencil: false,
       premultipliedAlpha: true,
-      powerPreference: 'high-performance'
+      powerPreference: 'low-power'
     });
     if (!gl) {
       canvas.remove();

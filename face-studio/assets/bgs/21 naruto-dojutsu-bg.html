@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script id="solenne-perf-shim">(function(){if(window.__SOLENNE_PERF__)return;window.__SOLENNE_PERF__=1;var r=window.requestAnimationFrame.bind(window),q=[],h=false;function flush(){while(q.length&&!document.hidden){var c=q.shift();r(c);}h=false;}document.addEventListener("visibilitychange",function(){if(!document.hidden&&q.length&&!h){h=true;r(flush);}});window.requestAnimationFrame=function(cb){if(document.hidden){q.push(cb);return 0;}return r(cb);};})();</script>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Solenne — Naruto: Sharingan &amp; Rinnegan</title>
+<style>
+  :root {
+    --bg: #050507;
+    --panel: rgba(14, 14, 18, 0.88);
+    --border: rgba(255, 255, 255, 0.1);
+    --accent: #d91c24;
+    --text: #f4f4f6;
+    --muted: #8e9099;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', system-ui, sans-serif;
+    overflow: hidden;
+    user-select: none;
+  }
+  .studio {
+    width: 100%; height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 14px;
+    background: radial-gradient(circle at 50% 35%, #14080a 0%, #070709 62%, #030304 100%);
+  }
+  .hud {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 7px 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    backdrop-filter: blur(12px);
+    z-index: 20;
+  }
+  .hud-group {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px;
+    background: rgba(255,255,255,0.04);
+    border-radius: 8px;
+  }
+  .btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+  .btn:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+  .btn.active { color: #fff; background: #b8151d; }
+  .btn.rinne-active { color: #120d1c; background: #c4b2e4; }
+  .btn.manga-active { color: #0a0a0a; background: #f2f2f2; }
+
+  .stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+  }
+  .phone-frame {
+    position: relative;
+    border-radius: 30px;
+    overflow: hidden;
+    border: 2.5px solid #222228;
+    box-shadow: 0 28px 80px rgba(0,0,0,0.88);
+    background: #040406;
+    cursor: pointer;
+    transition: width 0.28s cubic-bezier(0.22,1,0.36,1), height 0.28s cubic-bezier(0.22,1,0.36,1);
+  }
+  .phone-frame.portrait { height: min(79vh, 730px); aspect-ratio: 9 / 19; }
+  .phone-frame.landscape { width: min(92vw, 880px); aspect-ratio: 19 / 9; }
+
+  canvas#sceneCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Ultra-minimal PC Deck clock — zero boxes, zero pills */
+  .clock-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+  }
+  .phone-frame.portrait .clock-layer {
+    align-items: center;
+    justify-content: flex-start;
+    padding-top: 46px;
+  }
+  .phone-frame.landscape .clock-layer {
+    align-items: flex-start;
+    justify-content: center;
+    padding-left: 44px;
+  }
+  .clock-date {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.58);
+    margin-bottom: 4px;
+  }
+  .clock-row {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+  .clock-hm {
+    font-family: 'Big Shoulders Display', sans-serif;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+    font-size: clamp(64px, 8.8vw, 96px);
+    line-height: 0.88;
+    letter-spacing: 0.02em;
+    color: #f7f5f2;
+    text-shadow: 0 4px 24px rgba(0,0,0,0.65);
+  }
+  .clock-ss {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 14px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: #e02830;
+    opacity: 0.92;
+  }
+  .rinne-mode .clock-ss { color: #c7b5e8; }
+  .progress-track {
+    margin-top: 10px;
+    width: 112px;
+    height: 1.5px;
+    background: rgba(255,255,255,0.14);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: #e02830;
+    transition: width 0.2s linear;
+  }
+  .rinne-mode .progress-fill { background: #c7b5e8; }
+
+  /* Manga mode light-paper legibility without boxes */
+  .manga-mode .clock-date {
+    color: rgba(15,15,15,0.82);
+    text-shadow: 0 0 10px rgba(255,255,255,0.95), 0 0 4px rgba(255,255,255,0.95);
+  }
+  .manga-mode .clock-hm {
+    color: #0b0b0b;
+    text-shadow: 0 0 14px rgba(255,255,255,0.95), 0 0 4px rgba(255,255,255,0.95);
+  }
+  .manga-mode .clock-ss {
+    color: #b8151d;
+    text-shadow: 0 0 8px rgba(255,255,255,0.95);
+  }
+  .manga-mode .progress-track { background: rgba(0,0,0,0.22); }
+  .manga-mode .progress-fill { background: #0b0b0b; }
+</style>
+
+<style id="solenne-bg-only">
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    overflow: hidden !important;
+    background: #000 !important;
+  }
+  /* Hide all HUDs, toolbars, rails, clocks, dates, hints, plaques, and prompts */
+  .hud, .hud-group, .hud-brand, .studio-bar, .studio-controls,
+  #clockRail, .rail, .hint, #hintText, .stage-hint,
+  .clock-block, .clock-layer, .clock-card, .tlou-clock-block,
+  .l-clock, .mc-hud, .mc-status, .plaque, .scene-pill,
+  #clockCard, #clockLayer, #clockTime, #clockDate, #clockHM, #clockSec,
+  #tlouTime, #tlouDate, #tlouPrompt, #cafeTime, #cafeDate, #sceneLabel,
+  #ghibliTime, #ghibliDate, #mcDate, #mcTime, #mcStatus, #plaque,
+  #loaderVeil, .clock-progress-track, .lunar-bar, .refresh-bar {
+    display: none !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    visibility: hidden !important;
+  }
+  /* Full-bleed viewport: strip phone bezel, device frame, padding, border, shadow */
+  .studio, .studio-shell, .stage, #phoneFrame, #deviceFrame, .phone-frame, .device-frame, #screen, .screen {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+    min-width: 100vw !important;
+    min-height: 100vh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    aspect-ratio: auto !important;
+    transform: none !important;
+    gap: 0 !important;
+  }
+  canvas, #glCanvas, #fxCanvas, #sceneCanvas, #pixelCanvas, #polishCanvas,
+  #mcCanvas, #fgCanvas, #pathsScene, #shigScene, .art-stage {
+    width: 100% !important;
+    height: 100% !important;
+  }
+</style>
+
+</head>
+<body>
+<div class="studio">
+  <div class="hud">
+    <div class="hud-group" id="eyeGroup">
+      <button class="btn active" data-eye="sharingan">3-Tomoe</button>
+      <button class="btn" data-eye="itachi">Itachi MS</button>
+      <button class="btn" data-eye="sasuke">Sasuke EMS</button>
+      <button class="btn" data-eye="rinnegan">Rinnegan</button>
+      <button class="btn" data-eye="rinne6">6-Tomoe Rinnegan</button>
+    </div>
+    <div class="hud-group" id="modeGroup">
+      <button class="btn active" data-mode="animated">Animated</button>
+      <button class="btn" data-mode="manga">Manga Panel</button>
+    </div>
+    <div class="hud-group" id="orientGroup">
+      <button class="btn active" data-orient="portrait">Portrait 19:9</button>
+      <button class="btn" data-orient="landscape">Landscape</button>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="phone-frame portrait" id="phoneFrame" title="Tap to trigger Dōjutsu pulse">
+      <canvas id="sceneCanvas"></canvas>
+      <div class="clock-layer">
+        <div class="clock-date" id="clockDate">MON · DEC 14</div>
+        <div class="clock-row">
+          <div class="clock-hm" id="clockHM">00:00</div>
+          <div class="clock-ss" id="clockSS">00</div>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const MANGA_IMGS = {
+  itachi: new Image(),
+  pain: new Image()
+};
+MANGA_IMGS.itachi.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+MANGA_IMGS.pain.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+const state = {
+  eye: "sharingan",
+  mode: "animated",
+  orient: "portrait",
+  angle: 0,
+  spinBoost: 0,
+  pulse: 0
+};
+
+const canvas = document.getElementById("sceneCanvas");
+const ctx = canvas.getContext("2d");
+const phoneFrame = document.getElementById("phoneFrame");
+const clockDate = document.getElementById("clockDate");
+const clockHM = document.getElementById("clockHM");
+const clockSS = document.getElementById("clockSS");
+const progressFill = document.getElementById("progressFill");
+
+function resizeCanvas() {
+  const rect = phoneFrame.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  canvas.width = Math.max(1, Math.round(rect.width * dpr));
+  canvas.height = Math.max(1, Math.round(rect.height * dpr));
+}
+window.addEventListener("resize", resizeCanvas);
+
+function triggerPulse() {
+  state.spinBoost = 7.2;
+  state.pulse = 1.0;
+}
+phoneFrame.addEventListener("click", triggerPulse);
+
+function syncFrameClasses() {
+  const isRinne = state.eye === "rinnegan" || state.eye === "rinne6";
+  phoneFrame.className = "phone-frame " + state.orient
+    + (isRinne ? " rinne-mode" : "")
+    + (false ? " manga-mode" : "");
+}
+
+document.querySelectorAll("#eyeGroup .btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#eyeGroup .btn").forEach(b => b.classList.remove("active", "rinne-active"));
+    state.eye = btn.dataset.eye;
+    const isRinne = state.eye === "rinnegan" || state.eye === "rinne6";
+    btn.classList.add(isRinne ? "rinne-active" : "active");
+    syncFrameClasses();
+    triggerPulse();
+  });
+});
+
+document.querySelectorAll("#modeGroup .btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#modeGroup .btn").forEach(b => b.classList.remove("active", "manga-active"));
+    state.mode = btn.dataset.mode;
+    btn.classList.add(false ? "manga-active" : "active");
+    syncFrameClasses();
+  });
+});
+
+document.querySelectorAll("#orientGroup .btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#orientGroup .btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.orient = btn.dataset.orient;
+    syncFrameClasses();
+    setTimeout(resizeCanvas, 300);
+    resizeCanvas();
+  });
+});
+
+function drawTomoe(ctx, r, size, rot) {
+  ctx.save();
+  ctx.rotate(rot);
+  ctx.translate(r, 0);
+  ctx.rotate(Math.PI * 0.5);
+  ctx.fillStyle = "#060507";
+  // Classic curved comma tomoe
+  ctx.beginPath();
+  ctx.arc(0, 0, size, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(size * 0.85, -size * 0.15);
+  ctx.bezierCurveTo(size * 1.15, -size * 1.35, -size * 0.2, -size * 2.1, -size * 1.05, -size * 1.75);
+  ctx.bezierCurveTo(-size * 0.2, -size * 1.35, size * 0.15, -size * 0.65, -size * 0.35, -size * 0.15);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawDojutsu(W, H, t) {
+  ctx.fillStyle = "#040406";
+  ctx.fillRect(0, 0, W, H);
+
+  const isLand = state.orient === "landscape";
+  const cx = isLand ? W * 0.66 : W * 0.50;
+  const cy = isLand ? H * 0.50 : H * 0.58;
+  const baseR = Math.min(W, H) * (isLand ? 0.36 : 0.34);
+  const breathe = 1 + Math.sin(t * 1.5) * 0.012 + state.pulse * 0.035;
+  const R = baseR * breathe;
+
+  const isRinne = state.eye === "rinnegan" || state.eye === "rinne6";
+
+  // Subtle ambient chakra halo behind iris
+  const halo = ctx.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 2.1);
+  if (isRinne) {
+    halo.addColorStop(0, `rgba(176, 152, 224, ${0.22 + state.pulse * 0.2})`);
+    halo.addColorStop(0.55, "rgba(110, 88, 155, 0.06)");
+    halo.addColorStop(1, "rgba(4, 4, 6, 0)");
+  } else {
+    halo.addColorStop(0, `rgba(210, 20, 28, ${0.26 + state.pulse * 0.22})`);
+    halo.addColorStop(0.55, "rgba(130, 10, 16, 0.07)");
+    halo.addColorStop(1, "rgba(4, 4, 6, 0)");
+  }
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, W, H);
+
+  // Expanding shockwave ring on tap / switch
+  if (state.pulse > 0.01) {
+    const pr = R * (1 + (1 - state.pulse) * 1.35);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, pr, 0, Math.PI * 2);
+    ctx.strokeStyle = isRinne
+      ? `rgba(202, 184, 240, ${state.pulse * 0.65})`
+      : `rgba(235, 36, 44, ${state.pulse * 0.7})`;
+    ctx.lineWidth = Math.max(1.5, R * 0.022 * state.pulse);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  if (isRinne) {
+    // Rinnegan base lilac radial gradient
+    const rg = ctx.createRadialGradient(0, 0, R * 0.05, 0, 0, R);
+    rg.addColorStop(0, "#d7cae9");
+    rg.addColorStop(0.45, "#b3a1d2");
+    rg.addColorStop(0.82, "#8673a8");
+    rg.addColorStop(1, "#44375c");
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fillStyle = rg;
+    ctx.fill();
+
+    // Subtle radial iris fibers
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.strokeStyle = "rgba(38, 28, 56, 0.14)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * R * 0.12, Math.sin(a) * R * 0.12);
+      ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Concentric Rinnegan ripple rings
+    const rings = [0.22, 0.40, 0.58, 0.76, 0.94];
+    for (let i = 0; i < rings.length; i++) {
+      const wave = Math.sin(t * 2.2 - i * 0.7) * 0.006;
+      ctx.beginPath();
+      ctx.arc(0, 0, R * (rings[i] + wave), 0, Math.PI * 2);
+      ctx.strokeStyle = "#14101c";
+      ctx.lineWidth = Math.max(2, R * 0.022);
+      ctx.stroke();
+    }
+
+    // 6-Tomoe Rinnegan (Sasuke's left eye)
+    if (state.eye === "rinne6") {
+      ctx.save();
+      ctx.rotate(state.angle * 0.55);
+      for (let i = 0; i < 3; i++) {
+        drawTomoe(ctx, R * 0.40, R * 0.052, (i * Math.PI * 2) / 3);
+        drawTomoe(ctx, R * 0.58, R * 0.052, (i * Math.PI * 2) / 3 + Math.PI / 3);
+      }
+      ctx.restore();
+    }
+
+    // Central pupil
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.095, 0, Math.PI * 2);
+    ctx.fillStyle = "#08060c";
+    ctx.fill();
+  } else {
+    // Sharingan / Mangekyo crimson iris
+    const sg = ctx.createRadialGradient(0, 0, R * 0.1, 0, 0, R);
+    sg.addColorStop(0, "#df1f26");
+    sg.addColorStop(0.55, "#b81118");
+    sg.addColorStop(0.86, "#75080d");
+    sg.addColorStop(1, "#2a0204");
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.fillStyle = sg;
+    ctx.fill();
+
+    // Subtle iris depth fibers
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, R, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.strokeStyle = "rgba(255, 100, 90, 0.09)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 90; i++) {
+      const a = (i / 90) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * R * 0.18, Math.sin(a) * R * 0.18);
+      ctx.lineTo(Math.cos(a) * R, Math.sin(a) * R);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Outer limbal ink ring
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.96, 0, Math.PI * 2);
+    ctx.strokeStyle = "#070506";
+    ctx.lineWidth = R * 0.075;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.rotate(state.angle);
+
+    if (state.eye === "sharingan") {
+      // Inner thin orbit ring
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.54, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(8, 5, 6, 0.85)";
+      ctx.lineWidth = Math.max(1.8, R * 0.022);
+      ctx.stroke();
+      for (let i = 0; i < 3; i++) {
+        drawTomoe(ctx, R * 0.54, R * 0.095, (i * Math.PI * 2) / 3);
+      }
+      // Center pupil
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.17, 0, Math.PI * 2);
+      ctx.fillStyle = "#060507";
+      ctx.fill();
+    } else if (state.eye === "itachi") {
+      // Itachi Mangekyo: 3 bold curved sickle blades uniting at center
+      ctx.fillStyle = "#060507";
+      for (let i = 0; i < 3; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI * 2) / 3);
+        ctx.beginPath();
+        ctx.moveTo(0, -R * 0.12);
+        ctx.bezierCurveTo(R * 0.32, -R * 0.16, R * 0.68, -R * 0.44, R * 0.78, -R * 0.24);
+        ctx.bezierCurveTo(R * 0.62, -R * 0.64, R * 0.22, -R * 0.82, -R * 0.08, -R * 0.68);
+        ctx.bezierCurveTo(R * 0.22, -R * 0.56, R * 0.34, -R * 0.28, 0, -R * 0.12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      // Connecting ring + central crimson pinhole
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.36, 0, Math.PI * 2);
+      ctx.strokeStyle = "#060507";
+      ctx.lineWidth = R * 0.11;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.11, 0, Math.PI * 2);
+      ctx.fillStyle = "#d91c24";
+      ctx.fill();
+    } else if (state.eye === "sasuke") {
+      // Sasuke Eternal Mangekyo: black background with 6-pointed crimson atom star + straight tomoe
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.90, 0, Math.PI * 2);
+      ctx.fillStyle = "#060507";
+      ctx.fill();
+
+      // 3 overlapping crimson ellipses (atom star)
+      ctx.fillStyle = "#c9161e";
+      for (let i = 0; i < 3; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 3);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, R * 0.84, R * 0.26, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      // Inner black outline star
+      for (let i = 0; i < 3; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI) / 3);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, R * 0.84, R * 0.26, 0, 0, Math.PI * 2);
+        ctx.strokeStyle = "#060507";
+        ctx.lineWidth = R * 0.055;
+        ctx.stroke();
+        ctx.restore();
+      }
+      // Straight tomoe inner black blades (Itachi's pattern fused inside)
+      ctx.fillStyle = "#060507";
+      for (let i = 0; i < 3; i++) {
+        ctx.save();
+        ctx.rotate((i * Math.PI * 2) / 3 + Math.PI / 6);
+        ctx.beginPath();
+        ctx.moveTo(0, -R * 0.56);
+        ctx.quadraticCurveTo(R * 0.16, -R * 0.20, 0, R * 0.06);
+        ctx.quadraticCurveTo(-R * 0.16, -R * 0.20, 0, -R * 0.56);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, R * 0.13, 0, Math.PI * 2);
+      ctx.fillStyle = "#d91c24";
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Crisp subtle anime specular highlight on cornea
+  ctx.beginPath();
+  ctx.ellipse(-R * 0.30, -R * 0.30, R * 0.11, R * 0.065, -0.65, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.24)";
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawManga(W, H, t) {
+  const isRinne = state.eye === "rinnegan" || state.eye === "rinne6";
+  const img = isRinne ? MANGA_IMGS.pain : MANGA_IMGS.itachi;
+  const isPortrait = H > W;
+  ctx.fillStyle = "#060607";
+  ctx.fillRect(0, 0, W, H);
+  if (!img.complete || !img.naturalWidth) return;
+
+  if (!isRinne && isPortrait) {
+    // Wide close-up of both Eternal Mangekyo Sharingan eyes framed cleanly in OLED ink black
+    const s = (W / img.naturalWidth) * 1.06;
+    const dw = img.naturalWidth * s;
+    const dh = img.naturalHeight * s;
+    const dx = (W - dw) * 0.5 + Math.sin(t * 0.25) * 3;
+    const dy = H * 0.54 - dh * 0.5 + Math.cos(t * 0.2) * 2;
+    ctx.drawImage(img, dx, dy, dw, dh);
+    // Soft vertical ink vignette so edges melt seamlessly into pitch black
+    const gTop = ctx.createLinearGradient(0, dy, 0, dy + dh * 0.24);
+    gTop.addColorStop(0, "rgba(6,6,7,1)");
+    gTop.addColorStop(1, "rgba(6,6,7,0)");
+    ctx.fillStyle = gTop;
+    ctx.fillRect(0, dy - 2, W, dh * 0.25);
+    const gBot = ctx.createLinearGradient(0, dy + dh * 0.78, 0, dy + dh);
+    gBot.addColorStop(0, "rgba(6,6,7,0)");
+    gBot.addColorStop(1, "rgba(6,6,7,1)");
+    ctx.fillStyle = gBot;
+    ctx.fillRect(0, dy + dh * 0.78, W, dh * 0.24);
+    return;
+  }
+
+  const s = Math.max(W / img.naturalWidth, H / img.naturalHeight) * 1.03;
+  const dw = img.naturalWidth * s;
+  const dh = img.naturalHeight * s;
+  const fx = 0.50;
+  const fy = isRinne ? (isPortrait ? 0.34 : 0.36) : 0.48;
+  const dx = (W - dw) * fx + Math.sin(t * 0.22) * 3;
+  const dy = (H - dh) * fy + Math.cos(t * 0.18) * 2;
+  ctx.drawImage(img, dx, dy, dw, dh);
+
+  // Subtle top dark gradient for crisp white clock legibility over manga ink
+  const topVig = ctx.createLinearGradient(0, 0, 0, H * 0.34);
+  topVig.addColorStop(0, "rgba(5,5,7,0.72)");
+  topVig.addColorStop(1, "rgba(5,5,7,0)");
+  ctx.fillStyle = topVig;
+  ctx.fillRect(0, 0, W, H * 0.34);
+}
+
+let last = performance.now();
+function loop(ts) {
+  const dt = Math.min(0.05, (ts - last) / 1000);
+  last = ts;
+  const t = ts * 0.001;
+
+  // Clock update
+  const now = new Date();
+  const days = ["SUN","MON","TUE","WED","THU","FRI","SAT"];
+  const months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
+  clockDate.textContent = `${days[now.getDay()]} · ${months[now.getMonth()]} ${now.getDate()}`;
+  clockHM.textContent = `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
+  clockSS.textContent = String(now.getSeconds()).padStart(2,"0");
+  progressFill.style.width = `${((now.getSeconds() + now.getMilliseconds() / 1000) / 60) * 100}%`;
+
+  // Smooth rotational physics
+  state.spinBoost = Math.max(0, state.spinBoost - dt * 5.2);
+  state.pulse = Math.max(0, state.pulse - dt * 1.6);
+  state.angle += dt * (0.28 + state.spinBoost);
+
+  const W = canvas.width, H = canvas.height;
+  if (false) {
+    drawManga(W, H, t);
+  } else {
+    drawDojutsu(W, H, t);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+resizeCanvas();
+requestAnimationFrame(loop);
+</script>
+
+<script id="solenne-bg-resize-shim">
+(function() {
+  function kick() {
+    try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+  }
+  window.addEventListener('load', function() {
+    kick();
+    setTimeout(kick, 80);
+    setTimeout(kick, 300);
+  });
+})();
+</script>
+
+</body>
+</html>

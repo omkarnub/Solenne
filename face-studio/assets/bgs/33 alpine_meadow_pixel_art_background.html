@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script id="solenne-perf-shim">(function(){if(window.__SOLENNE_PERF__)return;window.__SOLENNE_PERF__=1;var r=window.requestAnimationFrame.bind(window),q=[],h=false;function flush(){while(q.length&&!document.hidden){var c=q.shift();r(c);}h=false;}document.addEventListener("visibilitychange",function(){if(!document.hidden&&q.length&&!h){h=true;r(flush);}});window.requestAnimationFrame=function(cb){if(document.hidden){q.push(cb);return 0;}return r(cb);};})();</script>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Alpine Meadow — Pixel Art Background</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #0b0c10;
+    overflow: hidden;
+  }
+  canvas#pixelCanvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+    image-rendering: -moz-crisp-edges;
+    image-rendering: -webkit-crisp-edges;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+</style>
+</head>
+<body>
+<canvas id="pixelCanvas"></canvas>
+<script>
+// 100% Pure Code Pixel-Art Background (Zero HUD, Zero <img>, Zero Base64 Image Files)
+const NW = 224, NH = 126;
+const ALPHA64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-.";
+const PALETTE_RGB = [[11,19,22],[255,233,254],[145,167,89],[34,102,162],[158,164,212],[109,64,84],[227,177,138],[174,101,138],[27,57,93],[109,131,165],[207,219,197],[83,130,83],[159,191,148],[71,30,46],[81,90,129],[215,161,193],[53,86,51],[255,199,212],[185,150,120],[143,115,91],[204,224,247],[158,140,167],[116,141,119],[132,82,122],[26,47,51],[40,90,117],[192,188,221],[191,166,159],[69,72,93],[189,191,116],[217,130,136],[198,211,158],[152,132,125],[118,141,81],[134,166,139],[177,186,186],[111,109,135],[64,120,121],[81,98,69],[104,108,100],[234,221,229],[193,132,165],[127,153,184],[57,53,67],[43,28,28],[81,116,156],[225,188,221],[161,173,117],[183,153,194],[140,117,151],[150,173,176],[166,145,92],[102,78,110],[249,227,204],[161,81,116],[207,189,189],[167,160,144],[65,110,93],[226,168,165],[56,96,141],[226,240,255],[45,76,79],[210,164,120],[202,189,141]];
+const HORIZON_Y = [46,46,46,45,45,45,43,44,44,44,44,43,43,43,43,43,43,44,44,44,45,45,45,45,46,46,46,46,46,47,47,47,48,48,49,49,49,50,50,50,50,50,50,50,49,49,49,49,49,47,47,47,48,46,46,46,46,49,50,50,46,45,45,45,45,46,46,52,51,51,50,49,42,42,42,42,42,42,42,42,42,43,43,43,43,43,43,43,43,43,44,44,44,45,45,45,46,48,49,50,47,47,47,48,48,48,49,49,49,50,50,50,50,50,50,50,50,49,49,49,49,49,49,49,48,48,47,47,47,46,46,46,46,46,45,45,45,44,43,43,43,43,43,42,42,42,41,41,41,40,39,39,39,39,39,38,38,38,37,37,36,36,36,36,35,35,35,35,35,36,36,36,36,36,36,35,35,35,34,34,33,33,33,33,34,34,34,34,34,35,32,25,26,28,29,32,34,34,37,37,37,37,37,37,38,38,38,38,38,38,38,38,38,36,35,39,39,39,39,40,40,40,40,40];
+const RIVER_PIXELS = [[105,83],[106,83],[107,83],[108,83],[109,83],[110,83],[111,83],[112,83],[114,83],[115,83],[102,84],[103,84],[104,84],[105,84],[106,84],[107,84],[108,84],[109,84],[110,84],[111,84],[97,85],[98,85],[99,85],[100,85],[101,85],[102,85],[103,85],[104,85],[105,85],[106,85],[107,85],[108,85],[109,85],[110,85],[111,85],[90,86],[91,86],[92,86],[93,86],[94,86],[95,86],[96,86],[97,86],[98,86],[99,86],[100,86],[101,86],[102,86],[103,86],[104,86],[105,86],[106,86],[107,86],[108,86],[109,86],[73,87],[74,87],[75,87],[76,87],[77,87],[81,87],[82,87],[83,87],[84,87],[85,87],[86,87],[87,87],[88,87],[89,87],[90,87],[91,87],[92,87],[93,87],[94,87],[95,87],[96,87],[97,87],[98,87],[99,87],[100,87],[101,87],[102,87],[103,87],[104,87],[74,88],[75,88],[76,88],[77,88],[78,88],[79,88],[80,88],[81,88],[82,88],[83,88],[84,88],[85,88],[86,88],[87,88],[88,88],[89,88],[90,88],[91,88],[92,88],[93,88],[94,88],[95,88],[96,88],[97,88],[98,88],[99,88],[80,89],[81,89],[82,89],[83,89],[84,89],[85,89],[86,89],[87,89],[88,89],[89,89],[90,89],[91,89],[92,89],[93,89],[94,89],[62,90],[63,90],[68,90],[69,90],[70,90],[71,90],[72,90],[73,90],[74,90],[75,90],[76,90],[77,90],[78,90],[79,90],[80,90],[81,90],[82,90],[83,90],[84,90],[85,90],[86,90],[87,90],[88,90],[89,90],[55,91],[56,91],[57,91],[58,91],[59,91],[60,91],[61,91],[62,91],[63,91],[64,91],[65,91],[66,91],[67,91],[68,91],[69,91],[70,91],[71,91],[72,91],[73,91],[74,91],[75,91],[76,91],[77,91],[78,91],[79,91],[80,91],[81,91],[82,91],[83,91],[84,91],[85,91],[105,91],[107,91],[49,92],[50,92],[51,92],[52,92],[53,92],[54,92],[55,92],[56,92],[57,92],[58,92],[59,92],[60,92],[61,92],[62,92],[63,92],[64,92],[65,92],[66,92],[67,92],[68,92],[69,92],[70,92],[71,92],[72,92],[73,92],[74,92],[75,92],[76,92],[77,92],[78,92],[79,92],[80,92],[81,92],[82,92],[102,92],[104,92],[106,92],[39,93],[40,93],[41,93],[42,93],[43,93],[44,93],[45,93],[46,93],[47,93],[48,93],[49,93],[50,93],[51,93],[52,93],[53,93],[54,93],[55,93],[56,93],[57,93],[58,93],[59,93],[60,93],[61,93],[62,93],[63,93],[64,93],[65,93],[66,93],[67,93],[68,93],[69,93],[70,93],[71,93],[72,93],[73,93],[74,93],[75,93],[76,93],[77,93],[78,93],[102,93],[103,93],[21,94],[23,94],[24,94],[35,94],[36,94],[37,94],[38,94],[39,94],[40,94],[41,94],[42,94],[43,94],[44,94],[45,94],[46,94],[47,94],[48,94],[49,94],[50,94],[51,94],[52,94],[53,94],[54,94],[55,94],[56,94],[57,94],[58,94],[59,94],[60,94],[61,94],[62,94],[63,94],[64,94],[65,94],[66,94],[67,94],[68,94],[69,94],[70,94],[71,94],[72,94],[73,94],[74,94],[100,94],[102,94],[26,95],[27,95],[28,95],[31,95],[32,95],[34,95],[35,95],[36,95],[37,95],[38,95],[39,95],[40,95],[41,95],[42,95],[43,95],[44,95],[45,95],[46,95],[47,95],[48,95],[49,95],[50,95],[51,95],[52,95],[53,95],[54,95],[55,95],[56,95],[57,95],[58,95],[59,95],[60,95],[61,95],[62,95],[63,95],[64,95],[65,95],[66,95],[67,95],[68,95],[69,95],[99,95],[110,95],[31,96],[34,96],[35,96],[36,96],[37,96],[38,96],[39,96],[40,96],[41,96],[42,96],[43,96],[44,96],[45,96],[46,96],[47,96],[48,96],[49,96],[50,96],[51,96],[52,96],[53,96],[54,96],[55,96],[56,96],[57,96],[103,96],[106,96],[107,96],[108,96],[34,97],[35,97],[38,97],[39,97],[40,97],[41,97],[42,97],[43,97],[44,97],[45,97],[46,97],[47,97],[103,97],[104,97],[105,97],[34,98]];
+const SCENE_RLE = "R#10obwR#8ja3E3a8E13aE2a3j5a4jaEj4%a3E79a3E4a5E3aE2a6E5a3E5a3E3a9o#15R3#8R4#8oja2EaEa8E14w2Pw2%R5ua4j%R4ua2E71a4E2a7E2a6Ea2Eja4E6a6E2a5Ea8E2jo#14R8#3R4#8oa5Ea8E5a3E6wRu2PR6uPa2j%R6uaE70a4E2a5j3wEa13E5a9E2a13Ej3b#13R9#3R4#8oja14Ea7E3w2uR3uR8ua%R8oEw5E10aE53a9jo#3%j5a7E3aE2a24Ejo#16R10#2R3#8owa6Ea17E2wuR14o%R8oa%R3uaE9a2E48a9E2a2o#5%o#2%ja4E5a5E6a10E6jo#10R4#3R10#2R2#10b#4ja19E2wR25u%R5uaE10a3E35a3E10a2E4j3ao#9%a3E8a4E4a10E5wE2jo#3R5#R6#2R10#3R#15oja%j2E3a13wR33oa5E6a6E6aE18a2E3a4E11a3%2o#2%#10%ja2E6a7E2a14E2jEj%2R#R3#4R6#3R8#3R7#11%#3oEw2jaEaE3a7uR32ojE13a5E2a4E17a9Ea3E5a5o#16j2a14E2a14Ea2j2R3#R4#3R6#3R17o3j2o9#3j%#ojaE3a5E3wR32uE2a6E8a10E15a12E6a%3ajR#17jE2a10E4a17R12#R4#5R16ja%2a4ja3ja2jo#o#3o2wEa8EwuR31wja8E7a11E13a10E8juR3%uR#17jE13aEa17jR15#7R15uPR4%a3j5%aj2a2jE4a9w2a%R32ua9E8a14E3a15E4aEaoR7#16ojE8a2Ea19%j2R18#4R22aj%2#4oa7E2a8%R3uPR33oja11E5a17E2a2Ea9E3a3%R8#14Roja6Ea23%R2%R19#3R22%2#6oa2%2aja10%R40a6%a27Ea13Ea4u2R10#12%2aj3a26%R23#3R23#8%2#3%ja9uR12u5R22ua2w%2#2%2j%6a37uR16#10%a28R24#3R22#14oja9R12uPu2PuR21oa3%#5u%R3#2uja35uR18#10%a2ja24R25#2R16#2R3#16%a9uR9uP2u4PuR19%a2j%uR#5R#6ua35u2R18#9%2R3%2a21uR40#R#2R4#2o%o#6o3#3%3ja4uR9Pu6P2R20u%u#2R#12ua36u2R4u2R11#2R2#5R7%a2u8a10%R38Pu3PuP2u4a3o6ja3o5a4%PR9uP2u4Pu4P2R16%#16%ja34%3Pu4PuR15#4R7%a2u4P3u2a5u4aoR37Pu2%u4a25uR12u2P2u3Pu5%R16#16ua28%3a3uR3u8R25%auR4uPu6%u5a2uR36PR4u3a25R14P2u2RuPu3P2uR16#R3#5R4#4oj%aj%2a4%a15u2R2%juR5u7R25%uR6u6Ru5a3uR42Pua3u5a17R8uR7u9R22#5R5#3RuRu2oua3u#ua3%2ja7uR4u%uR5u4Pu2R34u2R5Pu3%a2uR42%Puau7a16R6u5R4u2awa3u3R21#6R5#3o2Roa5%#3%jK#2%a6%uR13u6PR39uPuPR2uPR44Pu9a3u6a7u3R2u4R6ua7u2PR7u5R9#4R6u3a6%2a%#3%u#4u%2a3uR60uPR5uR44Pu10a2u7a8%R2uPuR6u2a2u3a2u3%R22#2R4ouj%2a3%2u#2u2#10oa4uR56u7R50P6u4au8a9u4R4u3a4u4P2uP%RouPauauPR18ua2uR2ua2%R#4R%#6R#2%ja2uR4u2R38uR11Pu2a2wau2PR5u2P2R39PuR3uPu13a10uR3u2P3a4Pu8Ra6P2R18ujuR3u2%R3#11R2#2%a2u8R35uPuP3R8PuPa2!Vau9R41%R5Pu13a3%2a5R3u6a3Pu10a6uPR19%R5u2R6#9R#2%a2u9R10u3R21PuPu3PR7Pua3jsa2u6PR22u4RuR20Pu15R4ua3R2u5Pua3u5a9P2u3R34#2R3#2oR3ua2uP2u5PuRu3R3u6R19u9RP2R3Pa4yAVau3Pu3R5u2RuR8u5a3P2%R20u15R5ua3u2Pu4a3Pu5a10uPu3R40u%uRua4u7PuRu4R2u5PR15uR3u11P2R2ua4rYsjuP2u3R5Pu5R2u4RPu4%3R22%2u3Pu10R5ua4u2Pu2a4uPa2u2a8Pu3au2R41u%2a6uPuau2Pu2Pu2PuRu7R14u4Pu6au4Pu3a4jAc2a6u2R2u6PR2u4RPu6R28%u3%R11ua4u2Pu2a8Pua6u5a3PuRu3R38ua7Pa3u9Ru5PuR4uRuR10u7a5u3a6VAya8PR2Pu4Pu9PuR2a5%Pu3R9u5a2%R19u%a2%P3u2a15Pu2Pua4Pu2a2PuR38%a10u15PuRu7R4u3R2Pa4ua6u3a5yYrYya8uRPu4Pu2Pu7R3a5u2Ru5R6u10Pu6R13u2Ru3a14u3Pu2Pa5u2a3PR37ua2u2a14u2PuPau2Pu2Pa3u4RuPu2Pu2a10wp2Vwa5!OaYsxa7u2Pu4Pu9R4a12PR6u9oPuP2uR18uPa14u2Pu4Pa6u2a2PR18u2R6u3R7%a4u3Pa12u3a4u3a5u3RuPu2Pua9w2$3XPw4a3VYrYyVa4Pu6Pu2PuR2Pu2R5a17ua12u2PuR3u5R5u5a16u8Pa9Pu4R11u7R2u3Pu2R5u%a7u2Pa9u2a6ua7u2PuP6a6w3X$H9PwVYsjr3wa4u2Pa4u2P3uRu3R4a17ua12u2PuR2uP2u3R5uP3a5Pa3Pa3u2P2u6P2ua3ua9u2R3u4R3uP2u5Ru3Pu3R6u%2a5u3a23Puwa2VH$2X2P6X3$H8$2HxsAYjP2a13u3%suPu2Pu4a31uPuR2Pu8R2u4a4Pu6a4u9P2uau4a8PR2ua3PuR2u8Ru7Ru2R5ua6u2Pa22EVc3H4$2X3$X2$3H4$2H4$Fs2As2XHw2Pw4a6u2%suPu8a31u13PRuPuPu2a3u8a4u10P2u5a7%u2a5Pu9Pu8RuauR5ua5P2a20wE2c2O!x2H5X2$4XH$2H3$X2H4NsYs4!H7Pw5P2bswPu8a31u13Pu4Pu3Pu7Pu2a11u3Pu5a9ua6u22Ro2R2%a5P2a17E3OI2O!xk2!2xHpH!X5!2H$2H2$!X3H3$Xs3Y2!$6H7Xs2NP4u5a31uPu11Pu12PuaP2u3a11u7P2u2a13u18Pu3a3u2%a19waEJ2c3O!V3B3wV!XBw!2X2$X4H2$P3BVpF!F2s5crX$X5$X3$Xr2sH4$P3p2a20P4a5Pu2Pu3PuPu5PuPu9a7u3au5a4u2a6u3a13u17a3u3a23Vq2OIcO!2x2oB2oB4x!B2x!2XH$2X!x2HuB5nAYsY2s2A!F2!F!3X2FX2$3FsFX$2XH5P2u2Pa10P2a2u2a8u4a4Pu12Pu4a17w4p2w2VPa2uPu2a13u2a5u8a24wa2q3c6x3U+B2+4B3V%B2Vc!XH$X2!2X2uB2o2bs2Y2!s2A3sAr$2V2!r!2X2Fs3FX$XFX$3u5Pwa3P7ua11u3a7u6Ru4Pu4a15w2x2X6HP9a11ua7u6Pa20w2a2E3OI2O4cZa+2U+8B3XuB2!3xH$X!4xouKoY2AY2!Ns2YAs2X3B2!NX!2cYArYNX$!NX$X2u6xV2wpX$2H3w3a19u2P3uR3u3P2a11w4V4xHX$11H$H2w4a15u6a22VJ2OZc4J3U+2oa3+10B2VB2jV!2XH2$X!3krs2AY2kc2Ysrcr3xVwuVY2xF2sAYr!X3rYF$3u3w3I3!5X$H4wPw2a20PuRu4a10w3V10xX$X$2X$7H5pwPwa12Pu5a19Eq2c4OcO3U6ajU+17j!3xH$X2!4r2Y3arY3Asc2!OyV2cY2xr4A2cx2!cYrFpHuVqI11O!X$H6pw4a16u2Pa9q4x4V2j3aV2w2Vx2X$3H4pH$2H6pw3a31Eq2Oc5JtkaU2yJ3a2U+3U2+2a+7a+a+2x!3XH$2!6kY2r,Y3AsAYrOJ3krsYky2kYsAojcY2c2B2JI7c,OcZI3O!X2$3H6p3wa13uPa5ktk2q3kx6+4a2kyVw2!2$3H3uoPp$3H4pPwp2wa25EJ2I3Zc2Ok2ja2y2JOq3+3a3V2a2V+3a2+2VaVa3c!3XH2X!2c3!YAY2AY2s2Y3nY2,Y2n2rVcs4WY4nyxBI3YIrI2crc5I3!2X$2XH3$H4w2a15J3qI3k+3jywx4a2+3qOV4O2!X2$H3uBop2$XkxHwBoxXxw3a18EqJ2OI4*O3yVwyV2J4U+Ua3V3yV2y2a3V2a+V3xJak!4X2HX!r2cY3AYAYAsAYr4Y4kJrnAs3c3Y4ksVI2Y3r5c2rc2I5!3r!2XFH6w3a7q5I7ja+5jVxVw2+2qOx2V4qO2!2$2HpuB3H!c!XkjBuO2kXxw4a7Eq6*ZI2Z*O3qV2J6*tJa+UuwV10wV4xVUVx2!ckVk!4rxXcY5A2YsYs2AYckc2Y5,2Y2s2YkykY3ncYcY4,r,r6crc2,4Y,2Yrnr!$X2H5PwP4wI9cO2ckUa+4UVy+3Ucx4V5JcOkX2HwoB2%XH!I2OUojcZIOx3VE7tI10*q7ZI5ZEU3wV2xV2yV3xyV5!2Vy2!3cIqy!3crO!Y5AsAY2s4Y2iY10As4iY4WiYxY2,Y,3rY,r5nmnm2nr,Y3,Yrc!r!2X3k3X3kcI3,c11ja+6yEOx8VxV2qO3!2kwjB2upx!OIZyU2JtI12*O15I8ZI2*J3ywV5xJkqV2yJk!2x2!3OcIJy!2cYrcY3AsAY3s3YsA2YAYsY7s3A3s2Y8,Y,3rY,r5crnmn4Y3rY,Y,2I12c9ZIc4Okx+4aqO2x7k3cOx3VqZI2O2aoB2uVxcI2tjUaI2Z2c2Zc3Zckx10k5I4c6I5tqJ2k2V2cZOyVyOJO!7cZ2JO2!Y6sYsY2s4Y2sAYAY4s3AsAs2AsAsAY10,Y,2YI,r,r4crmn4Y,Y2,Y,Y,4I4Z2c6,c2Z,c2Oc2Jx+4E2O2x6k3OcO2cO3x2kOI2c2kauBo2xXcI2tEJIZtktkx7k6t2*I5ZOc2O2!3c4ZIZI4,k2OZ2tV2OZIcO!6cI,2OcY11s5Y3sAY5A3Ys2Ys2As3Y6IY2,Y,2Y2,Y,r7n4Qn,Y5,3r2I7,cr,r2,Ic3y2j+3Jq2O2x4k4c2OcOc2k2xJOZI2c6Oq2Vx2kO4I6ZO7I7ctkc4Ok4Ox3kc4Oc3Ok4xkZ2OVkIZ2c!6c2Y,4Y4AYsYs7AY14sY3A3s4Y3,Y5,Y2,Y,2r6m3n4rY5,3r2Irc2,3r2Y2rYr2,2y5kr,rk6c9k2Jk2O,2I,c9Ok3x2VxkO4I13ZO2qVxOc5k6x2kOc6k3x4OI2OJOZ3c4!3,Yr,Z,Y4AYAsAs5A2Y8sY3s12Y3,3rY3IY4,Y,2r2,crm2n2m2ncY4,3r4cmQm2c3Y4r2,3c2(Yrcr2crc9Ok2JOZI,IY,Y,c9Oc2O4k7O3ZI6*tqwxkOc4Ok4x2k3OkOc9Ok2xJOZ2OJOcIZ3,c3rYrY,2Y6s8A2sAY2sY4sAsAYAs3Y6s2Y(Qn,2rY6,Y,2r3nQnm2nm3nYrY2,4r4crn3m(rY3rYr2,mn2rYrYr3crc4rc2OktOI3,IY3,I2,2c11OkO4kxJktOI4OcJV2xkc2O4kxkxk2x3kOc!O2c10k3Z3kJOI3,Z2IZ,Y12s6Y3A2YsY5sAsAYA2s6Ys3Yrn2Yn,2rY6,c,cmnm2nrnmnmnrnQ,2Y,4r4nmn,(2,Y5r2YmcY4r5c2r,r2c,7r2Y3r,r,6r2c5kxkO5ZI3ZO2kx2k2Oc2Okx3k3Ok5xJOk2c4Z2cOc6Z5O2ZIY,2I,2Y13s7Y2s4Y7s4A3s7Y2,m(Qnrnr,Y,rY2,n,mnm4Qn,nYmnmnmcrYmQ,r4m,(,4Y5rYr3,Y3r5cr2,r2,4(,r5Y5r,5r4c,2k2,I7O2x5kOc4Ok3c6kJkOkcO2k2Oc2Z3c3,cOZ7IZIY,2Y,IrY9sYs9Y6sY4s6A2sAsAYsY4,nm2Qnm,2mc,Ynmnm(m4n2Ycrmcrcrncr(m,4r2,6YrY2rY2r4Y5r4,3r2,2(,6r2Y,Y4rY,3r6,4IZO4kx3k3Oc17Ox2k2xkO3cZ5c2Z11I,Y,2Yr3Y2sY2sYAYAsY3s5AY3s14YAsAYAY6,rQnmnr2cnr(,(m2n2rY,3nYr,3r7,13r,Yr,Y3r5Y4r,6r,r2,r,3r4,3Y4r2,r11cxk2xO5c2O2k5OcOk4OcOk2x7k2Z5,cZ7I,I2,2Y2rY8AYAsA2sYAYAs5AYAs2Y3s4AYs7A3Y6IY,2ncr3cr(4m2(Y,rY,cYr,3r,r4Y,Y,2Y,3(,2r,r,Yr,Y3r4,2Y3r,(,4r,r4,r2,r5,2Y3r2,r12c2!O,2c6Ok2x3k2x5k6x8kO4Z8,Y,2Y,2Y14As3YAs7AsAYsY3s4AsAs6A2sYsY7AnrYr,r2(3,2rcYcrY4r,5r4YcY2,Y,4c2r,r,rY,2Yr2Yr2,c,2Y2,2(Y,2r4Yr4,r5Yr3YrYr,2r5Yr7,6c7O4cO7cOcO3kx6O3Z8,Y,3Y16A2YA2Ys8Y2sAYAYsYAsAYAs6AYs6Y5nY2r4,2(,Y,2rcrY5,Y,3r5nY2IY,5c,2r,2Yr,Y,rYr3,2cY2,2(Y,4r2Yr4,r5Yr3,rYrY,r5Yr9,9crc2,ZI,4Z4c5Ok5tZ,Z4,2ZIcY2rYrY16A4s6Ns2Y3s2YsYs2AsAs2As5AYAs5YIYc(2Y2r3Yr(,2r,r4Y(Y,YrY,3rYr3cr,Y2,10Y3,4r3,Y2,r2(,(Y2,4Y2r2Yr3,3rY3r5Y,Y,r4Y4r2Y3r2,2r10Ir4,2ZI,IZ2cZc6Z6,Y,ZIrY19AsAY2As8AsAY6s6AsAs4AsAs2YsY2,Y(,2Y2rYrYr(rc,2r5,2cY3r,YrYr5nY3,Y2c,Y,3Y2,5c,2(,Yrcr,2(Y2,4Y2rY2r3,4Y3r5YIY,2r4Y3r2Y3r13Y2r5,2r,3Z4cZc4Z2,Z2,Y,2Y21s3YsYs10AYs2Y3s2Ys3AYAsQ11Y,2c,2Y4rYrcr(2,r,r3,2cY3r,Y4r4c,2Y4,(2,Y5,Y3,3(2rY2r2YcY2,Y,3Y4r2Yr,4Y4r3Y3,4r,2Y2r2Y3r12Y4r9,2I,I,Z3c4r,Z,Y2,YsY20sYA3sQs8As2YsYs2A2mQ6hL9hY,Y,2(Y4rYr3,(2r,2r3,3Y,Yr,Y3r6ncY3,(,(,Y6r2,r,(2,2Y2r3Y4,Y,2Y4rYr,6Y2rYr2Y4,4(crYrY5r9Yr2Y2r8Y2rYr3,Z2c4Y,IY25AYAm4hm18h2L4hL3h3L3h2YIY,5Y4r4(m,(,r5cY(Yr,Y4,r4nc,Y2,3(2,Y5,Yr,3(,3Y2r2Y6,2Y,Y4r,6Y4r3Y3,5(,Y7r4Y2r3Yr2Y4r7Y3r2YrIc2,3Y,Y19QY2QmQ5LWLWLWL16h3LhLh2Lh10Y3,Y,2(,2Y2rYr2n(,(,r6(2Y3,IY2,Y,r2,rnYc,Y,3(,2Y5,6(2,Yr3Y6,Y,2Y3,r2,6Y3r3Y2,2Y,6r2Y6rY2r5Y7r6Y5r3c,ZY2rY14sY3mLm2LWL3iLiMijijWL23hL8h2,Y4,4(Y4r2m(m(,r,r4,(rY2,2Y2,Y,3r2crnrY,r,2(,Y5,Y,2r,4Y2r2Y6,5Y2,2r,6Y3r4Y,2Y,4(,r3Y9r5Y6r6Y3rYr3c,2Y17mnm2WL3WMWiWMWMj&3bnL23h11nY4,2Y,(Y4r3nr(c,2c,r2,4Y2,2Y,Y,Y,2r3cr,r,2Y,5Y4,2r2Y3r3,Y2r,Y2,6Y2,r,7Y4r2,Y2,3c,4rYr2Y4r2Yr5Y8rY,r2Y2cYrYrcQ3Y8irYminWnjiWiMhMWj3MjMjb&g4nL6h28mr,Y3,Y,3Y4r2crnmc,(,2r,2Y,3Y,3Y,Y,4r3,rc,r4,2rY3,2rYrYr4,Y2,c,Y,5c,Y,5r,3rY3r,3Y2,3Y,(,2Yr2Y5r3,r,3Y7,3rY3,3Y2QmQ2Y2mYQnmnKWQWj3Mi2WMi2KM2j4&b&g3TWL7hL9h18mn2c2Y3,5Y2rYr2nQm(2,2r,Y2,Yc,5rY,4r3,rm2(,r2Y,3r13Y,Y,8c2Y,Y,3r,3r5,3r,4Y2r2,r5Y4r,9Y,2rY2,QYr2m,QYQ,m2,YmiWgCz&ji&MKyjghMjKyMjyjMWM&g&g3nL2hL2hLh2L3h2Lh22mn2mncY2,3(2Yr2Yr3Ynm(c,3Y4,(,(,r2,r,2Y,r,2rc,nrc,Y,2c,r6,2Yr3Y,Y,(2,(,(,5Y,8r3Y,2r3,2Y5,cr4Y4,15Y,Q2,2m2Q2,3ninM2&z3&WhiW&j&v2j&%&j&jMWLWg3TgnL12h26mnm2n2cY2,3cY,rYr4nQ(2,(,2IY2,Y(,2r4,2Y,r,3cr(m(,m(,5r2,4Y,YrYr2,2(,c,3cr,Y2,4r2,3r2Yr2,r4,2Y3r,r4YrY2r2,5Q2,8Qm3Q2m2QW(yM3vz3hWL2WLv2z2Sv2&jMWMWL2hWgh3L4hL5hL2h26m6nm(Y2,c2,rY2r5(4c(,2Y3,cr4,Y,Y,6rcQnmn2,2(,7Y2,Y,r3Yr2,c2r3crY4,2r2,2r3Y3,7Y5r4,r10Q2,4Q2,2Q2m2L4iyjMWivzh3L3ChCz2hz3vfMWLWL3hLhL10W3h6Ch22(4m4n,3m(,Y3r2Yr,2(,(,(r2Y3,2r2,r,Y3,Y,Y,6r2cr,5(,2cY4,Yr2Y2r,2cr5Y4,Yr7Y4r2,6Y2r5,4r7QmQ,3Q2,Qm3LniWiMWiWLhChLh2L2C2z3hCz2vWMWL11Wh2W2LW2kJkWh2ChCh8ih4ih9(5mn3m(4,YIY,rYr2,3(r,r2,rY,Yr3Y,Y5,Y,Y,2r,r4,6(,c,Y3,Yr3Y2r,2r3,Y2rY4r8Y5,6Y5r3,6r2,2Qm2,3Q3mL2ihLW4LhL3h2L3h2z2TzhLhzhWLWL10i2WCW4kJk3ihC2h10jih2ijh9,(,(2m(m(4,(,Y,Yr,YrYr2,2Yr5Y,Yr3YrY7,Y2,r,2r4,5(,(c,Y4r3Y3,2r3,Y2r2Y3,rY4,r2Y6,4rY3r4,2r,7QmQm4LmL3iL3WL10h3Cz2h3L2zhL2hL3hLhLWiWM2C2WJWk3gkgChChLh4ih4j2h2j2h9,(,3(2,2(3,Y,4Y3rYr4Y,r5Y,r7YrY3,Y2,2Yr,r4Yr3,4c,2Y2,YrY4r,2r,2Yr3Y5r2,2Y2r2Y4r2Y2rY,YrY2,Qr4,4Q2mL24Wh2Ch3L2h3CL3Whg2WhgijMjMvhCk3JkgSzh10KiLhWjMWhjKh3Ch5,3c,2(,3(2,Y2,Y,2Y2,Y,r3Y,Yr4Y,r2,r4YrY6,2Yr,r4YrYrY,6Y2,Yr2Y4,2r2,3Y2r2Y4r,2Y2r4Y8,Y5rQr3m,2mL23hWnLWgW2h5zhzh3g5Wg2vgvWvhg3xgWgCzh11j2h3j2h2KMh2C2h3ChY,6r,r,2(,Y,Y,2Y2,Y,Yr2,2Y2,r2Y,2r,3r,r3Y8,Y,r5Y3,2Yr,3Y,r2Yr2Y2r,r2,3Y3r2Y4,2Y2rYrY5I3,cI2,5Q,mLmL19h2W4g2W2g4h2Chz4gW2Sg5Sz3C2h2g4h13MhW%jLhW&fC2fvChC4MC2Y,4r,Y,r,r(2cY3,Y,Y4,r2,2Y,YrYr2,7r,r3Y5,Y,2r6Y4r4,4Y2r2Y2,Y,4Y4rYrY6IY2IZ4*3ZcZ2,m4L24Wg5&b&g4C2vz2Tzhg&g7WgTzTg2hW3h14fWC2v2C3v2C2v2fvC2v4CY,Y,6r3c,c,Y2,3YrY2,Yr2,3Y,Yr2Y,r2,5r2,Y7,Yr2,r3Y5rYr3,2Y2r2Yr2Y,2r4Y11IZ3*2D*3Zcm2(QmL22h2L3Wg5bj2gSgz4Tg3TgSg5kgnW2hg2WhWh15CMC5vMC5vCMvC2fC4Y3,6r4Y(2,Y2,2Y,Y2,Yr3,4Yr2Yr5,6r2YrY5,2r6Yr2Y2rYr2,r2,rYr2Yr3YrY7IZ5*2Z*D*2Z3,mL20h2L3hzhL2Wg3b&j&jWgz3ngnkxg5&g3k2WkOWhgWh10vh2ChC4MvC4fvC4MfC3v3C4Y3,Y,4r5,(2,Y2,3Y4r4,3Y,Y2r2Yr3,2r2,3r2Y5,3r,2r6YrY2r6Yr2YrY4IZ7*7Z4*Z(3L13WLh2Lh5L2hzChLWg3&j2iM2CzhCnWk2xg5nxkgk2W2OtWLWh11v2C2hC4fMv.v2MfvC3fjC3fMvCvC2Y5,4r4Y,2(2c,2c,2YrY,r4,2Y,Y,Y3r8,r,6Y,9r4YIZ5c3Z9*DZ*3D2*6Zl2(3L11W5i2&vCh5vC2h2LWg3b2jiLWhCh2MyjyOVkxhWnOk2W3LkW2h12C2.2vC2fC2vjKv2C2fMvC3jKC2vjKCMKvCY4j,7r2,Ycr(2,(,4Y,3r4,4Y,Yr12,r,14Y,Y2IZ2*2Z2*D7*Z*2D*Z6(4L16Wi2MiM2&2z3hChz4ChLnbg&2jihWk3WM%jWk4Wh2WOkWh4W2h7vh2C5-.C2fvC2vKjvCMCv4C2KjC2vKjvKfvCY3yV,Yy,4r,4Y,2(3,c,Y2,2r4,6r3,2r2,r9,15I2,6Z*8Z*4Z(5L9nW2L3WhLi2&j2&3y&z3C2z3h2zhL2WiLiW2hWk4yMjiOknkWh2WnkW2h13.vC5v.SC2vfC2vf%C2fMv4MCfvC2vfKvjKvCY2ykoAUiY,2K,7Y(r(4cY2,r,r,7r3,6r,12Z2,4Z13*Z2*3Z3l(3L13n2xV2WLWiWiM2&2ix2V2gz4Ch3L2h3LhL2h4Wk2JkyW2LkW2h4W2h9MWh3C2.2C3dzCdvCvfv2C2KMCvjKCv2MKCv2C3vfvKjv2WYMKiYxaA,ji,Yj,4Y,2(5,28Z*9Z2*5Z*3D7*3l2(2L14nOkOkV3yi2j&i2Vx3g3Vgz2gTh3LhL5h6W4kW2h2LW2h10iWh4v&hCv3.-C3d-Cv2CMvC2v2fvC2KjvfvK%C2v2MC2v2jKv3jvjiWj2iriarjV,4r,4c,2(,21Z6*4D*12Z2*5Z*3l2(L15nOnOkJkVy2&yiV2x7z2Sg5WhL4h10W4h19jih4.-C2.SCd.vC2.SvCfCKMvfv4C2fKv2M%KvCvMKvCM2KjvMvMvMvij%injKYKjQW,rW,11r3,5Z10*5D5*9Z3*D*4D*(l2(L15W2LkO2kx3VyViV2xVx2Vx4gz3g4Wh15Wh12ih9MjWhC2.2vC.2v.2vC2-.C2.vf%vMv5C&Kv2M%2vCM%jv2&MKM2Kv&fv2M2fv2jMW&jv2i&2iZyZ2(yc,rb,2r,Z4*Z*Z2*19Z*2D8*l(l(L20kOkJkV2xk6W4xW3x2gzg4Wg2Wh27KMih3Ch3j2vC3.2vC.-zdvC3GbvC-vKjv2C2v.v2MjM3jKi&j2Kv3&MiK%v2Mv2Kv10dv4i&i2yt*Z&2*Oy*D*2D*2Z*Z*5D8*5Z3*4Zl4(L21nLWOkxVxVxk4Okn2L4nhg2Vg2WhW6h15Ch5Ch3ChjKvh2C5MKvC2vdv3.2Cv3Svd&vCSvjKv4.2vMKM5KM2iKjv3Mv2jKvMv2j2v3Mv5dv2fv2.v3byi2b2*&VD2*qD19*l2(5l(4L26nkWkx3Jk2OtOk2L7W2g3Wh4W2h11C2h3ChvCh4vhC4K%vC4vCvf2vC3vCv2.SC2v2bv2bv2bvMKv4.G&Mb3&M4v2jKv2MKv2Kj2Kv2jKv2MKv6.v9.v2.&2bj*ZjV*D8*(10L37hWV2xW2kO3n3L8h2Lg2Wh2L2hWh6v2hCvC8d2C4vdv2C2fKv2C2MKvCMv2C6vC5Mbv2bv2bv2iv2M2.GvMb.&vb.v5f&MKjv2fvKjv2Kjv2K%v2fv2dv5d.v6.v2.bqib2l2(yl3(l(L45W4x2W2nkn2kL11h3v&WCh4Ch2WC3vdC4v2C5d2C4d2C4vfvC3fjvCv2dC2vSvCv3CSvMbv2bv2&v6M.GvM.Gv2.2viv&vM3jKv2MvjKv2j&v2jKivMv7dv5.v4.dv3.2iCdvL2&L2&L46WnWnWL3nL13hCvCv.CvdC4vC5d2C3vdvC5d2C4d2C2dC2vC4MKvCv.-v3bSCSv2Mb&M2v2&v.vM2iM2v.2bM&bGv2.2v2S.vfM&KjM4KjivMv3KMv6fvMv2dv2Mv3Mv7.2v2d2W2&ih.vL13h2L49h2LhvdvS.v2dvC3dvCv2CvdC3d2vCvC3v3C3vdv2dzC6fjvCvd.v3-SvbviMb&Mifv2.2v2M3&2GbMb.b.v2.2v2.-vM2&%jM&2vj&v13Kjv10&v9&v2.3v4.2v2Mviv.iL3h3L5h2L38h2L2hC3vd2v2.vd2C3vdvC5dCv2d2vCvC5vCdC2vC2.SC2dvC2M&C3v4Kv2b2&M3v3Mv2.Gv3.&2.-&M.2v&fv.2&M-G&M3&M2&bv4fv4iv6jKiv9.v3.v8.v3.v2.2v3C2.2h8vh2L2hWL5WL31gSvC3v2CvC2d.v2dzC2vdvC2vC4fb.dvC11-vC2-vC2-v2C2v2C2vSv3M2&bM3&Kv5.2v2.2v&-GM2.Gv2M2.GvM.-&2.v4b)v4jfv.vfv3Mv2Kjv7fiv-.v7fv6C.2vG.hC4.2h2C3hCd2C2h6L2h2L2hL23hWLhCv.v4C6vSvCvC3vdzC2d2vC2M%.C4Mv2.v2C3.vC2v2C2SvSCv2Sv2Mb&M5&2vMiMv3iM.2v2.2&2G-M2.G&fM2b.&2.&v.-.v3)bv3iKjv2.v7M&v4.v5.dC2v13G.vG.hCdhC.2h2C2dhCGdh3C2hC2h2C2hLWhL4WL2mL10WL2v.v3Cv-v2.dC2v2C3v2C3v3dvC2vdvC2fjvC3vfv3C4v-vCv3C2v2-Sfv-v2&b2M3vMKv5SviM2-Sv2-G&Mb2M&.2&bKM&.Mv5dv4-)v4jKvdv3Mv4&v11.v8.2v2dv3G.v.hv4hz.C3h.dzGdhCh2C2dCh2Ch4Ch2L2WhL10hCvCv2.SCv4Cd.vCvd2CvCvdC3vC2v2C2d2zC2MKvCvC2vCv3C3v3CvfvCv3b&K&b&M2b2Miv2iMiv3SGviMi.S&M.-bMb3M.b&%2Mv5SvM2v&v2)b&v3&jv2.vMKv5Kv3Kv8.vifvC2v2C2vdv2.v3hdv5hdChCGdCG.CdChC.dCh2Cvh2C2h7LhLWmLC4v2dCS.vCvdv4-vCvdvCv3dvC3v2C4vdvC2fjvCv2C3v4Sv4Sv&vdvf&b2K&bM3&M2&2v4.v2.-Miv2-GvMb2M&Mb)MbM&%2v3Svb)M2b2)vMb)&vMv4dv2Kjv5Mv2%fv15C2dC2vC2vdC2hv6hv2dz.2zGdC.vC2GShC2.dCh5Ch5C10v2Cv3CvdvCvd.vCvd2Cv-d2vCv2jMC4d2vC2MvC2vfv2Sv4.v3d-&v2.&M2&2M3v&KivM&Gv3d.v2-2vMvM.-M2&bM.M)b&M&2K%vMb)vb3M&b)&.b)bjKv4.v2jKv7&jKiKv14CvC6vC2hv3.v2LC2vzG.CSdzGdCz-2h2vGdh5C2dh3Ch4C3vC2v7d2v5C2vdvCv.d2vCv.%MC2vC2v.vCvfvCv4.v2M2.v2Md.bM2b2&M&iM&v3Mv3.-v3.G&v-2&.2&-GM3b&bMb)v4&%&M)b&b)M3b)&Mb2MKjiv2MKiv2&v7&Kjv6.Cv6Cv2CvChCdC.vChC3vC2h2C2vG.CvhvGdvzGSChCG.C2hC2vhChC3h3C3v.vCv13Cv4C2v.SvC2vM%MC.vC3fv3Kv5d-&M3bv2M.-b&MbM%jv11-Gv3.GbM.b&.2vb2&Mb)&M&)bv2.v2M3b)&)bM2&)-M&b)vjKv3Kjiv6Mv4jv8Cv6C2vhvChCvC.dC5dC3hC3-C2vhv.dCv-2C3GdC6h3Cvh2C5v.dv10CvdvC2v2C3v.SC3vf%MCvC3vfv3Mv5&.bMj2MvM2b3&iMiKMv2fiv6.v5.2bMbKM.2vM&3)b&KMb2v4bM3)2b5Mb)&v)bvKjv2ijKv6MKiv12d2C6hCh4C3G.hv.vd3C3h5C.hCGdC2zSvdv-zhdCh5Ch2C7v.&vMfv4C4d2vC4v2C2v2C3vM%MC2vfMv2&v4&b&M2b2M8b&Mv2iv2&v2iv5.2v3b&.2&vM2&.2&vM2i-)viMbM2vM2)M3b)Mb2)bMb2v2G)vjK&v2Kjiv5Kjiv4.vKv2.v2.v3C2dC2hC2hChC2GdC2vC2dvC2vC2vdChC2dzdh2Cz.dh2zdSChvdC6v2C2v3.&vMjfC4v2CvdC2v2Cd2vCv3C.vMjMv8S&M2.dvM2b&M2.&MyM3&v6Gv4M2vM.2&vSGM2.&iM.&MG.v4.)&vM3b&Mb3.&ebM&MG)&v&v2)Gv2fv3jKv6jKiv3.bv&v7C4vC5hCh2CG.Ch2ChChChdCh2.dCh-ShC2hC2G.hLC-dh3C8v6&2vMKMC7d2C2v2Cvdv2Cv3f&M2vfMv5M.2M2b&M6b-vM2KMviv5.-viM2.MiM.Gv2.-vM&bMi&Mv.d2v&2b)&MbM2)bMb)&M2b2&.v)b&.v3b)v2Mv3Mjv3fv2Kjv4b)v9C6dC6hC.2h3vh5Ch3G.h2-.hC2vhCG.h2zGSChChC3v8Cv3C&%fC6v8d2v6f&Mv2&.v5Mb&M2b2M6&.v2M2v8SGviM.2bM2.2v2bG&2Mb2i&v3.v2b2)b3)&Mb2&)2bM2b&vMvb)v3dvSbv2Kv11f&v.v2)bv7.v2C3.vC7hC.hC2hC3.Ch4CG.h2GSh2C3zGdChz-dC7v5C2hCvC3vj&C3v2Cv9dv8M2vd-SM2KjMbM2b&M2.M2Kj.-v7S.v3.-&M2.2bM2.&M2b2&vb)bM2v&v2M&b4Mb2&M)b3)bM&g2&gv)-v2.d2v3CvC3v.vCv10S.v9.C7.Cv.Chv2h2C2hC2.2ChC2h.2h2SvCh4CdC4hC2hCvC2v3CvC9vMC3vdv7M2v6M4vM4.dv&M6.M2.-&MKMvdv7.-v2Mb2MKM.2bM2&MvMb2&vG-&M2bG&v&b5Mb)M&b)b)bMv2bH3&)2v3-v2ivC5.-C2vC2v5C3v2Sv7S2C6vC2vChC2hCdC3h.2ChC3G.C2hC4dh3C2h2LC3v3CvChCvC4v2C5vC2vdv6M%jv5M&MKM2b2M2b&v2M6.bM2.biK&v4Sv4SG&vMb2M2&.2vb3.vb)&b&b)&M2G-M3b)&b&M)2vb)2&b)v2.gH3&Hbgv2g2v3C4v-)vC5v5C.CvzCv4dvS.vSC12hvG.C3G.Ch2vC.h2CdhC2.dC2LCh4vCvCvCh3C2v2C2hvdvC4v3d2v6M%Mv5&Mj2M2b2M2&M6Kj.-bM.-Sv6&Gv4&b&M.2&2b2.2vb)bv2.-&b2)eM3-G&M&)eM3vb)v2b)&)bv3&2bgH2&H&gH2v3z.C2v)-vC12v.vC5vz.-CvC5dC4dvhvG.C3G.vChCh2C2.SC.z-.ChLhC2v2Ch6C3vdvC3v.dvdCv5dv6M%jM7jKji&bM6bMyM2&.v3.v2M2viM.-v3M.b2M.G.bGbM&v.-&v2SG&b)e)b&2G-M3b)b2Mv)-v2.bv.&v3ivgH3&H&H3v&g.-vhv-GvC3dC8-)-zC5z-.C7vC3.-vCvG.C3G.h2Cdh3z-2C2zG&Ch2C3vh2Ch3C5v-vC3v.&Cv6d2v6MKjiM2jM3jKjM9&2Mv2.2v4&Mb2&v2SG.&v.2b2&.G&)-&MbMb)&vM.G&H)Hb&.&bGvM2)-&g2&H)Mv.Mv8&2eHgTWHeH&gH)2vhCG-vhC2vC3dC4SbSC4vdz.-C3hvdvC3z-.vCzG.ChC.C2hz.Ch2zGShCz-ChvChChChC2h2CvC3hz-vC3v.&v2Mfv4dv6M%jM3j2M3KjM4jM4.b&v3S&2M4b2SvM.-&2M.G.b2.G.bG&b.2)2&vMb)&H3b&vMb2v2.b.&bHgH)&i&2v4.v2gHgT3h2e2H&H2)-vh2zGvh2C3.vC6zC2dC3vChC3vCbe-CvdzG-vC2.Th4CWh.SCh2z-dC3vhvh4CdhvdChC.vC2hv.vCv3b&v2&jfv10&j2M2jKjM8jKjM3b&v3MbMj2M3.-v2Mb3M2.GbGb.Gb.-b.2&b)bM.b2&bH2bgvi&bv2M2.vgH3&g&Sg2&v.-.&H3h2WTWSeH&H2)GC2h2.C2hCv.-Ch3vdC4v2z.C2LvShChgbzC2vz-GCh5C.h2Ch-.Ch2CGSChCdh7Ch2C2hC-.C3v2C2v3&v3MKMvM&vMv6M4jKjM8jKjM3&M&MvM8bGdM2b.byM.Gb-G-b3Gb.2&)b2M&b2&gH4&vMb&v2M&v&3H3e2H2g&vdv3&2vS3TSTgH3)-h3C3.h2z-)Ch3C4h2C2.-C2hb-SChC2hC.C2.-h3LhdC2h4G-Ch2CzdhC-ShChCdh5C3v.SC3v2C2v7MjfvM4v2M8j3M2iM2&M2jKjM16.-&M2b.dM2.Gb.-b2Kb3.2b4Mb)&M&2bH2&vSHg&i2v.v2gH3e2H3&v4&g2Se2ThThWH3)Gh5.-C3)-C2h8Cz-GzCLg-vC5.-Chz.h3L.SC2Lh2W-.Ch2Ch3z-.hCh2Ch2C4hCv.2v3Cv4Mfv4MKMv2M2v2Mj2M6j2M4v2M3j%&3vM6jM3j2MbGdyM.G.M2.Gb2GMK.M.b.2gH&gb%b&2.bgH3SeH2&v5Se2pge2H3&ivivgH5WhT2hg2H";
+
+const baseGrid = new Uint8Array(NW * NH);
+(() => {
+  const map = new Int8Array(128).fill(-1);
+  for (let i = 0; i < 64; i++) map[ALPHA64.charCodeAt(i)] = i;
+  let p = 0, out = 0, len = SCENE_RLE.length;
+  while (p < len && out < NW * NH) {
+    const idx = map[SCENE_RLE.charCodeAt(p++)];
+    let cnt = 0;
+    while (p < len) {
+      const c = SCENE_RLE.charCodeAt(p);
+      if (c >= 48 && c <= 57) { cnt = cnt * 10 + (c - 48); p++; } else break;
+    }
+    if (cnt === 0) cnt = 1;
+    for (let k = 0; k < cnt && out < NW * NH; k++) baseGrid[out++] = idx;
+  }
+})();
+
+const off = document.createElement("canvas");
+off.width = NW; off.height = NH;
+const offCtx = off.getContext("2d", { alpha: false });
+const imgData = offCtx.createImageData(NW, NH);
+const data = imgData.data;
+
+const canvas = document.getElementById("pixelCanvas");
+const ctx = canvas.getContext("2d", { alpha: false });
+
+const state = { mode: "live", tod: "original" };
+const TOD_GRADE = {
+  original: [1.00, 1.00, 1.00, 0, 0, 0],
+  dawn:     [1.08, 0.98, 0.90, 10, 4, -4],
+  midday:   [0.98, 1.04, 1.06, 4, 8, 12],
+  twilight: [0.84, 0.74, 0.96, 2, -6, 18],
+  night:    [0.44, 0.48, 0.72, -8, -4, 16]
+};
+
+window.addEventListener("message", e => {
+  if (e.data && typeof e.data === "object") {
+    if (e.data.tod && TOD_GRADE[e.data.tod]) state.tod = e.data.tod;
+    if (e.data.mode === "live" || e.data.mode === "static") state.mode = e.data.mode;
+  }
+});
+
+const motes = Array.from({ length: 14 }, (_, i) => ({
+  x: (i * 19.3) % NW,
+  y: 88 + (i * 7.1) % 34,
+  vx: 1.6 + (i % 4) * 0.55,
+  phase: i * 1.17
+}));
+
+const stars = Array.from({ length: 34 }, (_, i) => ({
+  x: (i * 29 + 7) % NW,
+  y: (i * 11 + 3) % 44,
+  p: i * 0.9
+}));
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  canvas.width = Math.max(1, Math.round(window.innerWidth * dpr));
+  canvas.height = Math.max(1, Math.round(window.innerHeight * dpr));
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener("resize", resize);
+
+function clamp(v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+function renderPixelFrame(t) {
+  const isLive = state.mode === "live";
+  const grade = TOD_GRADE[state.tod];
+  const gr = grade[0], gg = grade[1], gb = grade[2];
+  const ar = grade[3], ag = grade[4], ab = grade[5];
+  const cloudShift = isLive ? Math.floor(t * 0.8) % NW : 0;
+
+  for (let y = 0; y < NH; y++) {
+    const rowOff = y * NW;
+    for (let x = 0; x < NW; x++) {
+      let srcX = x, srcY = y;
+      if (isLive) {
+        if (y < HORIZON_Y[x]) {
+          const sx = (x - cloudShift + NW) % NW;
+          if (y < HORIZON_Y[sx]) srcX = sx;
+        } else if (y >= 96) {
+          const wave = Math.sin(t * 2.1 + x * 0.14 + y * 0.18);
+          if (wave > 0.78 && (y % 2 === 0)) srcX = Math.min(NW - 1, x + 1);
+          else if (wave < -0.78 && (y % 2 === 1)) srcX = Math.max(0, x - 1);
+        }
+      }
+      const rgb = PALETTE_RGB[baseGrid[srcY * NW + srcX]];
+      const o = (rowOff + x) * 4;
+      data[o]     = clamp(rgb[0] * gr + ar);
+      data[o + 1] = clamp(rgb[1] * gg + ag);
+      data[o + 2] = clamp(rgb[2] * gb + ab);
+      data[o + 3] = 255;
+    }
+  }
+
+  if (isLive) {
+    for (let i = 0; i < RIVER_PIXELS.length; i++) {
+      const rx = RIVER_PIXELS[i][0], ry = RIVER_PIXELS[i][1];
+      if (Math.sin(t * 3.2 + rx * 0.35 + ry * 1.4) > 0.88) {
+        const o = (ry * NW + rx) * 4;
+        data[o] = clamp(data[o] + 38);
+        data[o + 1] = clamp(data[o + 1] + 44);
+        data[o + 2] = clamp(data[o + 2] + 52);
+      }
+    }
+    for (let i = 0; i < motes.length; i++) {
+      const m = motes[i];
+      const mx = Math.floor((m.x + t * m.vx) % NW);
+      const my = Math.floor(m.y + Math.sin(t * 1.6 + m.phase) * 2.5);
+      if (mx >= 0 && mx < NW && my >= 85 && my < NH) {
+        const o = (my * NW + mx) * 4;
+        const nightMode = state.tod === "night";
+        data[o] = nightMode ? 255 : 252;
+        data[o + 1] = nightMode ? 236 : 242;
+        data[o + 2] = nightMode ? 140 : 210;
+      }
+    }
+    if (state.tod === "night") {
+      for (let i = 0; i < stars.length; i++) {
+        const s = stars[i];
+        if (s.y < HORIZON_Y[s.x] - 4 && Math.sin(t * 2.4 + s.p) > 0.2) {
+          const o = (s.y * NW + s.x) * 4;
+          data[o] = 242; data[o + 1] = 246; data[o + 2] = 255;
+        }
+      }
+    }
+  }
+
+  offCtx.putImageData(imgData, 0, 0);
+  const W = canvas.width, H = canvas.height;
+  ctx.imageSmoothingEnabled = false;
+  const scale = Math.max(W / NW, H / NH);
+  const dw = Math.ceil(NW * scale), dh = Math.ceil(NH * scale);
+  ctx.drawImage(off, 0, 0, NW, NH, Math.floor((W - dw) * 0.5), Math.floor((H - dh) * 0.5), dw, dh);
+}
+
+resize();
+function loop(ts) {
+  renderPixelFrame(ts * 0.001);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
