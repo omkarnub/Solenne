@@ -17,10 +17,56 @@ SFM.Widgets = (() => {
     return `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
   }
 
+  let liveData = null;
+  let strictMode = false;
+
+  function setLiveData(data) {
+    liveData = data && typeof data === "object" ? data : null;
+  }
+
+  function setStrictMode(enabled) {
+    strictMode = Boolean(enabled);
+  }
+
+  function getDataBucket(key) {
+    if (liveData && liveData[key] != null) return liveData[key];
+    if (strictMode) return null;
+    return SFM.SAMPLE_DATA ? SFM.SAMPLE_DATA[key] : null;
+  }
+
+  function emptyState(label) {
+    return `<div class="w-row w-center"><span class="w-sub">${esc(label || "—")}</span></div>`;
+  }
+
   function renderBody(layer, now) {
-    const d = SFM.SAMPLE_DATA;
+    const d = strictMode ? (liveData || {}) : (liveData ? Object.assign({}, SFM.SAMPLE_DATA, liveData) : SFM.SAMPLE_DATA);
     const v = layer.variant;
     const tc = layer.textColor || "#ffffff";
+
+    // In strict mode (phone), never fall back to sample data if a provider has no value.
+    const needsKey = {
+      weather: "weather",
+      music: "music",
+      now_playing_art: "music",
+      calendar: "calendar",
+      battery: "battery",
+      pc_telemetry: "pcTelemetry",
+      network: "network",
+      notifications: "notifications",
+      focus: "focus",
+      world_clock: "worldClock",
+      habits: "habits",
+      quote: "quote",
+      countdown: "countdown",
+      sun: "sun",
+      moon_phase: "moon",
+      aqi: "aqi",
+      todo: "todo",
+      stopwatch: "stopwatch"
+    }[layer.widgetType];
+    if (strictMode && needsKey && !getDataBucket(needsKey)) {
+      return emptyState("—");
+    }
 
     switch (layer.widgetType) {
       case "weather": {
@@ -105,7 +151,7 @@ SFM.Widgets = (() => {
               <span class="w-gauge-lbl">${lbl}</span>
             </div>`;
           };
-          return `<div class="w-gauges-row">${ring("PHONE", b.phone, b.charging)}${ring("PC", b.pc, false)}${ring("BUDS", b.buds, false)}</div>`;
+          return `<div class="w-gauges-row">${ring("PHONE", b.phone, b.charging)}${b.pc != null ? ring("PC", b.pc, false) : ""}${b.buds != null ? ring("BUDS", b.buds, false) : ""}</div>`;
         }
         if (v === "bar") {
           const c = pctColor(b.phone);
@@ -500,5 +546,5 @@ SFM.Widgets = (() => {
     }
   }
 
-  return { renderInto, renderBody };
+  return { renderInto, renderBody, setLiveData, setStrictMode, getDataBucket };
 })();

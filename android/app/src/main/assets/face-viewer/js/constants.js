@@ -726,7 +726,7 @@ SFM.createDefaultPreset = function (name) {
     frame: { presetId: "9_19_5", width: 390, height: 844, notch: "pill" },
     background: {
       sourceType: "sample",
-      entryPath: "samples/01_fluid_morph.html",
+      entryPath: "bgs/01 fluid_morph.html",
       displayName: "01 · Fluid Morph",
       files: null,
       adjust: SFM.defaultBgAdjust(),

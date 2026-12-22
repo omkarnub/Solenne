@@ -213,6 +213,10 @@ SFM.Background = (() => {
 })();
 </script>`;
 
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
   function init({ iframe, stage, onMissingAssets, onPlaybackInfo, onPickSelector }) {
     iframeEl = iframe;
     stageEl = stage;
@@ -345,6 +349,11 @@ SFM.Background = (() => {
     }
 
     if (bgConfig.sourceType === "sample" && bgConfig.entryPath) {
+      if (location.protocol === "file:") {
+        iframeEl.removeAttribute("srcdoc");
+        iframeEl.src = encodeURI(bgConfig.entryPath);
+        return { missing: [] };
+      }
       try {
         const res = await fetch(bgConfig.entryPath);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -354,7 +363,7 @@ SFM.Background = (() => {
         return { missing: [] };
       } catch (err) {
         iframeEl.srcdoc = `<!doctype html><html><body style="margin:0;background:#11131a;color:#94a3b8;font:13px sans-serif;display:grid;place-items:center;height:100vh;text-align:center;padding:20px;">
-          <div>Could not load <b>${bgConfig.entryPath}</b>.<br>Start via the local server launcher or drag &amp; drop an .html file.</div>
+          <div>Could not load <b>${escHtml(bgConfig.entryPath)}</b>.<br>Start via the local server launcher or drag &amp; drop an .html file.</div>
         </body></html>`;
         return { missing: [bgConfig.entryPath] };
       }
@@ -391,7 +400,12 @@ SFM.Background = (() => {
     if (a.hue !== 0) filterParts.push(`hue-rotate(${a.hue}deg)`);
     if (a.grayscale > 0) filterParts.push(`grayscale(${a.grayscale}%)`);
     if (a.sepia > 0) filterParts.push(`sepia(${a.sepia}%)`);
-    iframeEl.style.filter = filterParts.length ? filterParts.join(" ") : "none";
+    const filterStr = filterParts.length ? filterParts.join(" ") : "none";
+    iframeEl.style.filter = filterStr;
+    ["bgImageMedia", "bgVideoMedia"].forEach((mid) => {
+      const m = document.getElementById(mid);
+      if (m) m.style.filter = filterStr;
+    });
 
     /* Warmth + Dim + Overlays */
     const warmthEl = stageEl.querySelector(".bg-ov-warmth");

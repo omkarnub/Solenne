@@ -1,6 +1,7 @@
 package com.solenne.app
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -39,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -75,9 +77,22 @@ fun SolenneFacesPage(
     }
 
     val deck = ui.facesDeck
-    var currentIndex by remember(deck.size) { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("solenne_faces_prefs", Context.MODE_PRIVATE)
+    }
+    var currentIndex by remember(deck.size) {
+        val savedId = prefs.getString("selected_face_id", null)
+        val idx = if (savedId != null) deck.indexOfFirst { it.id == savedId } else -1
+        mutableIntStateOf(if (idx >= 0) idx else 0)
+    }
     val safeIndex = if (deck.isEmpty()) 0 else currentIndex.coerceIn(0, deck.lastIndex)
     val currentItem = deck.getOrNull(safeIndex)
+
+    LaunchedEffect(currentItem?.id) {
+        val id = currentItem?.id ?: return@LaunchedEffect
+        prefs.edit().putString("selected_face_id", id).apply()
+    }
 
     // Auto-fading minimal HUD (only visible briefly after swipe or tap)
     var showHud by remember { mutableStateOf(false) }
@@ -172,12 +187,21 @@ fun SolenneFacesPage(
                 wv.evaluateJavascript("window.renderFacePreset && window.renderFacePreset($quoted);", null)
             }
 
-            // Forward live weather code to weather sky shader
-            val weatherCode = ui.syncedWeather?.weatherCode ?: 0
-            LaunchedEffect(viewerReady, weatherCode) {
+            // Push real live telemetry/weather/music/battery data into viewer (zero sample data)
+            val liveDataJson = remember(
+                ui.syncedWeather,
+                ui.track,
+                ui.playback,
+                ui.systemStats,
+                ui.notifications,
+            ) {
+                buildSolenneLiveDataJson(context, ui)
+            }
+            LaunchedEffect(viewerReady, liveDataJson) {
                 val wv = webViewRef ?: return@LaunchedEffect
                 if (!viewerReady) return@LaunchedEffect
-                wv.evaluateJavascript("window.setSolenneWeather && window.setSolenneWeather($weatherCode);", null)
+                val quoted = JSONObject.quote(liveDataJson)
+                wv.evaluateJavascript("window.setSolenneData && window.setSolenneData($quoted);", null)
             }
 
             DisposableEffect(Unit) {
@@ -223,8 +247,9 @@ fun SolenneFacesPage(
                                         null,
                                     )
                                 }
+                                val quotedData = JSONObject.quote(liveDataJson)
                                 view?.evaluateJavascript(
-                                    "window.setSolenneWeather && window.setSolenneWeather($weatherCode);",
+                                    "window.setSolenneData && window.setSolenneData($quotedData);",
                                     null,
                                 )
                             }
@@ -333,4 +358,132 @@ fun SolenneFacesPage(
             }
         }
     }
+}
+
+private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): String {
+    val root = JSONObject()
+
+    // Real Android phone battery
+    val batteryIntent = runCatching {
+        context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+    }.getOrNull()
+    if (batteryIntent != null) {
+        val level = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val status = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        val pct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else 0
+        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        root.put(
+            "battery",
+            JSONObject()
+                .put("phone", pct)
+                .put("charging", charging),
+        )
+    }
+
+    // Real synced weather + sunrise/sunset
+    val w = ui.syncedWeather
+    if (w != null && w.hasWeather) {
+        val isF = w.weatherUnit.equals("F", ignoreCase = true)
+        fun fmtTemp(c: Double): String {
+            val v = if (isF) (c * 9.0 / 5.0 + 32.0) else c
+            return "${Math.round(v)}°"
+        }
+        val hourlyArr = org.json.JSONArray()
+        for (h in w.hourly.take(4)) {
+            hourlyArr.put(org.json.JSONArray().put("${h.hour}h").put(fmtTemp(h.tempC)))
+        }
+        root.put(
+            "weather",
+            JSONObject()
+                .put("temp", fmtTemp(w.tempC))
+                .put("hi", fmtTemp(w.highC))
+                .put("lo", fmtTemp(w.lowC))
+                .put("cond", w.condition)
+                .put("city", w.city)
+                .put("hum", "${w.humidityPct}%")
+                .put("wind", "${Math.round(w.windKmh)} km/h")
+                .put("weatherCode", w.weatherCode)
+                .put("hourly", hourlyArr),
+        )
+        if (w.sunrise.isNotBlank() || w.sunset.isNotBlank()) {
+            root.put(
+                "sun",
+                JSONObject()
+                    .put("nextType", if (w.isDay) "Sunset" else "Sunrise")
+                    .put("nextTime", if (w.isDay) w.sunset else w.sunrise)
+                    .put("rise", w.sunrise)
+                    .put("set", w.sunset)
+                    .put("progress", if (w.isDay) 0.5 else 0.0),
+            )
+        }
+    }
+
+    // Real music track & playback
+    val tr = ui.track
+    if (tr != null && tr.title.isNotBlank()) {
+        val pb = ui.playback
+        val dur = tr.durationMs.coerceAtLeast(1L)
+        val pos = pb.positionMs.coerceIn(0L, dur)
+        val pct = ((pos * 100L) / dur).toInt().coerceIn(0, 100)
+        fun fmtMs(ms: Long): String {
+            val totalSec = (ms / 1000L).coerceAtLeast(0L)
+            return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
+        }
+        root.put(
+            "music",
+            JSONObject()
+                .put("title", tr.title)
+                .put("artist", tr.artist)
+                .put("elapsed", fmtMs(pos))
+                .put("total", fmtMs(dur))
+                .put("pct", pct)
+                .put("lyric", ""),
+        )
+    }
+
+    // Real PC telemetry & network
+    val stats = ui.systemStats
+    if (stats != null) {
+        root.put(
+            "pcTelemetry",
+            JSONObject()
+                .put("cpu", Math.round(stats.cpuPct))
+                .put("cpuTemp", stats.cpuTempC?.let { Math.round(it) } ?: 0)
+                .put("gpu", Math.round(stats.gpuPct))
+                .put("gpuTemp", stats.gpuTempC?.let { Math.round(it) } ?: 0)
+                .put("ramPct", Math.round(stats.ramPct))
+                .put("ramText", String.format(java.util.Locale.US, "%.1fG", stats.ramUsedGb)),
+        )
+        root.put(
+            "network",
+            JSONObject()
+                .put("down", String.format(java.util.Locale.US, "%.1f", stats.netDownMbps))
+                .put("up", String.format(java.util.Locale.US, "%.1f", stats.netUpMbps))
+                .put("ping", "—")
+                .put("points", org.json.JSONArray()),
+        )
+    }
+
+    // Real notifications
+    if (ui.notifications.isNotEmpty()) {
+        val arr = org.json.JSONArray()
+        for (n in ui.notifications.take(2)) {
+            arr.put(
+                JSONObject()
+                    .put("app", n.title)
+                    .put("text", n.body)
+                    .put("time", ""),
+            )
+        }
+        root.put(
+            "notifications",
+            JSONObject()
+                .put("unread", ui.notifications.size)
+                .put("items", arr),
+        )
+    }
+
+    return root.toString()
 }
