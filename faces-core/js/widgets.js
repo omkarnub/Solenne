@@ -79,12 +79,12 @@ SFM.Widgets = (() => {
         }
         if (v === "telemetry") {
           return `<div class="w-row w-between">
-            <div class="w-col"><span class="w-big">${w.temp}</span><span class="w-sub">${w.city}</span></div>
-            <div class="w-col w-right"><span class="w-mono">H ${w.hi} · L ${w.lo}</span><span class="w-sub">HUM ${w.hum} · ${w.wind}</span></div>
+            <div class="w-col"><span class="w-big">${w.temp ?? "—"}</span><span class="w-sub">${w.city ?? "—"}</span></div>
+            <div class="w-col w-right"><span class="w-mono">H ${w.hi ?? "—"} · L ${w.lo ?? "—"}</span><span class="w-sub">HUM ${w.hum ?? "—"} · ${w.wind ?? "—"}</span></div>
           </div>`;
         }
         if (v === "editorial") {
-          return `<div class="w-col w-center"><span class="w-sub w-caps">${w.city} · ${w.cond}</span><span class="w-big">${w.temp} <span class="w-sub">(${w.hi}/${w.lo})</span></span></div>`;
+          return `<div class="w-col w-center"><span class="w-sub w-caps">${w.city ?? "—"} · ${w.cond ?? "—"}</span><span class="w-big">${w.temp ?? "—"} <span class="w-sub">(${w.hi ?? "—"}/${w.lo ?? "—"})</span></span></div>`;
         }
         return `<div class="w-row w-gap"><span class="w-icon">◐</span><span class="w-big">${w.temp}</span><span class="w-sub">${w.cond}</span></div>`;
       }
