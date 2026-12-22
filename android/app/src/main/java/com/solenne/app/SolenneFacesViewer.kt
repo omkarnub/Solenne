@@ -235,47 +235,53 @@ fun SolenneFacesPage(
                 },
             )
 
-            // Glitch-free gesture layer: strict vertical axis lock + debounce + tap-to-show HUD
+            // Fast, glitch-free vertical swipe layer (triggers immediately past threshold,
+            // never waits on parent cancellation, plus tap-to-show minimal HUD)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(deck.size) {
-                        detectTapGestures(
-                            onTap = { hudTrigger++ },
-                        )
-                    }
-                    .pointerInput(deck.size) {
-                        var totalX = 0f
-                        var totalY = 0f
-                        detectDragGestures(
-                            onDragStart = {
-                                totalX = 0f
-                                totalY = 0f
-                            },
-                            onDrag = { _, dragAmount ->
-                                totalX += dragAmount.x
-                                totalY += dragAmount.y
-                            },
-                            onDragEnd = {
-                                val now = System.currentTimeMillis()
-                                val isVertical = abs(totalY) > abs(totalX) * 1.35f
-                                if (deck.size > 1 && isVertical && abs(totalY) > 80f && now - lastSwipeMs > 280L) {
-                                    lastSwipeMs = now
-                                    currentIndex = if (totalY < 0f) {
-                                        (safeIndex + 1) % deck.size
-                                    } else {
-                                        (safeIndex - 1 + deck.size) % deck.size
+                    .pointerInput(deck.size, safeIndex) {
+                        awaitPointerEventScope {
+                            var startX = 0f
+                            var startY = 0f
+                            var active = false
+                            var switched = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: continue
+                                if (change.pressed && !active) {
+                                    startX = change.position.x
+                                    startY = change.position.y
+                                    active = true
+                                    switched = false
+                                } else if (change.pressed && active && !switched && deck.size > 1) {
+                                    val dx = change.position.x - startX
+                                    val dy = change.position.y - startY
+                                    val now = System.currentTimeMillis()
+                                    if (abs(dy) > 72f && abs(dy) > abs(dx) * 1.25f && now - lastSwipeMs > 220L) {
+                                        switched = true
+                                        lastSwipeMs = now
+                                        change.consume()
+                                        currentIndex = if (dy < 0f) {
+                                            (safeIndex + 1) % deck.size
+                                        } else {
+                                            (safeIndex - 1 + deck.size) % deck.size
+                                        }
+                                        hudTrigger++
                                     }
-                                    hudTrigger++
+                                } else if (!change.pressed && active) {
+                                    if (!switched) {
+                                        val dx = change.position.x - startX
+                                        val dy = change.position.y - startY
+                                        if (abs(dx) < 18f && abs(dy) < 18f) {
+                                            hudTrigger++
+                                        }
+                                    }
+                                    active = false
+                                    switched = false
                                 }
-                                totalX = 0f
-                                totalY = 0f
-                            },
-                            onDragCancel = {
-                                totalX = 0f
-                                totalY = 0f
-                            },
-                        )
+                            }
+                        }
                     },
             )
 

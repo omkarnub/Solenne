@@ -145,31 +145,41 @@
         layersStage.innerHTML = "";
         for (const layer of layers) {
           if (!layer || layer.visible === false) continue;
+          const l = Object.assign({}, layer);
+          if (l.type === "clock" && (l.layout === "center" || l.layout === "stacked_center")) {
+            l.align = "center";
+            if (Math.abs((l.x ?? 50) - 50) <= 3.5) l.x = 50;
+            if (Math.abs((l.y ?? 50) - 50) <= 3.5) l.y = 50;
+          }
           const node = document.createElement("div");
           node.className = "canvas-layer";
-          node.style.left = (layer.x ?? 50) + "%";
-          node.style.top = (layer.y ?? 50) + "%";
-          node.style.width = (layer.w ?? 50) + "%";
-          node.style.height = (layer.h ?? 15) + "%";
-          node.style.opacity = String(layer.opacity ?? 1);
-          node.style.mixBlendMode = layer.blendMode || "normal";
-          node.style.transform = `translate(-50%, -50%) rotate(${layer.rotation || 0}deg)`;
+          node.style.left = (l.x ?? 50) + "%";
+          node.style.top = (l.y ?? 50) + "%";
+          node.style.width = (l.w ?? 50) + "%";
+          node.style.height = (l.h ?? 15) + "%";
+          node.style.opacity = String(l.opacity ?? 1);
+          node.style.mixBlendMode = l.blendMode || "normal";
+          node.style.transform = `translate(-50%, -50%) rotate(${l.rotation || 0}deg)`;
 
           const inner = document.createElement("div");
-          inner.className = layer.type === "widget" ? "layer-inner widget-inner" : "layer-inner";
+          inner.className = l.type === "widget" ? "layer-inner widget-inner" : "layer-inner";
+          if (l.type === "clock" && (l.layout === "center" || l.layout === "stacked_center")) {
+            inner.style.justifyContent = "center";
+            inner.style.textAlign = "center";
+          }
           node.appendChild(inner);
           layersStage.appendChild(node);
 
           try {
-            if (layer.type === "clock") {
-              SFM.Effects.renderClockInto(inner, layer, now, u, customFonts);
-            } else if (layer.type === "date" || layer.type === "text") {
-              SFM.Effects.renderTextOrDateInto(inner, layer, now, u, customFonts);
-            } else if (layer.type === "widget") {
-              SFM.Widgets.renderInto(inner, layer, now, u, customFonts);
+            if (l.type === "clock") {
+              SFM.Effects.renderClockInto(inner, l, now, u, customFonts);
+            } else if (l.type === "date" || l.type === "text") {
+              SFM.Effects.renderTextOrDateInto(inner, l, now, u, customFonts);
+            } else if (l.type === "widget") {
+              SFM.Widgets.renderInto(inner, l, now, u, customFonts);
             }
           } catch (e) {
-            console.error("[SolenneViewer] layer render error:", layer.type, e);
+            console.error("[SolenneViewer] layer render error:", l.type, e);
           }
         }
       }
@@ -247,17 +257,8 @@
         try {
           const p = typeof presetJsonOrObj === "string" ? JSON.parse(presetJsonOrObj) : presetJsonOrObj;
           if (!p) return;
-          const isSwitch = lastPresetId && lastPresetId !== (p.id || "");
           lastPresetId = p.id || "";
-          if (isSwitch) {
-            rootEl.classList.add("switching");
-            setTimeout(() => {
-              applyPresetNow(p);
-              requestAnimationFrame(() => rootEl.classList.remove("switching"));
-            }, 140);
-          } else {
-            applyPresetNow(p);
-          }
+          applyPresetNow(p);
         } catch (err) {
           console.error("[SolenneViewer] renderFacePreset error:", err);
         }
