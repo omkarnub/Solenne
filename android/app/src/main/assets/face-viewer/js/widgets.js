@@ -327,11 +327,11 @@ SFM.Widgets = (() => {
           </div>`;
         }
         return `<div class="w-row w-gap" style="width:100%">
-          <div class="w-art-sq"></div>
-          <div class="w-col" style="min-width:0;flex:1">
+          <div class="w-art-sq">♪</div>
+          <div class="w-col" style="min-width:0;flex:1;gap:0.12em">
             <b class="w-title">${m.title}</b>
             <span class="w-sub">${m.artist}</span>
-            <div class="w-bar"><i style="width:${m.pct}%"></i></div>
+            <div class="w-bar" style="margin-top:0.18em"><i style="width:${m.pct}%"></i></div>
           </div>
         </div>`;
       }
@@ -506,15 +506,23 @@ SFM.Widgets = (() => {
     const u = Math.max(1, uPx || 3.9);
     const fontSpec = SFM.Effects.resolveFont(layer.fontId, layer.fontVariant, customFonts);
     const radiusPx = Math.max(0, (layer.cornerRadius || 0) * u);
-    const padPx = Math.max(2, (layer.padding || 2.4) * u);
+    const rawPadPx = Math.max(2, (layer.padding || 2.2) * u);
     const borderPx = Math.max(0, (layer.borderWidth || 0) * u);
+
+    // Measure actual box height so padding and font size NEVER clip text vertically.
+    const boxH = innerEl.getBoundingClientRect().height ||
+      (innerEl.parentElement && innerEl.parentElement.getBoundingClientRect().height) ||
+      ((layer.h || 14) / 100) * (window.innerHeight || 412);
+    const padY = Math.min(rawPadPx, Math.max(4, boxH * 0.14));
+    const padX = Math.min(rawPadPx * 1.4, Math.max(10, boxH * 0.28));
+    const innerH = Math.max(16, boxH - padY * 2);
 
     innerEl.style.fontFamily = fontSpec.family;
     innerEl.style.fontWeight = fontSpec.weight;
     innerEl.style.fontStyle = fontSpec.style;
     innerEl.style.color = layer.textColor || "#ffffff";
     innerEl.style.borderRadius = `${radiusPx.toFixed(1)}px`;
-    innerEl.style.padding = `${padPx.toFixed(1)}px ${(padPx * 1.45).toFixed(1)}px`;
+    innerEl.style.padding = `${padY.toFixed(1)}px ${padX.toFixed(1)}px`;
     const calmBorderPx = borderPx > 0 ? Math.min(1, Math.max(0.6, borderPx)) : 0;
     innerEl.style.border = calmBorderPx > 0
       ? `${calmBorderPx.toFixed(2)}px solid ${SFM.Glass.hexToRgba(layer.borderColor || "#ffffff", Math.min(0.18, layer.borderOpacity ?? 0.14))}`
@@ -531,11 +539,19 @@ SFM.Widgets = (() => {
       innerEl.appendChild(body);
     }
     body.innerHTML = renderBody(layer, now);
-    if (layer.fontSize != null && layer.fontSize > 0) {
-      body.style.fontSize = `${(layer.fontSize * u).toFixed(1)}px`;
-    } else {
-      body.style.fontSize = "";
-    }
+
+    // Clamp font size to fit inner height cleanly with zero top/bottom slicing.
+    const wt = layer.widgetType;
+    const vr = layer.variant;
+    const isRings = (wt === "battery" || wt === "pc_telemetry") && vr === "rings";
+    const isMultiLine = wt === "now_playing_art" || wt === "calendar" || wt === "notifications" || wt === "todo" ||
+      (wt === "music" && vr !== "vinyl") || (wt === "battery" && vr === "bar");
+    const isTelemetry = (wt === "weather" && (vr === "telemetry" || vr === "hourly")) || wt === "world_clock" || wt === "quote";
+    const divisor = isRings ? 4.35 : isMultiLine ? 3.15 : isTelemetry ? 2.85 : 1.95;
+    const maxFitFs = Math.max(7.5, innerH / divisor);
+    const desiredFs = (layer.fontSize != null && layer.fontSize > 0) ? (layer.fontSize * u) : (3.0 * u);
+    const finalFs = Math.min(desiredFs, maxFitFs);
+    body.style.fontSize = `${finalFs.toFixed(1)}px`;
     if (layer.letterSpacing != null) {
       body.style.letterSpacing = `${layer.letterSpacing}em`;
     } else {

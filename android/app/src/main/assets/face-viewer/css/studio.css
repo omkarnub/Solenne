@@ -685,9 +685,10 @@ select.ctrl-select:focus, input.ctrl-input:focus { border-color: var(--white); b
 .w-dial-svg { width: 4.5em; height: 4.5em; display: block; flex-shrink: 0; }
 .w-moon-svg { width: 2.5em; height: 2.5em; flex-shrink: 0; }
 .w-art-sq {
-  width: 2.7em; height: 2.7em; border-radius: 0.62em;
-  background: linear-gradient(145deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.06) 100%);
+  width: 2.45em; height: 2.45em; border-radius: 0.55em;
+  background: linear-gradient(145deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.06) 100%);
   border: 1px solid rgba(255,255,255,0.16); flex-shrink: 0;
+  display: grid; place-items: center; font-size: 1.0em; color: rgba(255,255,255,0.62);
 }
 .w-art-dot {
   position: absolute; inset: 24%; border-radius: 50%;
