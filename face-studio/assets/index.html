@@ -3,223 +3,254 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Solenne Face Maker</title>
+  <title>Solenne Face Studio</title>
   <link rel="stylesheet" href="css/studio.css" />
+  <link rel="stylesheet" href="studio-wizard.css" />
 </head>
-<body>
-  <div class="app-shell">
-    <!-- Top Bar -->
-    <header class="topbar">
-      <div class="topbar-left">
-        <div class="brand">
-          <span class="brand-mark"></span>
-          <span>Solenne</span>
-        </div>
-        <div class="divider-v"></div>
-        <input id="presetNameInput" class="preset-name-input" type="text" value="Solenne Minimal" aria-label="Face name" />
-      </div>
-
-      <div class="topbar-center">
-        <select id="framePresetSelect" class="ctrl-select" title="Phone aspect ratio"></select>
-        <div id="customFrameInputs" style="display:none;align-items:center;gap:4px;">
-          <input id="customFrameW" class="ctrl-input" type="number" min="240" max="1200" value="400" style="width:54px" title="Custom width" />
-          <span style="color:var(--text-3)">×</span>
-          <input id="customFrameH" class="ctrl-input" type="number" min="240" max="2400" value="860" style="width:54px" title="Custom height" />
-        </div>
-        <div class="seg" id="orientSeg">
-          <button type="button" data-orient="portrait" class="active">Portrait</button>
-          <button type="button" data-orient="landscape">Landscape</button>
-        </div>
-        <button id="safeGuidesBtn" class="btn ghost sm" type="button" title="Toggle safe-area guides">Safe</button>
-        <button id="aodBtn" class="btn ghost sm" type="button" title="Toggle Always-On Display preview">AOD</button>
-        <button id="interactBtn" class="btn ghost sm" type="button" title="Interact directly with HTML scene">Interact</button>
-        <button id="cleanPreviewBtn" class="btn ghost sm" type="button" title="Clean fullscreen preview">Preview</button>
-      </div>
-
-      <div class="topbar-right">
-        <button id="undoBtn" class="btn icon-btn" type="button" title="Undo (Ctrl+Z)">↶</button>
-        <button id="redoBtn" class="btn icon-btn" type="button" title="Redo (Ctrl+Y)">↷</button>
-        <div class="divider-v"></div>
-        <button id="savePresetBtn" class="btn" type="button" title="Save changes to this face">Save</button>
-        <button id="saveAsNewBtn" class="btn" type="button" title="Save as a new face (Face_No_N)">Save New</button>
-        <button id="saveNextBtn" class="btn primary" type="button" title="Save this face and automatically load the next HTML background">Save &amp; Next →</button>
-        <button id="exportZipBtn" class="btn" type="button" title="Export current face as ZIP">ZIP</button>
-      </div>
-    </header>
-
-    <!-- 3-Pane Workspace -->
-    <main class="workspace">
-      <!-- LEFT PANE: Layers, Scenes Queue & Saved Faces -->
-      <aside class="pane pane-left">
-        <div class="pane-tabs" id="leftTabs">
-          <button type="button" data-tab="layers" class="active">Layers</button>
-          <button type="button" data-tab="faces">Scenes <span id="queueBadge" class="tab-pill">41</span></button>
-          <button type="button" data-tab="presets">Saved <span id="savedBadge" class="tab-pill">0</span></button>
-        </div>
-
-        <!-- TAB 1: Layers -->
-        <div id="tabLayers" class="pane-body">
-          <div class="add-bar">
-            <button id="addClockBtn" class="btn sm" type="button">+ Clock</button>
-            <button id="addDateBtn" class="btn sm" type="button">+ Date</button>
-            <button id="addTextBtn" class="btn sm" type="button">+ Text</button>
-            <button id="addWidgetBtn" class="btn sm" type="button">+ Widget</button>
-          </div>
-
-          <div class="section-head">
-            <span>Stack</span>
-            <button id="mirrorOrientBtn" class="btn xs" type="button" title="Copy current orientation layout to the other orientation">Sync Orient</button>
-          </div>
-
-          <div id="layerList" class="layer-list"></div>
-        </div>
-
-        <!-- TAB 2: Faces / Backgrounds Folder Queue -->
-        <div id="tabFaces" class="pane-body" style="display:none">
-          <div class="folder-card">
-            <div class="folder-card-title">Custom Background</div>
-            <div class="folder-card-sub">Use your own <b>Image, GIF, MP4/WebM, or HTML</b> as a face background — all fonts, effects, and glass widgets work on top.</div>
-            <div style="display:flex;gap:6px;margin-top:8px">
-              <button id="uploadHtmlBtn" class="btn primary sm" type="button" style="flex:1" title="Add Image, GIF, MP4/WebM, or HTML background">+ Media / HTML</button>
-              <button id="openFacesFolderBtn" class="btn sm" type="button">Folder</button>
-            </div>
-            <input id="htmlFileInput" type="file" accept="image/*,.gif,.mp4,.webm,.html,.htm" style="display:none" />
-            <input id="folderFileInput" type="file" webkitdirectory multiple style="display:none" />
-          </div>
-
-          <div class="section-head">
-            <span id="sceneQueueTitle">Queue</span>
-            <span id="sceneQueueProgress" style="color:var(--text);font-size:10.5px"></span>
-          </div>
-          <div id="sceneQueueList" class="scene-queue-list"></div>
-        </div>
-
-        <!-- TAB 3: Saved Faces Library -->
-        <div id="tabPresets" class="pane-body" style="display:none">
-          <input id="presetSearchInput" class="ctrl-input" type="search" placeholder="Search saved faces..." />
-          <div style="display:flex;gap:6px">
-            <button id="importBtn" class="btn sm" type="button" style="flex:1">Import</button>
-            <button id="exportAllBtn" class="btn primary sm" type="button" style="flex:1">Export All</button>
-          </div>
-          <input id="importFileInput" type="file" accept=".zip,.json" style="display:none" />
-          <div id="presetGrid" class="preset-grid"></div>
-        </div>
-      </aside>
-
-      <!-- CENTER COLUMN: 4-Step Flow Bar + Phone Canvas + Bottom Quick Bar -->
-      <section class="center-col">
-        <nav class="step-bar" id="stepBar" aria-label="Face creation steps">
-          <button type="button" class="step-pill active" data-step="1">
-            <span class="step-num">01</span>
-            <span class="step-label">Background</span>
-          </button>
-          <span class="step-arrow">/</span>
-          <button type="button" class="step-pill" data-step="2">
-            <span class="step-num">02</span>
-            <span class="step-label">Clock</span>
-          </button>
-          <span class="step-arrow">/</span>
-          <button type="button" class="step-pill" data-step="3">
-            <span class="step-num">03</span>
-            <span class="step-label">Date</span>
-          </button>
-          <span class="step-arrow">/</span>
-          <button type="button" class="step-pill" data-step="4">
-            <span class="step-num">04</span>
-            <span class="step-label">Widgets</span>
-          </button>
-          <div class="step-spacer"></div>
-          <div id="stepQuickAction" class="step-quick-action"></div>
-        </nav>
-
-        <div class="stage-pane" id="stagePane">
-          <div id="stageBanner" class="stage-banner">
-            <span id="stageBannerText"></span>
-            <button id="stageBannerClose" class="btn xs" type="button">Done</button>
-          </div>
-          <div id="sizeHud" class="size-hud"></div>
-          <div id="dropOverlay" class="drop-overlay">
-            <strong style="font-size:14px">Drop HTML Scene or Folder</strong>
-            <span style="color:var(--text-2);font-size:11.5px">Runs live in a sandboxed preview — original files are never modified</span>
-          </div>
-
-          <div class="phone-bezel" id="phoneBezel">
-            <div class="phone-screen" id="phoneScreen">
-              <div class="bg-stage" id="bgStage">
-                <iframe id="bgIframe" class="bg-iframe" sandbox="allow-scripts" title="HTML Background Scene"></iframe>
-                <img id="bgImageMedia" class="bg-media hidden" alt="" draggable="false" />
-                <video id="bgVideoMedia" class="bg-media hidden" autoplay loop muted playsinline></video>
-                <div class="bg-ov bg-ov-warmth"></div>
-                <div class="bg-ov bg-ov-dim"></div>
-                <div class="bg-ov bg-ov-tint"></div>
-                <div class="bg-ov bg-ov-grad"></div>
-                <div class="bg-ov bg-ov-vignette"></div>
-                <div class="bg-ov bg-ov-grain"></div>
-                <div class="bg-ov bg-ov-progblur"></div>
-                <div class="bg-ov bg-ov-scanlines"></div>
-              </div>
-
-              <div class="layers-stage" id="layersStage"></div>
-
-              <div class="safe-guides">
-                <div class="safe-top"></div>
-                <div class="safe-notch" id="safeNotch"></div>
-                <div class="safe-bottom"></div>
-                <div class="safe-homebar"></div>
-              </div>
-
-              <div class="snap-layer">
-                <div class="snap-line v" id="snapV"></div>
-                <div class="snap-line h" id="snapH"></div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Bottom Primary Quick Controls Bar -->
-        <div class="bottom-dock" id="bottomDock"></div>
-      </section>
-
-      <!-- RIGHT PANE: Priority Inspector (Upfront Essentials -> Detailed at Bottom) -->
-      <aside class="pane pane-right">
-        <div class="insp-header">
-          <div style="min-width:0">
-            <div class="insp-title" id="inspTitle">Clock</div>
-            <div class="insp-subtitle" id="inspSubtitle">Drag corners to resize</div>
-          </div>
-          <div style="display:flex;gap:4px;flex-shrink:0">
-            <button id="copyStyleBtn" class="btn xs" type="button" title="Copy style of selected layer">Copy</button>
-            <button id="pasteStyleBtn" class="btn xs" type="button" title="Paste copied style">Paste</button>
-          </div>
-        </div>
-        <div id="inspBody" class="pane-body"></div>
-      </aside>
-    </main>
-  </div>
-
-  <input id="customFontInput" type="file" accept=".ttf,.otf,.woff,.woff2" style="display:none" />
-  <button id="exitCleanBtn" class="btn primary exit-clean-btn" type="button">Exit Preview (Esc)</button>
-
-  <div id="widgetModal" class="modal-backdrop">
-    <div class="modal-card">
-      <div style="display:flex;align-items:center;justify-content:space-between">
-        <strong style="font-size:13.5px">Add Minimal Widget</strong>
-        <button id="closeWidgetModal" class="btn sm" type="button">Close</button>
-      </div>
-      <div class="sample-note">Widgets preview with sample data. Saved presets store only the required data keys, never sample values.</div>
-      <div id="widgetPickerGrid" class="widget-picker-grid"></div>
+<body class="wz-body">
+  <!-- Minimal Top Header + 5-Step Guided Bar -->
+  <header class="wz-topbar">
+    <div class="wz-brand">
+      <span class="wz-dot"></span>
+      <span class="wz-brand-name">Solenne Face Studio</span>
     </div>
-  </div>
 
-  <div id="toast" class="toast"></div>
+    <nav class="wz-stepper" aria-label="Face Creation Steps">
+      <button class="wz-step active" data-step="0" type="button"><span class="wz-step-n">1</span>Background</button>
+      <span class="wz-sep"></span>
+      <button class="wz-step" data-step="1" type="button"><span class="wz-step-n">2</span>Clock</button>
+      <span class="wz-sep"></span>
+      <button class="wz-step" data-step="2" type="button"><span class="wz-step-n">3</span>Date</button>
+      <span class="wz-sep"></span>
+      <button class="wz-step" data-step="3" type="button"><span class="wz-step-n">4</span>Widget</button>
+      <span class="wz-sep"></span>
+      <button class="wz-step" data-step="4" type="button"><span class="wz-step-n">5</span>Save</button>
+    </nav>
+
+    <div class="wz-top-actions">
+      <div class="wz-seg">
+        <button id="wzOrientLand" class="wz-seg-btn active" type="button">Landscape</button>
+        <button id="wzOrientPort" class="wz-seg-btn" type="button">Portrait</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Clean Two-Column Workspace: Live Preview (Left) + Current Step Controls ONLY (Right) -->
+  <main class="wz-main">
+    <section class="wz-stage">
+      <div id="wzDevice" class="wz-device landscape">
+        <div id="wzScreen" class="wz-screen">
+          <div id="wzBgStage" class="bg-stage">
+            <iframe id="wzBgIframe" class="bg-iframe" sandbox="allow-scripts" title="Background Preview"></iframe>
+            <img id="wzBgImg" class="bg-media hidden" alt="" />
+            <video id="wzBgVideo" class="bg-media hidden" autoplay loop muted playsinline></video>
+            <div class="bg-ov bg-ov-warmth"></div>
+            <div class="bg-ov bg-ov-dim"></div>
+            <div class="bg-ov bg-ov-tint"></div>
+            <div class="bg-ov bg-ov-grad"></div>
+            <div class="bg-ov bg-ov-vignette"></div>
+            <div class="bg-ov bg-ov-grain"></div>
+            <div class="bg-ov bg-ov-progblur"></div>
+            <div class="bg-ov bg-ov-scanlines"></div>
+          </div>
+          <div id="wzLayers" class="wz-layers"></div>
+        </div>
+      </div>
+      <div class="wz-stage-hint" id="wzStageHint">Step 1 of 5 · Choose a background</div>
+    </section>
+
+    <aside class="wz-panel">
+      <div class="wz-panel-scroll">
+        <!-- STEP 1: BACKGROUND -->
+        <div class="wz-pane active" data-pane="0">
+          <h2 class="wz-title">Background</h2>
+          <p class="wz-sub">Pick a live scene or upload your own image, GIF, video, or HTML file.</p>
+
+          <label class="wz-upload-btn">
+            <input id="wzBgUpload" type="file" accept="image/*,video/mp4,video/webm,.html,.htm" hidden />
+            + Upload Image / GIF / MP4 / HTML
+          </label>
+
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Dim</span><span id="wzDimVal" class="wz-val">15%</span></div>
+            <input id="wzDim" type="range" min="0" max="85" value="15" />
+          </div>
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Blur</span><span id="wzBlurVal" class="wz-val">0px</span></div>
+            <input id="wzBlur" type="range" min="0" max="24" value="0" />
+          </div>
+
+          <div class="wz-label">Built-in Live Scenes</div>
+          <div id="wzSceneGrid" class="wz-scene-grid"></div>
+        </div>
+
+        <!-- STEP 2: CLOCK -->
+        <div class="wz-pane" data-pane="1">
+          <h2 class="wz-title">Clock</h2>
+          <p class="wz-sub">Customize your time layout, font, size, and position.</p>
+
+          <div class="wz-label">Layout</div>
+          <div class="wz-chip-row" id="wzClockLayouts">
+            <button class="wz-chip active" data-layout="center" type="button">Center</button>
+            <button class="wz-chip" data-layout="stacked_center" type="button">Stacked</button>
+            <button class="wz-chip" data-layout="left" type="button">Left</button>
+            <button class="wz-chip" data-layout="right" type="button">Right</button>
+          </div>
+
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Font</span></div>
+            <select id="wzClockFont" class="wz-select"></select>
+          </div>
+
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Size</span><span id="wzClockSizeVal" class="wz-val">48</span></div>
+            <input id="wzClockSize" type="range" min="16" max="110" step="1" value="48" />
+          </div>
+
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Horizontal (X)</span><span id="wzClockXVal" class="wz-val">50%</span></div>
+            <input id="wzClockX" type="range" min="10" max="90" step="1" value="50" />
+          </div>
+
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Vertical (Y)</span><span id="wzClockYVal" class="wz-val">44%</span></div>
+            <input id="wzClockY" type="range" min="12" max="88" step="1" value="44" />
+          </div>
+
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Color</span></div>
+            <div class="wz-color-row">
+              <input id="wzClockColor" type="color" value="#ffffff" />
+              <div class="wz-swatches" id="wzClockSwatches"></div>
+            </div>
+          </div>
+
+          <div class="wz-toggle-row">
+            <label class="wz-toggle"><input id="wzHour24" type="checkbox" /> <span>24-hour</span></label>
+            <label class="wz-toggle"><input id="wzSeconds" type="checkbox" /> <span>Seconds</span></label>
+            <label class="wz-toggle"><input id="wzBlink" type="checkbox" /> <span>Blink colon</span></label>
+          </div>
+        </div>
+
+        <!-- STEP 3: DATE -->
+        <div class="wz-pane" data-pane="2">
+          <h2 class="wz-title">Date</h2>
+          <p class="wz-sub">Add a minimal date line or skip this step for a pure clock face.</p>
+
+          <label class="wz-switch-card">
+            <span>Show date on face</span>
+            <input id="wzDateEnabled" type="checkbox" checked />
+          </label>
+
+          <div id="wzDateControls">
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Format</span></div>
+              <select id="wzDateFormat" class="wz-select">
+                <option value="EEE_MMM_d">Tue, Dec 22</option>
+                <option value="EEEE_MMMM_d">Tuesday, December 22</option>
+                <option value="EEE_d_MMM">Tue 22 Dec</option>
+                <option value="dd_MMM_yyyy">22 Dec 2026</option>
+                <option value="MM_dd_yyyy">12/22/2026</option>
+                <option value="yyyy_MM_dd">2026.12.22</option>
+              </select>
+            </div>
+
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Font</span></div>
+              <select id="wzDateFont" class="wz-select"></select>
+            </div>
+
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Size</span><span id="wzDateSizeVal" class="wz-val">4.5</span></div>
+              <input id="wzDateSize" type="range" min="2" max="14" step="0.5" value="4.5" />
+            </div>
+
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Horizontal (X)</span><span id="wzDateXVal" class="wz-val">50%</span></div>
+              <input id="wzDateX" type="range" min="10" max="90" step="1" value="50" />
+            </div>
+
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Vertical (Y)</span><span id="wzDateYVal" class="wz-val">76%</span></div>
+              <input id="wzDateY" type="range" min="6" max="94" step="1" value="76" />
+            </div>
+
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Color</span></div>
+              <div class="wz-color-row">
+                <input id="wzDateColor" type="color" value="#ffffff" />
+                <label class="wz-toggle"><input id="wzDateUpper" type="checkbox" checked /> <span>UPPERCASE</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 4: WIDGET -->
+        <div class="wz-pane" data-pane="3">
+          <h2 class="wz-title">Widget</h2>
+          <p class="wz-sub">Optionally add one calm, minimal glass widget below your clock.</p>
+
+          <div class="wz-widget-grid" id="wzWidgetGrid">
+            <button class="wz-wcard" data-w="none" type="button"><b>None</b><span>Clean clock only</span></button>
+            <button class="wz-wcard active" data-w="weather:minimal" type="button"><b>Weather</b><span>Minimal temp &amp; sky</span></button>
+            <button class="wz-wcard" data-w="weather:telemetry" type="button"><b>Weather Pro</b><span>Temp, H/L, hum, wind</span></button>
+            <button class="wz-wcard" data-w="battery:rings" type="button"><b>Battery Rings</b><span>Pure white Apple style</span></button>
+            <button class="wz-wcard" data-w="pc_telemetry:rings" type="button"><b>PC Rings</b><span>CPU, GPU &amp; RAM icons</span></button>
+            <button class="wz-wcard" data-w="music:vinyl" type="button"><b>Now Playing</b><span>Minimal vinyl &amp; track</span></button>
+          </div>
+
+          <div id="wzWidgetPos">
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Horizontal (X)</span><span id="wzWidgetXVal" class="wz-val">50%</span></div>
+              <input id="wzWidgetX" type="range" min="15" max="85" step="1" value="50" />
+            </div>
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Vertical (Y)</span><span id="wzWidgetYVal" class="wz-val">86%</span></div>
+              <input id="wzWidgetY" type="range" min="10" max="92" step="1" value="86" />
+            </div>
+            <div class="wz-field">
+              <div class="wz-field-head"><span>Width</span><span id="wzWidgetWVal" class="wz-val">44%</span></div>
+              <input id="wzWidgetW" type="range" min="20" max="86" step="1" value="44" />
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 5: SAVE -->
+        <div class="wz-pane" data-pane="4">
+          <h2 class="wz-title">Save &amp; Export</h2>
+          <p class="wz-sub">Name your face and save it locally or export a JSON preset for Solenne.</p>
+
+          <div class="wz-field">
+            <div class="wz-field-head"><span>Face Name</span></div>
+            <input id="wzFaceName" class="wz-input" type="text" placeholder="e.g. Midnight Sky" value="My Custom Face" />
+          </div>
+
+          <div class="wz-save-actions">
+            <button id="wzBtnExport" class="wz-btn-primary" type="button">Export Preset JSON</button>
+            <button id="wzBtnSaveLocal" class="wz-btn-secondary" type="button">Save to Browser Library</button>
+            <button id="wzBtnReset" class="wz-btn-ghost" type="button">Start Over</button>
+          </div>
+
+          <div id="wzStatus" class="wz-status"></div>
+
+          <div class="wz-label" style="margin-top:16px">Saved Faces</div>
+          <div id="wzSavedList" class="wz-saved-list"></div>
+        </div>
+      </div>
+
+      <!-- Fixed Clean Step Navigation Footer -->
+      <footer class="wz-panel-foot">
+        <button id="wzBtnBack" class="wz-btn-secondary" type="button">← Back</button>
+        <button id="wzBtnNext" class="wz-btn-primary" type="button">Next →</button>
+      </footer>
+    </aside>
+  </main>
 
   <script src="js/constants.js"></script>
-  <script src="js/zip.js"></script>
   <script src="js/glass.js"></script>
   <script src="js/effects.js"></script>
   <script src="js/widgets.js"></script>
   <script src="js/background.js"></script>
-  <script src="js/presets.js"></script>
-  <script src="js/app.js"></script>
+  <script src="studio-wizard.js"></script>
 </body>
 </html>
