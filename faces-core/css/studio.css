@@ -558,80 +558,141 @@ select.ctrl-select:focus, input.ctrl-input:focus { border-color: var(--white); b
   transform: translateX(-50%); background: #ffffff; border: 1.5px solid #000000; cursor: grab;
 }
 
-/* Widget Proportional Typography (em-based so Font Size & resize scale the whole widget!) */
-.widget-inner { overflow: visible; isolation: isolate; }
+/* ============================================================================
+   CALM, MINIMAL, EYE-SOOTHING WIDGET SYSTEM (em-based proportional scaling)
+   ============================================================================ */
+.widget-inner {
+  overflow: hidden;
+  isolation: isolate;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .w-content {
   position: relative; z-index: 2; width: 100%; height: 100%;
   display: flex; align-items: center; justify-content: center;
-  font-size: calc(3.1 * var(--u)); line-height: 1.2;
+  font-size: calc(3.0 * var(--u)); line-height: 1.25;
+  min-width: 0; overflow: hidden;
 }
-.w-row { display: flex; align-items: center; width: 100%; }
-.w-col { display: flex; flex-direction: column; gap: 0.16em; }
-.w-full { width: 100%; }
-.w-between { justify-content: space-between; gap: 0.58em; }
+.w-row {
+  display: flex; align-items: center; width: 100%; min-width: 0;
+  gap: 0.65em;
+}
+.w-col {
+  display: flex; flex-direction: column; gap: 0.14em; min-width: 0;
+}
+.w-full { width: 100%; min-width: 0; }
+.w-between { justify-content: space-between; gap: 0.75em; }
 .w-center { align-items: center; justify-content: center; text-align: center; }
 .w-right { align-items: flex-end; text-align: right; }
-.w-gap { gap: 0.58em; width: auto; }
-.w-gap-xs { gap: 0.26em; }
-.w-big { font-size: 1.61em; font-weight: 700; letter-spacing: -0.02em; }
-.w-title { font-size: 1.03em; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.w-sub { font-size: 0.79em; opacity: 0.7; white-space: nowrap; }
-.w-caps { text-transform: uppercase; letter-spacing: 0.08em; }
-.w-mono { font-variant-numeric: tabular-nums; }
-.w-italic { font-style: italic; font-size: 0.94em; opacity: 0.9; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.w-hourly { display: flex; gap: 0.71em; }
-.w-hr { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 0.81em; }
-.w-hr span { opacity: 0.6; font-size: 0.84em; }
-.w-bar { width: 100%; height: 0.35em; border-radius: 999px; background: rgba(255,255,255,0.18); overflow: hidden; margin-top: 0.26em; }
-.w-bar i { display: block; height: 100%; background: currentColor; border-radius: 999px; }
-.w-vinyl { width: 2.42em; height: 2.42em; border-radius: 50%; background: radial-gradient(circle, #fff 14%, #18181b 16%, #27272a 55%, #09090b 100%); border: 1px solid rgba(255,255,255,0.25); flex-shrink: 0; }
-.w-wave { display: flex; align-items: center; gap: 0.23em; height: 1.94em; }
-.w-wave i { width: 0.24em; background: currentColor; border-radius: 99px; opacity: 0.85; }
-.w-dot { display: inline-block; width: 0.52em; height: 0.52em; border-radius: 50%; background: currentColor; margin-right: 0.35em; flex-shrink: 0; }
-.w-daybox { width: 2.74em; height: 2.74em; border-radius: 0.71em; background: rgba(255,255,255,0.14); display: grid; place-items: center; font-size: 1.35em; font-weight: 700; flex-shrink: 0; }
-.w-ring-svg { width: 2.45em; height: 2.45em; flex-shrink: 0; }
-.w-ring-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.w-hdot { width: 1.03em; height: 1.03em; border-radius: 50%; border: 1.5px solid currentColor; opacity: 0.4; }
-.w-hdot.done { background: currentColor; opacity: 0.95; }
-.w-chip { font-size: 0.77em; opacity: 0.6; }
-.w-chip.done { opacity: 1; font-weight: 600; }
-.w-quote-bar { border-left: 2px solid currentColor; padding-left: 0.71em; width: 100%; }
-.w-todo-row { display: flex; align-items: center; gap: 0.45em; font-size: 0.85em; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.w-todo-row.done { opacity: 0.5; text-decoration: line-through; }
-
-/* Upgraded Ring Gauges & New Widgets (em-based scaling) */
-.w-gauges-row {
-  display: flex; align-items: center; justify-content: space-around;
-  width: 100%; gap: 0.52em;
+.w-gap { gap: 0.6em; width: auto; justify-content: center; }
+.w-gap-xs { gap: 0.28em; }
+.w-sep {
+  width: 1px; height: 2.1em; flex-shrink: 0;
+  background: currentColor; opacity: 0.18; border-radius: 1px;
 }
-.w-gauge { display: flex; flex-direction: column; align-items: center; gap: 0.18em; }
-.w-gauge-wrap { position: relative; width: 3.29em; height: 3.29em; flex-shrink: 0; }
+.w-big {
+  font-size: 1.38em; font-weight: 500; letter-spacing: -0.02em;
+  line-height: 1.08; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.w-title {
+  font-size: 0.92em; font-weight: 500; letter-spacing: -0.005em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.w-sub {
+  font-size: 0.72em; opacity: 0.62; font-weight: 400;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.w-caps { text-transform: uppercase; letter-spacing: 0.1em; font-size: 0.64em; opacity: 0.58; }
+.w-mono { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.w-icon { font-size: 1.15em; opacity: 0.82; line-height: 1; flex-shrink: 0; }
+.w-italic {
+  font-style: italic; font-size: 0.88em; opacity: 0.82;
+  overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.w-hourly { display: flex; gap: 0.78em; align-items: center; flex-shrink: 0; }
+.w-hr { display: flex; flex-direction: column; align-items: center; gap: 0.18em; font-size: 0.76em; font-variant-numeric: tabular-nums; }
+.w-hr span { opacity: 0.52; font-size: 0.86em; }
+.w-bar {
+  width: 100%; height: 0.24em; border-radius: 999px;
+  background: rgba(255,255,255,0.14); overflow: hidden; margin-top: 0.28em;
+}
+.w-bar i { display: block; height: 100%; background: currentColor; border-radius: 999px; opacity: 0.9; }
+.w-vinyl {
+  width: 2.35em; height: 2.35em; border-radius: 50%; flex-shrink: 0;
+  background: radial-gradient(circle, rgba(255,255,255,0.85) 12%, #18181b 14%, #222226 58%, #0c0c0e 100%);
+  border: 1px solid rgba(255,255,255,0.18);
+}
+.w-wave { display: flex; align-items: center; gap: 0.2em; height: 1.5em; flex-shrink: 0; }
+.w-wave i { width: 0.18em; background: currentColor; border-radius: 99px; opacity: 0.72; }
+.w-dot { display: inline-block; width: 0.42em; height: 0.42em; border-radius: 50%; background: currentColor; margin-right: 0.35em; flex-shrink: 0; opacity: 0.8; }
+.w-daybox {
+  width: 2.55em; height: 2.55em; border-radius: 0.65em;
+  background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.12);
+  display: grid; place-items: center; font-size: 1.2em; font-weight: 500; flex-shrink: 0;
+}
+.w-ring-svg { width: 2.35em; height: 2.35em; flex-shrink: 0; }
+.w-ring-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.w-hdot { width: 0.9em; height: 0.9em; border-radius: 50%; border: 1.2px solid currentColor; opacity: 0.35; }
+.w-hdot.done { background: currentColor; opacity: 0.9; }
+.w-chip { font-size: 0.74em; opacity: 0.56; white-space: nowrap; }
+.w-chip.done { opacity: 0.95; font-weight: 500; }
+.w-quote-bar { border-left: 1.5px solid rgba(255,255,255,0.45); padding-left: 0.75em; width: 100%; }
+.w-todo-row { display: flex; align-items: center; gap: 0.45em; font-size: 0.82em; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.w-todo-row.done { opacity: 0.45; text-decoration: line-through; }
+.w-play { font-size: 0.82em; opacity: 0.72; flex-shrink: 0; }
+
+/* Calm Minimal Weather Telemetry Grid */
+.w-weather-card {
+  display: flex; align-items: center; justify-content: space-evenly;
+  width: 100%; gap: 1.15em; min-width: 0;
+}
+.w-weather-main { display: flex; align-items: center; gap: 0.65em; min-width: 0; }
+.w-weather-temp { font-size: 1.75em; font-weight: 400; letter-spacing: -0.03em; line-height: 1; font-variant-numeric: tabular-nums; }
+.w-weather-meta { display: flex; flex-direction: column; gap: 0.14em; min-width: 0; }
+.w-weather-stats {
+  display: grid; grid-template-columns: repeat(3, auto); gap: 0.2em 1.25em;
+  align-items: center; flex-shrink: 0;
+}
+.w-wstat { display: flex; flex-direction: column; align-items: flex-end; gap: 0.1em; }
+.w-wstat-lbl { font-size: 0.6em; letter-spacing: 0.11em; text-transform: uppercase; opacity: 0.52; }
+.w-wstat-val { font-size: 0.84em; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Calm Minimal Ring Gauges */
+.w-gauges-row {
+  display: flex; align-items: center; justify-content: space-evenly;
+  width: 100%; gap: 0.65em;
+}
+.w-gauge { display: flex; flex-direction: column; align-items: center; gap: 0.2em; }
+.w-gauge-wrap { position: relative; width: 3.1em; height: 3.1em; flex-shrink: 0; }
 .w-gauge-svg { width: 100%; height: 100%; display: block; }
 .w-gauge-val {
   position: absolute; inset: 0; display: grid; place-items: center;
-  font-size: 0.79em; font-weight: 700; font-variant-numeric: tabular-nums;
+  font-size: 0.72em; font-weight: 500; font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 .w-gauge-lbl {
-  font-size: 0.61em; font-weight: 600; letter-spacing: 0.06em;
-  text-transform: uppercase; opacity: 0.72; white-space: nowrap;
+  font-size: 0.56em; font-weight: 500; letter-spacing: 0.1em;
+  text-transform: uppercase; opacity: 0.58; white-space: nowrap;
 }
-.w-bar-lg { height: 0.48em; }
-.w-tel-row { display: flex; align-items: center; gap: 0.58em; width: 100%; }
-.w-tel-lbl { width: 2.42em; flex-shrink: 0; }
-.w-tel-val { width: 3.06em; text-align: right; font-size: 0.79em; flex-shrink: 0; }
-.w-spark { width: 100%; height: 2.1em; margin-top: 0.26em; }
-.w-dial-svg { width: 4.84em; height: 4.84em; display: block; flex-shrink: 0; }
-.w-moon-svg { width: 2.71em; height: 2.71em; flex-shrink: 0; }
+.w-bar-lg { height: 0.34em; }
+.w-tel-row { display: flex; align-items: center; gap: 0.6em; width: 100%; }
+.w-tel-lbl { width: 2.4em; flex-shrink: 0; }
+.w-tel-val { width: 3.1em; text-align: right; font-size: 0.76em; flex-shrink: 0; }
+.w-spark { width: 100%; height: 1.9em; margin-top: 0.25em; }
+.w-dial-svg { width: 4.5em; height: 4.5em; display: block; flex-shrink: 0; }
+.w-moon-svg { width: 2.5em; height: 2.5em; flex-shrink: 0; }
 .w-art-sq {
-  width: 3.06em; height: 3.06em; border-radius: 0.71em;
-  background: linear-gradient(135deg, #f43f5e 0%, #8b5cf6 52%, #0ea5e9 100%);
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); flex-shrink: 0;
+  width: 2.7em; height: 2.7em; border-radius: 0.62em;
+  background: linear-gradient(145deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.06) 100%);
+  border: 1px solid rgba(255,255,255,0.16); flex-shrink: 0;
 }
 .w-art-dot {
-  position: absolute; inset: 22%; border-radius: 50%;
-  background: linear-gradient(135deg, #f43f5e 0%, #8b5cf6 55%, #0ea5e9 100%);
-  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22);
+  position: absolute; inset: 24%; border-radius: 50%;
+  background: linear-gradient(145deg, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0.16) 100%);
+  border: 1px solid rgba(255,255,255,0.25);
 }
 
 /* ============================================================================

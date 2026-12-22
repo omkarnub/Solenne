@@ -71,22 +71,46 @@ SFM.Widgets = (() => {
     switch (layer.widgetType) {
       case "weather": {
         const w = d.weather;
-        if (v === "hourly") {
-          return `<div class="w-row w-between">
-            <div class="w-col"><span class="w-big">${w.temp}</span><span class="w-sub">${w.cond}</span></div>
+        const temp = w.temp ?? "—";
+        const cond = w.cond ?? "—";
+        const city = w.city ?? "";
+        const hi = w.hi ?? "—";
+        const lo = w.lo ?? "—";
+        const hum = w.hum ?? "—";
+        const wind = w.wind ?? "—";
+        if (v === "hourly" && Array.isArray(w.hourly) && w.hourly.length) {
+          return `<div class="w-weather-card">
+            <div class="w-weather-main">
+              <span class="w-icon">${w.icon || "◐"}</span>
+              <span class="w-weather-temp">${temp}</span>
+              <div class="w-weather-meta"><span class="w-title">${cond}</span>${city ? `<span class="w-sub">${city}</span>` : ""}</div>
+            </div>
+            <span class="w-sep"></span>
             <div class="w-hourly">${w.hourly.map(([hr, tp]) => `<div class="w-hr"><span>${hr}</span><b>${tp}</b></div>`).join("")}</div>
           </div>`;
         }
-        if (v === "telemetry") {
-          return `<div class="w-row w-between">
-            <div class="w-col"><span class="w-big">${w.temp ?? "—"}</span><span class="w-sub">${w.city ?? "—"}</span></div>
-            <div class="w-col w-right"><span class="w-mono">H ${w.hi ?? "—"} · L ${w.lo ?? "—"}</span><span class="w-sub">HUM ${w.hum ?? "—"} · ${w.wind ?? "—"}</span></div>
+        if (v === "telemetry" || v === "hourly") {
+          return `<div class="w-weather-card">
+            <div class="w-weather-main">
+              <span class="w-icon">${w.icon || "◐"}</span>
+              <span class="w-weather-temp">${temp}</span>
+              <div class="w-weather-meta">
+                <span class="w-title">${cond}</span>
+                <span class="w-sub">${city ? `${city} · ` : ""}H ${hi} L ${lo}</span>
+              </div>
+            </div>
+            <span class="w-sep"></span>
+            <div class="w-weather-stats">
+              <div class="w-wstat"><span class="w-wstat-lbl">HUM</span><span class="w-wstat-val">${hum}</span></div>
+              <div class="w-wstat"><span class="w-wstat-lbl">WIND</span><span class="w-wstat-val">${wind}</span></div>
+              <div class="w-wstat"><span class="w-wstat-lbl">RANGE</span><span class="w-wstat-val">${hi}/${lo}</span></div>
+            </div>
           </div>`;
         }
         if (v === "editorial") {
-          return `<div class="w-col w-center"><span class="w-sub w-caps">${w.city ?? "—"} · ${w.cond ?? "—"}</span><span class="w-big">${w.temp ?? "—"} <span class="w-sub">(${w.hi ?? "—"}/${w.lo ?? "—"})</span></span></div>`;
+          return `<div class="w-col w-center"><span class="w-caps">${city ? `${city} · ` : ""}${cond}</span><span class="w-weather-temp">${temp} <span class="w-sub">(${hi}/${lo})</span></span></div>`;
         }
-        return `<div class="w-row w-gap"><span class="w-icon">◐</span><span class="w-big">${w.temp}</span><span class="w-sub">${w.cond}</span></div>`;
+        return `<div class="w-row w-gap"><span class="w-icon">${w.icon || "◐"}</span><span class="w-big">${temp}</span><span class="w-sep" style="height:1.2em"></span><span class="w-sub">${cond}</span></div>`;
       }
 
       case "music": {
@@ -132,7 +156,7 @@ SFM.Widgets = (() => {
 
       case "battery": {
         const b = d.battery;
-        const pctColor = (p) => p >= 50 ? "#34d399" : p >= 25 ? "#fbbf24" : "#f87171";
+        const pctColor = (p) => p >= 50 ? "#a7f3d0" : p >= 25 ? "#fde68a" : "#fca5a5";
         if (v === "rings") {
           const ring = (lbl, pct, chg) => {
             const c = pctColor(pct);
@@ -141,10 +165,9 @@ SFM.Widgets = (() => {
             return `<div class="w-gauge">
               <div class="w-gauge-wrap">
                 <svg viewBox="0 0 42 42" class="w-gauge-svg">
-                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.4"/>
-                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="${c}" stroke-width="3.4" stroke-linecap="round"
-                    stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 21 21)"
-                    style="filter:drop-shadow(0 0 3px ${c}66)"/>
+                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2.4"/>
+                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"
+                    stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 21 21)"/>
                 </svg>
                 <span class="w-gauge-val">${pct}${chg ? "⚡" : ""}</span>
               </div>
@@ -157,20 +180,20 @@ SFM.Widgets = (() => {
           const c = pctColor(b.phone);
           return `<div class="w-col w-full">
             <div class="w-row w-between">
-              <span class="w-title">${b.charging ? "⚡ Charging" : "Phone Battery"}</span>
-              <b class="w-big w-mono" style="color:${c}">${b.phone}%</b>
+              <span class="w-title">${b.charging ? "Charging" : "Battery"}</span>
+              <span class="w-big w-mono" style="color:${c}">${b.phone}%</span>
             </div>
-            <div class="w-bar w-bar-lg"><i style="width:${b.phone}%;background:${c};box-shadow:0 0 8px ${c}66"></i></div>
+            <div class="w-bar w-bar-lg"><i style="width:${b.phone}%;background:${c}"></i></div>
           </div>`;
         }
         const dev = (lbl, pct) => {
           const c = pctColor(pct);
           return `<div class="w-col" style="flex:1;min-width:0">
-            <div class="w-row w-between"><span class="w-sub w-caps">${lbl}</span><b class="w-mono" style="color:${c}">${pct}%</b></div>
+            <div class="w-row w-between"><span class="w-caps">${lbl}</span><span class="w-mono" style="font-size:0.82em;color:${c}">${pct}%</span></div>
             <div class="w-bar"><i style="width:${pct}%;background:${c}"></i></div>
           </div>`;
         };
-        return `<div class="w-row" style="gap:calc(2.6 * var(--u))">${dev("PHN", b.phone)}${dev("PC", b.pc)}${dev("BDS", b.buds)}</div>`;
+        return `<div class="w-row" style="gap:0.85em">${dev("PHN", b.phone)}${b.pc != null ? dev("PC", b.pc) : ""}${b.buds != null ? dev("BDS", b.buds) : ""}</div>`;
       }
 
       case "pc_telemetry": {
@@ -491,12 +514,13 @@ SFM.Widgets = (() => {
     innerEl.style.fontStyle = fontSpec.style;
     innerEl.style.color = layer.textColor || "#ffffff";
     innerEl.style.borderRadius = `${radiusPx.toFixed(1)}px`;
-    innerEl.style.padding = `${padPx.toFixed(1)}px ${(padPx * 1.35).toFixed(1)}px`;
-    innerEl.style.border = borderPx > 0
-      ? `${borderPx.toFixed(2)}px solid ${SFM.Glass.hexToRgba(layer.borderColor || "#ffffff", layer.borderOpacity ?? 0.18)}`
+    innerEl.style.padding = `${padPx.toFixed(1)}px ${(padPx * 1.45).toFixed(1)}px`;
+    const calmBorderPx = borderPx > 0 ? Math.min(1, Math.max(0.6, borderPx)) : 0;
+    innerEl.style.border = calmBorderPx > 0
+      ? `${calmBorderPx.toFixed(2)}px solid ${SFM.Glass.hexToRgba(layer.borderColor || "#ffffff", Math.min(0.18, layer.borderOpacity ?? 0.14))}`
       : "none";
     innerEl.style.boxShadow = layer.shadowStrength > 0
-      ? `0 ${(3 * u * layer.shadowStrength).toFixed(1)}px ${(8 * u * layer.shadowStrength).toFixed(1)}px rgba(0,0,0,${(0.55 * layer.shadowStrength).toFixed(2)})`
+      ? `0 ${(2.5 * u * layer.shadowStrength).toFixed(1)}px ${(9 * u * layer.shadowStrength).toFixed(1)}px rgba(0,0,0,${(0.28 * layer.shadowStrength).toFixed(2)})`
       : "none";
 
     // Keep glass layers intact while updating content
