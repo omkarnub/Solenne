@@ -11,4 +11,7 @@ android/.kotlin/
 bgs/
 face-studio/assets/bgs/
 face-studio/assets/fonts/
+pc/frontend/face-studio/
+android/app/src/main/assets/face-viewer/
+pc/frontend/fonts/user/
 
