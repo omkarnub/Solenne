@@ -156,70 +156,84 @@ SFM.Widgets = (() => {
 
       case "battery": {
         const b = d.battery;
-        const pctColor = (p) => p >= 50 ? "#a7f3d0" : p >= 25 ? "#fde68a" : "#fca5a5";
+        const iconSvg = (kind, chg) => {
+          if (kind === "PHONE") {
+            return chg
+              ? `<svg viewBox="0 0 24 24" class="w-ring-ico" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4.5 13H12l-1 9 8.5-11H12l1-9z" fill="#fff" fill-opacity="0.95"/></svg>`
+              : `<svg viewBox="0 0 24 24" class="w-ring-ico" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="2.4"/><line x1="10.5" y1="18" x2="13.5" y2="18"/></svg>`;
+          }
+          if (kind === "PC") {
+            return `<svg viewBox="0 0 24 24" class="w-ring-ico" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.8"/><line x1="2" y1="19" x2="22" y2="19"/></svg>`;
+          }
+          return `<svg viewBox="0 0 24 24" class="w-ring-ico" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 12a3 3 0 1 1 3-3v8.5a1 1 0 0 1-2 0V12z"/><path d="M16.5 12a3 3 0 1 0-3-3v8.5a1 1 0 0 0 2 0V12z"/></svg>`;
+        };
         if (v === "rings") {
           const ring = (lbl, pct, chg) => {
-            const c = pctColor(pct);
+            const p = Math.max(0, Math.min(100, Number(pct) || 0));
             const r = 17, circ = 2 * Math.PI * r;
-            const dash = (pct / 100) * circ;
+            const dash = (p / 100) * circ;
             return `<div class="w-gauge">
               <div class="w-gauge-wrap">
                 <svg viewBox="0 0 42 42" class="w-gauge-svg">
-                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2.4"/>
-                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="${c}" stroke-width="2.4" stroke-linecap="round"
+                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.9"/>
+                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="#ffffff" stroke-width="2.9" stroke-linecap="round"
                     stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 21 21)"/>
                 </svg>
-                <span class="w-gauge-val">${pct}${chg ? "⚡" : ""}</span>
+                <span class="w-gauge-val">${iconSvg(lbl, chg)}</span>
               </div>
-              <span class="w-gauge-lbl">${lbl}</span>
+              <span class="w-gauge-pct">${p}%</span>
             </div>`;
           };
           return `<div class="w-gauges-row">${ring("PHONE", b.phone, b.charging)}${b.pc != null ? ring("PC", b.pc, false) : ""}${b.buds != null ? ring("BUDS", b.buds, false) : ""}</div>`;
         }
         if (v === "bar") {
-          const c = pctColor(b.phone);
           return `<div class="w-col w-full">
             <div class="w-row w-between">
               <span class="w-title">${b.charging ? "Charging" : "Battery"}</span>
-              <span class="w-big w-mono" style="color:${c}">${b.phone}%</span>
+              <span class="w-big w-mono">${b.phone}%</span>
             </div>
-            <div class="w-bar w-bar-lg"><i style="width:${b.phone}%;background:${c}"></i></div>
+            <div class="w-bar w-bar-lg"><i style="width:${b.phone}%"></i></div>
           </div>`;
         }
-        const dev = (lbl, pct) => {
-          const c = pctColor(pct);
-          return `<div class="w-col" style="flex:1;min-width:0">
-            <div class="w-row w-between"><span class="w-caps">${lbl}</span><span class="w-mono" style="font-size:0.82em;color:${c}">${pct}%</span></div>
-            <div class="w-bar"><i style="width:${pct}%;background:${c}"></i></div>
-          </div>`;
-        };
+        const dev = (lbl, pct) => `<div class="w-col" style="flex:1;min-width:0">
+          <div class="w-row w-between"><span class="w-caps">${lbl}</span><span class="w-mono" style="font-size:0.82em">${pct}%</span></div>
+          <div class="w-bar"><i style="width:${pct}%"></i></div>
+        </div>`;
         return `<div class="w-row" style="gap:0.85em">${dev("PHN", b.phone)}${b.pc != null ? dev("PC", b.pc) : ""}${b.buds != null ? dev("BDS", b.buds) : ""}</div>`;
       }
 
       case "pc_telemetry": {
         const pt = d.pcTelemetry;
-        const tCol = (p) => p >= 80 ? "#f87171" : p >= 55 ? "#fbbf24" : "#60a5fa";
+        const telIcon = (kind) => {
+          if (kind === "CPU") {
+            return `<svg viewBox="0 0 24 24" class="w-ring-ico" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1.6"/><path d="M9 4v3M15 4v3M9 17v3M15 17v3M4 9h3M4 15h3M17 9h3M17 15h3"/></svg>`;
+          }
+          if (kind === "GPU") {
+            return `<svg viewBox="0 0 24 24" class="w-ring-ico" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="2"/><circle cx="10" cy="12" r="2.6"/><circle cx="16.2" cy="10.2" r="0.9" fill="#fff"/><circle cx="16.2" cy="13.8" r="0.9" fill="#fff"/></svg>`;
+          }
+          return `<svg viewBox="0 0 24 24" class="w-ring-ico" fill="none" stroke="#fff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="1.5"/><path d="M7 11v2M10.5 11v2M14 11v2M17 11v2M6 16v2M18 16v2"/></svg>`;
+        };
         if (v === "rings") {
-          const ring = (lbl, pct, sub, col) => {
+          const ring = (lbl, pct) => {
+            const p = Math.max(0, Math.min(100, Number(pct) || 0));
             const r = 17, circ = 2 * Math.PI * r;
-            const dash = (pct / 100) * circ;
+            const dash = (p / 100) * circ;
             return `<div class="w-gauge">
               <div class="w-gauge-wrap">
                 <svg viewBox="0 0 42 42" class="w-gauge-svg">
-                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="3.4"/>
-                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="${col}" stroke-width="3.4" stroke-linecap="round"
-                    stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 21 21)"
-                    style="filter:drop-shadow(0 0 3px ${col}66)"/>
+                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2.9"/>
+                  <circle cx="21" cy="21" r="${r}" fill="none" stroke="#ffffff" stroke-width="2.9" stroke-linecap="round"
+                    stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 21 21)"/>
                 </svg>
-                <span class="w-gauge-val">${pct}%</span>
+                <span class="w-gauge-val">${telIcon(lbl)}</span>
               </div>
-              <span class="w-gauge-lbl">${lbl} · ${sub}</span>
+              <span class="w-gauge-pct">${p}%</span>
             </div>`;
           };
           return `<div class="w-gauges-row">
-            ${ring("CPU", pt.cpu, pt.cpuTemp + "°", "#60a5fa")}
-            ${ring("GPU", pt.gpu, pt.gpuTemp + "°", "#c084fc")}
-            ${ring("RAM", pt.ramPct, pt.ramText, tCol(pt.ramPct))}
+            ${ring("CPU", pt.cpu)}
+            ${ring("GPU", pt.gpu)}
+            ${ring("RAM", pt.ramPct)}
           </div>`;
         }
         if (v === "compact") {
@@ -229,15 +243,15 @@ SFM.Widgets = (() => {
             <span>RAM <b>${pt.ramText}</b></span>
           </div>`;
         }
-        const barRow = (lbl, pct, val, col) => `<div class="w-tel-row">
-          <span class="w-sub w-caps w-tel-lbl">${lbl}</span>
-          <div class="w-bar" style="margin:0;flex:1"><i style="width:${pct}%;background:${col}"></i></div>
-          <b class="w-mono w-tel-val">${val}</b>
+        const barRow = (lbl, pct, val) => `<div class="w-tel-row">
+          <span class="w-caps w-tel-lbl">${lbl}</span>
+          <div class="w-bar" style="margin:0;flex:1"><i style="width:${pct}%"></i></div>
+          <span class="w-mono w-tel-val">${val}</span>
         </div>`;
         return `<div class="w-col w-full w-gap-xs">
-          ${barRow("CPU", pt.cpu, pt.cpu + "%", "#60a5fa")}
-          ${barRow("GPU", pt.gpu, pt.gpu + "%", "#c084fc")}
-          ${barRow("RAM", pt.ramPct, pt.ramText, "#34d399")}
+          ${barRow("CPU", pt.cpu, pt.cpu + "%")}
+          ${barRow("GPU", pt.gpu, pt.gpu + "%")}
+          ${barRow("RAM", pt.ramPct, pt.ramText)}
         </div>`;
       }
 
@@ -563,14 +577,27 @@ SFM.Widgets = (() => {
       body.style.lineHeight = "";
     }
 
-    // Apply real Liquid Glass / Liquid Frost material after layout settles
+    // Apply glass material: GPU-accelerated frosted CSS on Android WebView (zero ANR),
+    // full optical SVG Liquid Glass on desktop editor.
     if (layer.material === "none") {
       SFM.Glass.clear(innerEl);
       innerEl.style.backgroundColor = layer.tintOpacity > 0
         ? SFM.Glass.hexToRgba(layer.tintColor, layer.tintOpacity)
         : "transparent";
+      innerEl.style.backdropFilter = "none";
+      innerEl.style.webkitBackdropFilter = "none";
+    } else if (window.__SOLENNE_LITE_GLASS__) {
+      SFM.Glass.clear(innerEl);
+      const dark = (layer.appearance || "dark") === "dark";
+      const tintAlpha = Math.max(dark ? 0.28 : 0.16, Math.min(0.65, layer.tintOpacity ?? 0.24));
+      innerEl.style.backgroundColor = SFM.Glass.hexToRgba(layer.tintColor || (dark ? "#0b0d12" : "#ffffff"), tintAlpha);
+      const blurPx = Math.max(8, Math.min(20, (layer.frostAmount ?? 4.5) * 3.0));
+      innerEl.style.backdropFilter = `blur(${blurPx.toFixed(1)}px) saturate(1.25)`;
+      innerEl.style.webkitBackdropFilter = innerEl.style.backdropFilter;
     } else {
       innerEl.style.backgroundColor = "transparent";
+      innerEl.style.backdropFilter = "none";
+      innerEl.style.webkitBackdropFilter = "none";
       requestAnimationFrame(() => {
         SFM.Glass.apply(innerEl, {
           material: layer.material,

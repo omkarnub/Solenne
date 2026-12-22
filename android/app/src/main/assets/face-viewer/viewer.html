@@ -79,6 +79,8 @@
 
       // Never show sample/fake data on the phone viewer.
       SFM.Widgets.setStrictMode(true);
+      // Use GPU-accelerated frosted glass on Android WebView to avoid CPU feDisplacementMap stalls/ANRs.
+      window.__SOLENNE_LITE_GLASS__ = true;
 
       // Exact init signature expected by SFM.Background
       SFM.Background.init({
@@ -278,6 +280,8 @@
 
           if (bgKey !== lastBgKey) {
             lastBgKey = bgKey;
+            // Release previous WebGL/canvas context cleanly before loading next scene.
+            try { bgIframe.onload = null; bgIframe.src = "about:blank"; } catch (_) {}
             SFM.Background.load(bg);
             bgIframe.onload = () => {
               // When loaded on file:// (no bridge script), hide built-in scene HUDs cleanly.

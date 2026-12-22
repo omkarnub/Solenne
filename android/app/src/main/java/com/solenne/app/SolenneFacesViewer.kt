@@ -185,12 +185,19 @@ fun SolenneFacesPage(
             var viewerReady by remember { mutableStateOf(false) }
             var lastSwipeMs by remember { mutableLongStateOf(0L) }
 
-            // Push active face preset JSON into the live WebView whenever selection changes
+            // Push active face preset JSON into the live WebView (debounced so rapid swiping never ANRs)
             LaunchedEffect(viewerReady, currentItem?.id, currentItem?.presetJson) {
                 val wv = webViewRef ?: return@LaunchedEffect
                 val json = currentItem?.presetJson ?: return@LaunchedEffect
                 if (!viewerReady || json.isBlank()) return@LaunchedEffect
-                val quoted = JSONObject.quote(json)
+                delay(140L)
+                val slimJson = runCatching {
+                    JSONObject(json).apply {
+                        remove("thumbnailDataUrl")
+                        remove("thumbnailLandscapeDataUrl")
+                    }.toString()
+                }.getOrDefault(json)
+                val quoted = JSONObject.quote(slimJson)
                 wv.evaluateJavascript("window.renderFacePreset && window.renderFacePreset($quoted);", null)
             }
 

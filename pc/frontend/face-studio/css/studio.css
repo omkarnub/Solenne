@@ -660,18 +660,23 @@ select.ctrl-select:focus, input.ctrl-input:focus { border-color: var(--white); b
 .w-wstat-lbl { font-size: 0.6em; letter-spacing: 0.11em; text-transform: uppercase; opacity: 0.52; }
 .w-wstat-val { font-size: 0.84em; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-/* Calm Minimal Ring Gauges */
+/* Calm Minimal Apple-Style Pure White Ring Gauges */
 .w-gauges-row {
   display: flex; align-items: center; justify-content: space-evenly;
-  width: 100%; gap: 0.65em;
+  width: 100%; gap: 0.7em;
 }
-.w-gauge { display: flex; flex-direction: column; align-items: center; gap: 0.2em; }
+.w-gauge { display: flex; flex-direction: column; align-items: center; gap: 0.28em; }
 .w-gauge-wrap { position: relative; width: 3.1em; height: 3.1em; flex-shrink: 0; }
 .w-gauge-svg { width: 100%; height: 100%; display: block; }
 .w-gauge-val {
   position: absolute; inset: 0; display: grid; place-items: center;
-  font-size: 0.72em; font-weight: 500; font-variant-numeric: tabular-nums;
   line-height: 1;
+}
+.w-ring-ico { width: 1.38em; height: 1.38em; display: block; opacity: 0.96; }
+.w-gauge-pct {
+  font-size: 0.72em; font-weight: 500; letter-spacing: 0.01em;
+  color: rgba(255,255,255,0.92); font-variant-numeric: tabular-nums;
+  line-height: 1; white-space: nowrap;
 }
 .w-gauge-lbl {
   font-size: 0.56em; font-weight: 500; letter-spacing: 0.1em;
