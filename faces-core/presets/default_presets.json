@@ -3802,42 +3802,6 @@
               "backingPadY": 1.6,
               "backingRadius": 3
             }
-          },
-          {
-            "id": "layer_widget_y6am8",
-            "type": "widget",
-            "widgetType": "music",
-            "name": "Music Player",
-            "visible": true,
-            "locked": false,
-            "x": 81.52,
-            "y": 10.13,
-            "w": 33.99,
-            "h": 11,
-            "rotation": 0,
-            "opacity": 1,
-            "blendMode": "normal",
-            "variant": "bar",
-            "material": "liquid",
-            "appearance": "dark",
-            "refraction": 24,
-            "dispersion": 0.16,
-            "frostAmount": 4.5,
-            "tintColor": "#ffffff",
-            "tintOpacity": 0.06,
-            "cornerRadius": 5.5,
-            "borderWidth": 0.22,
-            "borderColor": "#ffffff",
-            "borderOpacity": 0.18,
-            "shadowStrength": 0.35,
-            "textColor": "#ffffff",
-            "fontId": "sf_pro",
-            "fontVariant": "500",
-            "padding": 2.6,
-            "dataRequirements": [
-              "media.activeTrack",
-              "media.playbackState"
-            ]
           }
         ]
       }
@@ -6900,43 +6864,6 @@
               "backingPadY": 1.6,
               "backingRadius": 3
             }
-          },
-          {
-            "id": "layer_widget_ydp8k",
-            "type": "widget",
-            "widgetType": "now_playing_art",
-            "name": "Now Playing Card",
-            "visible": true,
-            "locked": false,
-            "x": 26,
-            "y": 88.03,
-            "w": 42,
-            "h": 16.34,
-            "rotation": 0,
-            "opacity": 1,
-            "blendMode": "normal",
-            "variant": "tile",
-            "material": "liquid",
-            "appearance": "dark",
-            "refraction": 24,
-            "dispersion": 0.16,
-            "frostAmount": 4.5,
-            "tintColor": "#ffffff",
-            "tintOpacity": 0.06,
-            "cornerRadius": 5.5,
-            "borderWidth": 0.22,
-            "borderColor": "#ffffff",
-            "borderOpacity": 0.18,
-            "shadowStrength": 0.35,
-            "textColor": "#ffffff",
-            "fontId": "sf_pro",
-            "fontVariant": "500",
-            "padding": 2.6,
-            "dataRequirements": [
-              "media.activeTrack",
-              "media.artwork",
-              "media.playbackState"
-            ]
           }
         ]
       }
@@ -8096,43 +8023,6 @@
               "backingPadY": 1.6,
               "backingRadius": 3
             }
-          },
-          {
-            "id": "layer_widget_z4bm6",
-            "type": "widget",
-            "widgetType": "now_playing_art",
-            "name": "Now Playing Card",
-            "visible": true,
-            "locked": false,
-            "x": 83.02,
-            "y": 86.36,
-            "w": 32.57,
-            "h": 17.69,
-            "rotation": 0,
-            "opacity": 1,
-            "blendMode": "normal",
-            "variant": "tile",
-            "material": "liquid",
-            "appearance": "dark",
-            "refraction": 24,
-            "dispersion": 0.16,
-            "frostAmount": 4.5,
-            "tintColor": "#ffffff",
-            "tintOpacity": 0.06,
-            "cornerRadius": 5.5,
-            "borderWidth": 0.22,
-            "borderColor": "#ffffff",
-            "borderOpacity": 0.18,
-            "shadowStrength": 0.35,
-            "textColor": "#ffffff",
-            "fontId": "sf_pro",
-            "fontVariant": "500",
-            "padding": 2.6,
-            "dataRequirements": [
-              "media.activeTrack",
-              "media.artwork",
-              "media.playbackState"
-            ]
           }
         ]
       }
@@ -18020,44 +17910,6 @@
               "backingPadY": 1.6,
               "backingRadius": 3
             }
-          },
-          {
-            "id": "layer_widget_0psdu",
-            "type": "widget",
-            "widgetType": "now_playing_art",
-            "name": "Now Playing Card",
-            "visible": true,
-            "locked": false,
-            "x": 50,
-            "y": 89,
-            "w": 48,
-            "h": 12,
-            "rotation": 0,
-            "opacity": 1,
-            "blendMode": "normal",
-            "variant": "tile",
-            "material": "frost",
-            "appearance": "dark",
-            "refraction": 48,
-            "dispersion": 0.16,
-            "frostAmount": 4.5,
-            "tintColor": "#0b1a1d",
-            "tintOpacity": 0.48,
-            "cornerRadius": 14,
-            "borderWidth": 0.22,
-            "borderColor": "#ffffff",
-            "borderOpacity": 0.18,
-            "shadowStrength": 0.35,
-            "textColor": "#ffffff",
-            "fontId": "sf_pro",
-            "fontVariant": "700",
-            "padding": 2.6,
-            "dataRequirements": [
-              "media.activeTrack",
-              "media.artwork",
-              "media.playbackState"
-            ],
-            "fontSize": 4.7
           }
         ]
       }
@@ -18686,44 +18538,6 @@
               "backingPadY": 1.6,
               "backingRadius": 3
             }
-          },
-          {
-            "id": "layer_widget_0psdu",
-            "type": "widget",
-            "widgetType": "now_playing_art",
-            "name": "Now Playing Card",
-            "visible": true,
-            "locked": false,
-            "x": 82,
-            "y": 90.57,
-            "w": 23.05,
-            "h": 12,
-            "rotation": 0,
-            "opacity": 1,
-            "blendMode": "normal",
-            "variant": "tile",
-            "material": "frost",
-            "appearance": "dark",
-            "refraction": 48,
-            "dispersion": 0.16,
-            "frostAmount": 4.5,
-            "tintColor": "#ffffff",
-            "tintOpacity": 0.14,
-            "cornerRadius": 14,
-            "borderWidth": 0.22,
-            "borderColor": "#ffffff",
-            "borderOpacity": 0.18,
-            "shadowStrength": 0.35,
-            "textColor": "#ffffff",
-            "fontId": "sf_pro",
-            "fontVariant": "700",
-            "padding": 2.6,
-            "dataRequirements": [
-              "media.activeTrack",
-              "media.artwork",
-              "media.playbackState"
-            ],
-            "fontSize": 4.7
           }
         ]
       }
@@ -19352,44 +19166,6 @@
               "backingPadY": 1.6,
               "backingRadius": 3
             }
-          },
-          {
-            "id": "layer_widget_0psdu",
-            "type": "widget",
-            "widgetType": "now_playing_art",
-            "name": "Now Playing Card",
-            "visible": true,
-            "locked": false,
-            "x": 76.95,
-            "y": 90.57,
-            "w": 40.22,
-            "h": 12,
-            "rotation": 0,
-            "opacity": 1,
-            "blendMode": "normal",
-            "variant": "tile",
-            "material": "frost",
-            "appearance": "dark",
-            "refraction": 27,
-            "dispersion": 0.16,
-            "frostAmount": 4.5,
-            "tintColor": "#ffffff",
-            "tintOpacity": 0.06,
-            "cornerRadius": 14,
-            "borderWidth": 0.22,
-            "borderColor": "#ffffff",
-            "borderOpacity": 0.18,
-            "shadowStrength": 0.35,
-            "textColor": "#ffffff",
-            "fontId": "sf_pro",
-            "fontVariant": "700",
-            "padding": 2.6,
-            "dataRequirements": [
-              "media.activeTrack",
-              "media.artwork",
-              "media.playbackState"
-            ],
-            "fontSize": 4.7
           }
         ]
       }
