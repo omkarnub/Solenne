@@ -168,6 +168,8 @@
 
         for (const layer of layers) {
           if (!layer || layer.visible === false) continue;
+          // Global minimal music player replaces per-face music widgets even on cached decks.
+          if (layer.type === "widget" && (layer.widgetType === "music" || layer.widgetType === "now_playing_art")) continue;
           const node = document.createElement("div");
           node.className = "canvas-layer";
           node.style.left = (layer.x ?? 50) + "%";
@@ -199,6 +201,10 @@
             SFM.Effects.renderTextOrDateInto(inner, layer, now, u, customFonts);
           } else if (layer.type === "widget") {
             SFM.Widgets.renderInto(inner, layer, now, u, customFonts);
+            // Hide empty frosted pill completely when there is no live data (no ugly blank "—" box).
+            const text = (inner.textContent || "").trim();
+            const isEmpty = text === "" || text === "—";
+            if (inner.parentElement) inner.parentElement.style.display = isEmpty ? "none" : "";
           }
         } catch (e) {
           console.error("[SolenneViewer] layer render error:", layer.type, e);
