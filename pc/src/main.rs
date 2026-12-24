@@ -8,6 +8,7 @@ mod discord_rpc;
 mod hotkeys;
 mod metrics;
 mod system_telemetry;
+mod obs_sync;
 mod weather;
 mod local_lyrics;
 mod media;
@@ -214,11 +215,12 @@ fn build_clock_weather_msg(s: &PcSettings, w: &WeatherData) -> ServerMessage {
 fn execute_deck_action_core(
     button_id: &str,
     confirmed: bool,
+    new_window: bool,
     cur: &PcSettings,
     audio_cmd_tx: &std_mpsc::Sender<AudioCommand>,
     logs: &Arc<StdRwLock<Vec<LogEntry>>>,
 ) -> Result<(), String> {
-    match deck_studio::actions::execute_button(button_id, confirmed, cur, audio_cmd_tx) {
+    match deck_studio::actions::execute_button(button_id, confirmed, new_window, cur, audio_cmd_tx) {
         Ok(msg) => {
             push_log(logs, "info", msg);
             Ok(())
@@ -486,6 +488,7 @@ fn emit_state_async(
     logs: Arc<StdRwLock<Vec<LogEntry>>>,
     tray: Arc<TrayHandles>,
 ) {
+    obs_sync::spawn_obs_sync_task();
     tauri::async_runtime::spawn(async move {
         let state = build_gui_state(
             &security,
@@ -1036,6 +1039,7 @@ async fn execute_deck_action(
     if let Err(err) = execute_deck_action_core(
         &button_id,
         confirmed.unwrap_or(false),
+        false,
         &cur,
         &state.audio_cmd_tx,
         &state.logs,
@@ -1936,7 +1940,7 @@ fn main() {
                     let mut clip_history: Vec<ClipboardEntry> = Vec::new();
                     let mut last_notif_len: usize = 0;
                     let mut tick: u64 = 0;
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(2500));
                     loop {
                         interval.tick().await;
                         tick = tick.wrapping_add(1);
@@ -2070,11 +2074,12 @@ fn main() {
                 tauri::async_runtime::spawn(async move {
                     while let Some(cmd) = deck_cmd_rx.recv().await {
                         match cmd {
-                            PhoneDeckCommand::Trigger { button_id, confirmed } => {
+                            PhoneDeckCommand::Trigger { button_id, confirmed, new_window } => {
                                 let cur = set_deck.read().map(|g| g.clone()).unwrap_or_default();
                                 if let Err(err) = execute_deck_action_core(
                                     &button_id,
                                     confirmed,
+                                    new_window,
                                     &cur,
                                     &audio_deck,
                                     &logs_deck,
@@ -2358,15 +2363,34 @@ fn main() {
                 });
             }
 
-            // 2. Windows GSMTC Media Loop
+            // 2. Windows GSMTC Media Loop (dedicated COM-MTA single-thread runtime so WinRT sessions
+            //    never hop OS threads across .await points and never trigger STATUS_HEAP_CORRUPTION!)
             {
                 let snap_media = snapshot.clone();
                 let filter_media = media_filter.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = run_media_loop(event_tx, snap_media, filter_media, media_cmd_rx).await {
-                        eprintln!("[Media] Loop error: {e}");
-                    }
-                });
+                let _ = std::thread::Builder::new()
+                    .name("solenne-media".into())
+                    .spawn(move || {
+                        unsafe {
+                            let _ = windows::Win32::System::Com::CoInitializeEx(
+                                None,
+                                windows::Win32::System::Com::COINIT_MULTITHREADED,
+                            );
+                        }
+                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            rt.block_on(async move {
+                                if let Err(e) = run_media_loop(event_tx, snap_media, filter_media, media_cmd_rx).await {
+                                    eprintln!("[Media] Loop error: {e}");
+                                }
+                            });
+                        }
+                        unsafe {
+                            windows::Win32::System::Com::CoUninitialize();
+                        }
+                    });
             }
 
             // 3. TLS WebSocket Server

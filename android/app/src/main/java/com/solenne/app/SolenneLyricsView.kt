@@ -346,7 +346,7 @@ fun SyncedLyricsPanel(
                                 else -> Alignment.Center
                             },
                         ) {
-                            InstrumentalGapDots(accentColor = accentColor)
+                            InstrumentalGapDots(accentColor = accentColor, isPlaying = playback.state == "playing")
                         }
                     }
 
@@ -854,17 +854,22 @@ private fun computeRealWordProgress(words: List<LyricWord>, nowMs: Long, totalCh
 }
 
 @Composable
-private fun InstrumentalGapDots(accentColor: Color) {
-    val transition = rememberInfiniteTransition(label = "gap_dots")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 3f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "dot_phase",
-    )
+private fun InstrumentalGapDots(accentColor: Color, isPlaying: Boolean = true) {
+    val phase: Float = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "gap_dots")
+        val anim by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "dot_phase",
+        )
+        anim
+    } else {
+        1f
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,

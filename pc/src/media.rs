@@ -1026,7 +1026,18 @@ pub async fn run_media_loop(
                     }
                 }
             }
-            Some(cmd) = cmd_rx.recv() => {
+            Some(mut cmd) = cmd_rx.recv() => {
+                // Coalesce burst Seek commands so rapid seekbar drags/taps never hammer WinRT SMTC
+                if matches!(cmd, MediaCommand::Seek(_)) {
+                    while let Ok(next_cmd) = cmd_rx.try_recv() {
+                        if matches!(next_cmd, MediaCommand::Seek(_)) {
+                            cmd = next_cmd;
+                        } else {
+                            cmd = next_cmd;
+                            break;
+                        }
+                    }
+                }
                 if matches!(cmd, MediaCommand::RefreshFilter) {
                     let _ = tx.send(MediaEvent::SessionsChanged);
                     continue;
@@ -1038,19 +1049,28 @@ pub async fn run_media_loop(
                     }
                 }
                 if let Some(ref cur) = active {
+                    // Dispatch fire-and-forget WinRT async ops WITHOUT blocking .join() to avoid
+                    // windows-rs IAsyncOperation completion-handler heap corruption (0xc0000374) on rapid seeks.
                     match cmd {
                         MediaCommand::PlayPause => {
-                            let _ = cur.session.TryTogglePlayPauseAsync().and_then(|op| op.join());
+                            let _ = cur.session.TryTogglePlayPauseAsync();
                         }
                         MediaCommand::Next => {
-                            let _ = cur.session.TrySkipNextAsync().and_then(|op| op.join());
+                            let _ = cur.session.TrySkipNextAsync();
                         }
                         MediaCommand::Prev => {
-                            let _ = cur.session.TrySkipPreviousAsync().and_then(|op| op.join());
+                            let _ = cur.session.TrySkipPreviousAsync();
                         }
                         MediaCommand::Seek(pos_ms) => {
-                            let ticks = (pos_ms as i64) * 10_000;
-                            let _ = cur.session.TryChangePlaybackPositionAsync(ticks).and_then(|op| op.join());
+                            let mut ticks = (pos_ms as i64).saturating_mul(10_000).max(0);
+                            if let Ok(tl) = cur.session.GetTimelineProperties() {
+                                if let Ok(end) = tl.EndTime() {
+                                    if end.Duration > 0 {
+                                        ticks = ticks.min(end.Duration);
+                                    }
+                                }
+                            }
+                            let _ = cur.session.TryChangePlaybackPositionAsync(ticks);
                         }
                         MediaCommand::ToggleShuffle => {
                             let current = cur.session
@@ -1058,7 +1078,7 @@ pub async fn run_media_loop(
                                 .and_then(|i| i.IsShuffleActive())
                                 .and_then(|v| v.Value())
                                 .unwrap_or(false);
-                            let _ = cur.session.TryChangeShuffleActiveAsync(!current).and_then(|op| op.join());
+                            let _ = cur.session.TryChangeShuffleActiveAsync(!current);
                         }
                         MediaCommand::RefreshFilter => {}
                         MediaCommand::CycleRepeat => {
@@ -1072,7 +1092,7 @@ pub async fn run_media_loop(
                                 MediaPlaybackAutoRepeatMode::List => MediaPlaybackAutoRepeatMode::Track,
                                 _ => MediaPlaybackAutoRepeatMode::None,
                             };
-                            let _ = cur.session.TryChangeAutoRepeatModeAsync(next).and_then(|op| op.join());
+                            let _ = cur.session.TryChangeAutoRepeatModeAsync(next);
                         }
                     }
                 }

@@ -623,13 +623,17 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
             cachedBatteryMs = now
         }
     }
-    if (cachedBatteryPct >= 0) {
-        root.put(
-            "battery",
-            JSONObject()
-                .put("phone", cachedBatteryPct)
-                .put("charging", cachedBatteryCharging),
-        )
+    if (cachedBatteryPct >= 0 || ui.systemStats?.batteryPct != null) {
+        val batObj = JSONObject()
+        if (cachedBatteryPct >= 0) {
+            batObj.put("phone", cachedBatteryPct)
+            batObj.put("charging", cachedBatteryCharging)
+        }
+        ui.systemStats?.batteryPct?.let { pcPct ->
+            batObj.put("pc", pcPct.coerceIn(0, 100))
+            batObj.put("pcCharging", ui.systemStats.batteryCharging)
+        }
+        root.put("battery", batObj)
     }
 
     // Real synced weather + sunrise/sunset
@@ -658,6 +662,7 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
                 .put("hourly", hourlyArr),
         )
         if (w.sunrise.isNotBlank() || w.sunset.isNotBlank()) {
+            val sunProg = computeSunProgress(w.sunrise, w.sunset, w.isDay)
             root.put(
                 "sun",
                 JSONObject()
@@ -665,7 +670,7 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
                     .put("nextTime", if (w.isDay) w.sunset else w.sunrise)
                     .put("rise", w.sunrise)
                     .put("set", w.sunset)
-                    .put("progress", if (w.isDay) 0.5 else 0.0),
+                    .put("progress", sunProg),
             )
         }
     }
@@ -683,13 +688,17 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
                 .put("ramPct", Math.round(stats.ramPct))
                 .put("ramText", String.format(java.util.Locale.US, "%.1fG", stats.ramUsedGb)),
         )
+        val netPts = org.json.JSONArray()
+        for (pt in ui.netDownHistory.takeLast(16)) {
+            netPts.put((pt.coerceAtLeast(0f) * 100f).toInt() / 100.0)
+        }
         root.put(
             "network",
             JSONObject()
                 .put("down", String.format(java.util.Locale.US, "%.1f", stats.netDownMbps))
                 .put("up", String.format(java.util.Locale.US, "%.1f", stats.netUpMbps))
                 .put("ping", "—")
-                .put("points", org.json.JSONArray()),
+                .put("points", netPts),
         )
     }
 
@@ -713,6 +722,34 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
     }
 
     return root.toString()
+}
+
+private fun parseClockMinutes(raw: String): Int? {
+    val clean = raw.trim().uppercase(java.util.Locale.US)
+    if (clean.isEmpty()) return null
+    val isPm = clean.endsWith("PM")
+    val isAm = clean.endsWith("AM")
+    val core = clean.removeSuffix("PM").removeSuffix("AM").trim()
+    val parts = core.split(":")
+    if (parts.size < 2) return null
+    var h = parts[0].trim().toIntOrNull() ?: return null
+    val m = parts[1].trim().take(2).toIntOrNull() ?: return null
+    if (isPm && h in 1..11) h += 12
+    if (isAm && h == 12) h = 0
+    return (h.coerceIn(0, 23) * 60) + m.coerceIn(0, 59)
+}
+
+private fun computeSunProgress(sunrise: String, sunset: String, isDay: Boolean): Double {
+    val riseMin = parseClockMinutes(sunrise)
+    val setMin = parseClockMinutes(sunset)
+    if (riseMin == null || setMin == null || setMin <= riseMin) {
+        return if (isDay) 0.5 else 0.0
+    }
+    val cal = java.util.Calendar.getInstance()
+    val nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+    if (nowMin <= riseMin) return 0.0
+    if (nowMin >= setMin) return 1.0
+    return ((nowMin - riseMin).toDouble() / (setMin - riseMin).toDouble()).coerceIn(0.0, 1.0)
 }
 
 @Composable

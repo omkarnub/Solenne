@@ -931,6 +931,15 @@ pub fn step_monitor_brightness(delta: i32) -> bool {
     set_monitor_brightness("both", next, "sync")
 }
 
+fn parse_monitor_slot(target: &str) -> Option<usize> {
+    let norm = target.trim().to_lowercase();
+    if let Some(rest) = norm.strip_prefix('m') {
+        rest.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&i| i < MAX_MONITORS)
+    } else {
+        norm.parse::<usize>().ok().filter(|&i| i < MAX_MONITORS)
+    }
+}
+
 pub fn set_monitor_brightness(target: &str, pct: u8, linked_mode: &str) -> bool {
     let pct = pct.min(100);
     let worker = ensure_brightness_worker();
@@ -938,20 +947,17 @@ pub fn set_monitor_brightness(target: &str, pct: u8, linked_mode: &str) -> bool 
     // Fast non-blocking read of cached active displays + optimistic update
     let mut displays_len = 0usize;
     let mut target_values: Vec<(usize, u8)> = Vec::new();
+    let norm_target = target.trim().to_lowercase();
+    let parsed_slot = parse_monitor_slot(&norm_target);
 
     if let Ok(mut guard) = display_cache().lock() {
         guard.last_drag_write = Some(Instant::now());
         displays_len = guard.displays.len();
         if displays_len > 0 {
-            match target.trim().to_lowercase().as_str() {
-                "m1" | "0" => {
-                    target_values.push((0, pct));
-                }
-                "m2" | "1" => {
-                    let idx = if displays_len > 1 { 1 } else { 0 };
-                    target_values.push((idx, pct));
-                }
-                "both" | "all" => {
+            if let Some(slot) = parsed_slot {
+                let idx = slot.min(displays_len.saturating_sub(1)).min(MAX_MONITORS - 1);
+                target_values.push((idx, pct));
+            } else if matches!(norm_target.as_str(), "both" | "all") {
                     if linked_mode.eq_ignore_ascii_case("sync") || displays_len < 2 {
                         for idx in 0..displays_len.min(MAX_MONITORS) {
                             target_values.push((idx, pct));
@@ -970,8 +976,8 @@ pub fn set_monitor_brightness(target: &str, pct: u8, linked_mode: &str) -> bool 
                             target_values.push((idx, next));
                         }
                     }
-                }
-                _ => return false,
+            } else {
+                return false;
             }
 
             // Optimistically update cache so concurrent telemetry never snaps slider back
@@ -986,15 +992,15 @@ pub fn set_monitor_brightness(target: &str, pct: u8, linked_mode: &str) -> bool 
     }
 
     if displays_len == 0 {
-        // First call before telemetry ran: queue on slot 0/1 and let worker discover
-        match target.trim().to_lowercase().as_str() {
-            "m1" | "0" => worker.targets[0].store(pct as i32, Ordering::Release),
-            "m2" | "1" => worker.targets[1].store(pct as i32, Ordering::Release),
-            "both" | "all" => {
-                worker.targets[0].store(pct as i32, Ordering::Release);
-                worker.targets[1].store(pct as i32, Ordering::Release);
+        // First call before telemetry ran: queue on slot and let worker discover
+        if let Some(slot) = parsed_slot {
+            worker.targets[slot].store(pct as i32, Ordering::Release);
+        } else if matches!(norm_target.as_str(), "both" | "all") {
+            for idx in 0..MAX_MONITORS {
+                worker.targets[idx].store(pct as i32, Ordering::Release);
             }
-            _ => return false,
+        } else {
+            return false;
         }
     } else {
         for (idx, val) in target_values {
@@ -1105,6 +1111,48 @@ fn cycle_power_mode() -> bool {
             best_perf
         };
         set_fn(&next) == 0
+    }
+}
+
+/// Sets Windows 11 Power Overlay (saver / balanced / performance) via powrprof.dll,
+/// with legacy `powercfg /setactive` fallback for non-Modern-Standby desktops.
+pub fn set_power_mode(mode: &str) {
+    let (overlay_guid, legacy_guid) = match mode.trim().to_lowercase().as_str() {
+        "saver" | "power_saver" | "battery" => (
+            GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a),
+            "a1841308-3541-4fab-bc81-f71556f20b4a",
+        ),
+        "performance" | "power_performance" | "high" => (
+            GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238),
+            "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+        ),
+        _ => (
+            GUID::from_u128(0x00000000_0000_0000_0000_000000000000),
+            "381b4222-f694-41f0-9685-ff5bb260df2e",
+        ),
+    };
+
+    type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
+    let overlay_ok = unsafe {
+        let hmod = LoadLibraryA(b"powrprof.dll\0".as_ptr());
+        if !hmod.is_null() {
+            let set_ptr = GetProcAddress(hmod, b"PowerSetEffectiveOverlayScheme\0".as_ptr());
+            if !set_ptr.is_null() {
+                let set_fn: SetOverlayFn = std::mem::transmute(set_ptr);
+                set_fn(&overlay_guid) == 0
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+
+    if !overlay_ok {
+        let _ = Command::new("powercfg")
+            .args(["/setactive", legacy_guid])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
     }
 }
 

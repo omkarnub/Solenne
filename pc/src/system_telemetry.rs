@@ -77,6 +77,61 @@ impl SystemCpuSampler {
         let busy = total.saturating_sub(d_idle);
         ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
     }
+
+    /// Resets the baseline right after internal PowerShell calls so Solenne never measures its own spawn spike.
+    pub fn reset_baseline(&mut self) {
+        let (idle, kernel, user) = Self::read_times();
+        self.last_idle = idle;
+        self.last_kernel = kernel;
+        self.last_user = user;
+    }
+}
+
+/// Reads real CPU/ACPI package temperature in °C (no admin required via Win32_PerfFormattedData thermal zones,
+/// with LibreHardwareMonitor / OpenHardwareMonitor / MSAcpi fallback).
+fn query_cpu_temp_c() -> Option<f32> {
+    let ps = r#"
+$t = $null
+foreach ($ns in @('root/LibreHardwareMonitor', 'root/OpenHardwareMonitor')) {
+  try {
+    $s = Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction Stop |
+      Where-Object { $_.SensorType -eq 'Temperature' -and ($_.Name -match 'CPU Package|Core \(Tctl|Tdie|CPU \(Tctl|CPU Total|Core Average') } |
+      Select-Object -First 1
+    if ($s -and $s.Value -ge 20 -and $s.Value -le 115) { $t = [double]$s.Value; break }
+  } catch {}
+}
+if ($null -eq $t) {
+  try {
+    $tz = Get-CimInstance -Namespace root/cimv2 -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop |
+      Where-Object { $_.Temperature -ge 293 -and $_.Temperature -le 388 } |
+      Sort-Object Temperature -Descending | Select-Object -First 1
+    if ($tz) { $t = [double]$tz.Temperature - 273.15 }
+  } catch {}
+}
+if ($null -eq $t) {
+  try {
+    $ac = Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop |
+      Where-Object { $_.CurrentTemperature -ge 2930 -and $_.CurrentTemperature -le 3880 } |
+      Sort-Object CurrentTemperature -Descending | Select-Object -First 1
+    if ($ac) { $t = ([double]$ac.CurrentTemperature / 10.0) - 273.15 }
+  } catch {}
+}
+if ($null -ne $t) { [math]::Round($t, 1) }
+"#;
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val = String::from_utf8_lossy(&out.stdout).trim().parse::<f32>().ok()?;
+    if (20.0..=115.0).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -270,11 +325,17 @@ pub struct FullTelemetryCollector {
     last_net_wall: Instant,
     cached_host: SlowHostSample,
     tick_count: u64,
+    ema_cpu: Option<f32>,
+    ema_gpu: Option<f32>,
+    cached_cpu_temp: Option<f32>,
+    cached_top_cpu: (String, f32),
+    cached_top_ram: (String, String),
 }
 
 impl FullTelemetryCollector {
     pub fn new() -> Self {
         let host = sample_host_snapshot();
+        let cpu_temp = query_cpu_temp_c();
         Self {
             cpu: SystemCpuSampler::new(),
             last_rx: host.rx_bytes,
@@ -282,30 +343,75 @@ impl FullTelemetryCollector {
             last_net_wall: Instant::now(),
             cached_host: host,
             tick_count: 0,
+            ema_cpu: None,
+            ema_gpu: None,
+            cached_cpu_temp: cpu_temp,
+            cached_top_cpu: (String::new(), 0.0),
+            cached_top_ram: (String::new(), String::new()),
         }
     }
 
     pub fn sample_message(&mut self) -> ServerMessage {
         self.tick_count = self.tick_count.wrapping_add(1);
-        let cpu_pct = (self.cpu.sample_pct() * 10.0).round() / 10.0;
-        let gpu = sample_nvidia_gpu();
 
-        // Native Win32 RAM (<0.01ms) + Native PDH Network & Disk Read/Write (<0.2ms) EVERY tick (zero sawtooth!)
+        // 1. Sample true CPU BEFORE any internal PowerShell calls, then apply smooth EMA (alpha = 0.42)
+        let raw_cpu = self.cpu.sample_pct();
+        let smooth_cpu = match self.ema_cpu {
+            Some(prev) => prev * 0.58 + raw_cpu * 0.42,
+            None => raw_cpu,
+        };
+        self.ema_cpu = Some(smooth_cpu);
+        let cpu_pct = (smooth_cpu * 10.0).round() / 10.0;
+
+        let gpu = sample_nvidia_gpu();
+        let smooth_gpu = match self.ema_gpu {
+            Some(prev) => prev * 0.55 + gpu.util_pct * 0.45,
+            None => gpu.util_pct,
+        };
+        self.ema_gpu = Some(smooth_gpu);
+        let gpu_pct = (smooth_gpu * 10.0).round() / 10.0;
+
+        // 2. Native Win32 RAM (<0.01ms) + Native PDH Network & Disk Read/Write (<0.2ms) EVERY tick
         let (ram_used_gb, ram_total_gb, ram_pct) = crate::deck_controls::sample_ram_native();
         let (down_mbps, up_mbps, disk_read_mbps, disk_write_mbps) =
             crate::deck_controls::sample_io_rates_native();
 
-        // Only refresh slow fixed-drive capacity every 15 ticks (~30s)
-        if self.tick_count % 15 == 1 {
+        // 3. Lightweight native Win32 #1 RAM & CPU culprit every 4 ticks (~10s)
+        if self.tick_count == 1 || self.tick_count % 4 == 2 {
+            if let Some(top_ram) = crate::deck_controls::sample_top_processes("ram").into_iter().next() {
+                self.cached_top_ram = (top_ram.name, top_ram.display);
+            }
+            if let Some(top_cpu) = crate::deck_controls::sample_top_processes("cpu").into_iter().next() {
+                self.cached_top_cpu = (top_cpu.name, top_cpu.value);
+            }
+        }
+
+        // 4. Slow PowerShell tasks (drives/monitors every ~90s, CPU temp every ~15s) -> reset CPU baseline after!
+        let mut ran_ps = false;
+        if self.tick_count % 36 == 18 {
             let next = sample_host_snapshot();
             self.last_rx = next.rx_bytes;
             self.last_tx = next.tx_bytes;
             self.last_net_wall = Instant::now();
             self.cached_host = next;
+            ran_ps = true;
+        }
+        if self.tick_count % 6 == 3 {
+            if let Some(t) = query_cpu_temp_c() {
+                self.cached_cpu_temp = Some(t);
+            }
+            ran_ps = true;
+        }
+        if ran_ps {
+            self.cpu.reset_baseline();
         }
 
         let mut monitors = self.cached_host.monitors.clone();
         crate::deck_controls::enrich_monitors(&mut monitors);
+        let (recycle_bin_bytes, recycle_bin_items) = query_recycle_bin_stats();
+        let (battery_pct, battery_charging) = query_battery_status();
+        let foreground_hwnd = query_foreground_hwnd();
+        let obs = crate::obs_sync::snapshot();
 
         ServerMessage::SystemStats {
             cpu_pct,
@@ -317,32 +423,113 @@ impl FullTelemetryCollector {
             } else {
                 gpu.name
             },
-            gpu_pct: gpu.util_pct,
+            gpu_pct,
             gpu_temp_c: gpu.temp_c,
             gpu_vram_used_mb: gpu.vram_used_mb,
             gpu_vram_total_mb: gpu.vram_total_mb,
             gpu_power_w: gpu.power_w,
-            cpu_temp_c: None,
+            cpu_temp_c: self.cached_cpu_temp,
             net_down_mbps: down_mbps,
             net_up_mbps: up_mbps,
             disk_read_mbps,
             disk_write_mbps,
             drives: self.cached_host.drives.clone(),
             monitors,
+            recycle_bin_bytes,
+            recycle_bin_items,
+            battery_pct,
+            battery_charging,
+            foreground_hwnd,
+            obs_connected: obs.connected,
+            obs_recording: obs.recording,
+            obs_recording_ms: obs.recording_ms,
+            obs_streaming: obs.streaming,
+            obs_scene: obs.current_scene,
+            top_cpu_name: self.cached_top_cpu.0.clone(),
+            top_cpu_pct: self.cached_top_cpu.1,
+            top_ram_name: self.cached_top_ram.0.clone(),
+            top_ram_display: self.cached_top_ram.1.clone(),
         }
     }
 }
 
 // =========================================================================
+
+fn query_recycle_bin_stats() -> (u64, u64) {
+    #[repr(C)]
+    struct SHQUERYRBINFO {
+        cb_size: u32,
+        i64_size: i64,
+        i64_num_items: i64,
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_info: *mut SHQUERYRBINFO) -> i32;
+    }
+    let mut info = SHQUERYRBINFO {
+        cb_size: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        i64_size: 0,
+        i64_num_items: 0,
+    };
+    let hr = unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) };
+    if hr >= 0 {
+        (info.i64_size.max(0) as u64, info.i64_num_items.max(0) as u64)
+    } else {
+        (0, 0)
+    }
+}
+
+fn query_battery_status() -> (Option<u8>, bool) {
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemPowerStatus(lp_status: *mut SystemPowerStatus) -> i32;
+    }
+    let mut s = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 255,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: 0,
+        battery_full_life_time: 0,
+    };
+    if unsafe { GetSystemPowerStatus(&mut s) } != 0 {
+        let pct = if s.battery_life_percent <= 100 && (s.battery_flag & 128) == 0 {
+            Some(s.battery_life_percent)
+        } else {
+            None
+        };
+        (pct, s.ac_line_status == 1)
+    } else {
+        (None, false)
+    }
+}
+
+fn query_foreground_hwnd() -> isize {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+    unsafe { GetForegroundWindow() }
+}
+
 // WINDOW SWITCHER (Native Win32 EnumWindows + Focus + Close)
 // =========================================================================
 
-unsafe fn process_name_for_pid(pid: u32) -> String {
+unsafe fn process_info_for_pid(pid: u32) -> (String, String) {
     if pid == 0 {
-        return String::new();
+        return (String::new(), String::new());
     }
     let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-        return String::new();
+        return (String::new(), String::new());
     };
     let mut buf = [0u16; 260];
     let mut len = buf.len() as u32;
@@ -355,14 +542,15 @@ unsafe fn process_name_for_pid(pid: u32) -> String {
     .is_ok();
     let _ = CloseHandle(handle);
     if !ok {
-        return String::new();
+        return (String::new(), String::new());
     }
     let full = String::from_utf16_lossy(&buf[..len as usize]);
-    std::path::Path::new(&full)
+    let stem = std::path::Path::new(&full)
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("")
-        .to_string()
+        .to_string();
+    (stem, full)
 }
 
 unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -389,39 +577,89 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    let proc_name = process_name_for_pid(pid);
+    let (proc_name, exe_path) = process_info_for_pid(pid);
     if proc_name.eq_ignore_ascii_case("TextInputHost")
         || proc_name.eq_ignore_ascii_case("ApplicationFrameHost")
     {
         return BOOL(1);
     }
 
-    let list = &mut *(lparam.0 as *mut Vec<WindowItem>);
-    list.push(WindowItem {
-        hwnd: hwnd.0 as isize,
-        title,
-        process: proc_name,
-    });
+    let list = &mut *(lparam.0 as *mut Vec<(WindowItem, String)>);
+    list.push((
+        WindowItem {
+            hwnd: hwnd.0 as isize,
+            title,
+            process: proc_name,
+            icon: String::new(),
+        },
+        exe_path,
+    ));
     BOOL(1)
 }
 
 pub fn list_open_windows() -> Vec<WindowItem> {
-    let mut list: Vec<WindowItem> = Vec::new();
+    let mut raw: Vec<(WindowItem, String)> = Vec::new();
     unsafe {
         let _ = EnumWindows(
             Some(enum_windows_cb),
-            LPARAM(&mut list as *mut Vec<WindowItem> as isize),
+            LPARAM(&mut raw as *mut Vec<(WindowItem, String)> as isize),
         );
     }
-    list.truncate(24);
-    list
+    raw.truncate(24);
+    raw.into_iter()
+        .map(|(mut item, exe_path)| {
+            if !exe_path.is_empty() {
+                item.icon = crate::deck_studio::apps::extract_exe_icon_png_cached(&exe_path);
+            }
+            item
+        })
+        .collect()
 }
 
 pub fn focus_window(hwnd_raw: isize) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn SwitchToThisWindow(hwnd: isize, f_alt_tab: i32);
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
-        let _ = ShowWindow(hwnd, SW_RESTORE);
+        if IsIconic(hwnd_raw) != 0 {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+
+        let fg_raw = GetForegroundWindow();
+        let fg_hwnd = HWND(fg_raw as *mut core::ffi::c_void);
+        let fg_tid = if fg_raw != 0 {
+            GetWindowThreadProcessId(fg_hwnd, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, None);
+        let cur_tid = GetCurrentThreadId();
+
+        let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_target =
+            target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+
+        let _ = BringWindowToTop(hwnd_raw);
         let _ = SetForegroundWindow(hwnd);
+        SwitchToThisWindow(hwnd_raw, 1);
+
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, 0);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+        }
     }
 }
 
@@ -430,6 +668,133 @@ pub fn close_window(hwnd_raw: isize) {
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
         let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
+}
+
+fn norm_app_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+unsafe extern "system" fn enum_app_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let len = GetWindowTextLengthW(hwnd);
+    if len <= 0 {
+        return BOOL(1);
+    }
+    let mut buf = vec![0u16; (len + 1) as usize];
+    let copied = GetWindowTextW(hwnd, &mut buf);
+    if copied <= 0 {
+        return BOOL(1);
+    }
+    let title = String::from_utf16_lossy(&buf[..copied as usize]).trim().to_string();
+    if title.is_empty() || title == "Program Manager" || title == "Windows Input Experience" {
+        return BOOL(1);
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let (proc_name, exe_path) = process_info_for_pid(pid);
+    if proc_name.eq_ignore_ascii_case("TextInputHost") {
+        return BOOL(1);
+    }
+    let list = &mut *(lparam.0 as *mut Vec<(isize, String, String, String)>);
+    list.push((hwnd.0 as isize, title, proc_name, exe_path));
+    BOOL(1)
+}
+
+/// Smart App Toggle:
+/// - If a matching window is already the active foreground window -> minimize it.
+/// - If a matching window exists in background / minimized -> focus it (Alt+Tab style).
+/// - If no matching window is running -> return false so caller launches the app.
+pub fn smart_toggle_app_window(target: &str, label: &str) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+    }
+
+    let target_clean = target.trim();
+    let target_lower = target_clean.to_lowercase();
+    let is_apps_folder = target_lower.starts_with(r"shell:appsfolder\");
+
+    let target_stem = if !is_apps_folder && !target_clean.is_empty() {
+        std::path::Path::new(target_clean)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(norm_app_token)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let label_norm = norm_app_token(label);
+    let label_first_word = label
+        .split_whitespace()
+        .next()
+        .map(norm_app_token)
+        .filter(|w| w.len() >= 3)
+        .unwrap_or_default();
+
+    let mut windows: Vec<(isize, String, String, String)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_app_windows_cb),
+            LPARAM(&mut windows as *mut Vec<(isize, String, String, String)> as isize),
+        );
+    }
+
+    let matches_win = |title: &str, proc_name: &str, exe_path: &str| -> bool {
+        if !is_apps_folder && !target_clean.is_empty() && exe_path.eq_ignore_ascii_case(target_clean) {
+            return true;
+        }
+        let proc_norm = norm_app_token(proc_name);
+        if !target_stem.is_empty() && !proc_norm.is_empty() && proc_norm == target_stem {
+            return true;
+        }
+        if !label_norm.is_empty() && !proc_norm.is_empty() {
+            if proc_norm == label_norm || (label_norm.len() >= 4 && proc_norm.contains(&label_norm)) {
+                return true;
+            }
+        }
+        if !label_first_word.is_empty() && !proc_norm.is_empty() && proc_norm == label_first_word {
+            return true;
+        }
+        let title_norm = norm_app_token(title);
+        if !label_norm.is_empty() && label_norm.len() >= 4 && title_norm == label_norm {
+            return true;
+        }
+        if !label.trim().is_empty() && label.trim().len() >= 4 {
+            let suffix = format!(" - {}", label.trim().to_lowercase());
+            if title.to_lowercase().ends_with(&suffix) {
+                return true;
+            }
+        }
+        false
+    };
+
+    let matched: Vec<isize> = windows
+        .iter()
+        .filter(|(_, title, proc_name, exe_path)| matches_win(title, proc_name, exe_path))
+        .map(|(hwnd, _, _, _)| *hwnd)
+        .collect();
+
+    if matched.is_empty() {
+        return false;
+    }
+
+    let fg_raw = unsafe { GetForegroundWindow() };
+    if matched.contains(&fg_raw) {
+        unsafe {
+            let hwnd = HWND(fg_raw as *mut core::ffi::c_void);
+            let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE);
+        }
+        return true;
+    }
+
+    focus_window(matched[0]);
+    true
 }
 
 // =========================================================================

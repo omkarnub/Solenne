@@ -23,6 +23,10 @@ pub struct CatalogItem {
     pub steps: Vec<MacroStep>,
     #[serde(default)]
     pub link_type: String,
+    #[serde(default)]
+    pub toggle_mode: String,
+    #[serde(default)]
+    pub hold_to_confirm: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +119,10 @@ pub enum DeckIntent {
         icon_data_url: Option<String>,
         steps: Option<Vec<MacroStep>>,
         link_type: Option<String>,
+        #[serde(default)]
+        toggle_mode: Option<String>,
+        #[serde(default)]
+        hold_to_confirm: Option<bool>,
     },
     DuplicateTile {
         page_id: String,

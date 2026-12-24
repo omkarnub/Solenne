@@ -21,7 +21,7 @@ pub const WS_PORT: u16 = 9443;
 
 #[derive(Debug, Clone)]
 pub enum PhoneDeckCommand {
-    Trigger { button_id: String, confirmed: bool },
+    Trigger { button_id: String, confirmed: bool, new_window: bool },
     SetProfile(String),
     SetAutoContextEnabled(bool),
     ResumeAutoContext,
@@ -359,21 +359,26 @@ async fn handle_client(
                                     .as_ref()
                                     .and_then(|v| {
                                         if let Some(s) = v.as_str() {
-                                            Some((s.to_string(), false))
+                                            Some((s.to_string(), false, false))
                                         } else {
                                             let bid = v.get("button_id")?.as_str()?.to_string();
                                             let conf = v
                                                 .get("confirmed")
                                                 .and_then(|c| c.as_bool())
                                                 .unwrap_or(false);
-                                            Some((bid, conf))
+                                            let new_win = v
+                                                .get("new_window")
+                                                .and_then(|c| c.as_bool())
+                                                .unwrap_or(false);
+                                            Some((bid, conf, new_win))
                                         }
                                     })
-                                    .map(|(button_id, confirmed)| {
+                                    .map(|(button_id, confirmed, new_window)| {
                                         deck_cmd_tx
                                             .send(PhoneDeckCommand::Trigger {
                                                 button_id,
                                                 confirmed,
+                                                new_window,
                                             })
                                             .is_ok()
                                     })

@@ -158,6 +158,7 @@ pub async fn deck_test_tile(
     let res = actions::execute_button(
         &button_id,
         confirmed.unwrap_or(false),
+        false,
         &cur,
         &state.audio_cmd_tx,
     );

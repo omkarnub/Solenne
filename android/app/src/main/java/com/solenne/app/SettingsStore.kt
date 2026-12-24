@@ -14,8 +14,8 @@ data class SolenneSettings(
     val layoutMode: Int = 1,                      // 1=Dock, 2=Split Lyrics, 3=Pure Lyrics, 4=Typography, 5=MV
     val dockShowClock: Boolean = false,           // Layout 1: toggle big StandBy clock + date
     val cinemaMusicVideoEnabled: Boolean = true,  // Legacy compat; Layout 5 is dedicated MV
-    val cinemaAnimMode: String = "editorial",     // Layout 4 (Typography) ONLY: "links", "editorial", "collage", "flight"
-    val mvAnimMode: String = "flow",              // Layout 5 (MV) ONLY: "flow", "links", "off"
+    val cinemaAnimMode: String = "editorial",     // Layout 4 (Typography) ONLY: "editorial", "collage", "flight", "studio", "cutout"
+    val mvAnimMode: String = "flow",              // Layout 5 (MV) ONLY: "flow", "off"
     val typographyBlurBgEnabled: Boolean = true,  // Blurred album gradient behind Links / MV fallback
     val retroDeckStyle: String = "vinyl",         // "vinyl", "cassette"
     val autoFallbackNoLyrics: Boolean = true,     // Always on: auto-switch to Dock + Clock when track has no lyrics
@@ -49,6 +49,7 @@ data class SolenneSettings(
     val lyricsFocusSpotlight: Boolean = true,     // LYRICS_FOCUS_SPOTLIGHT
     val lyricsBlurInactive: Boolean = true,       // LYRICS_BLUR_INACTIVE (Android 12+ GPU blur)
     val lyricsLineScale: Boolean = true,          // LYRICS_LINE_SCALE
+    val lyricsBeatJumpEnabled: Boolean = true,    // LYRICS_BEAT_JUMP (rhythmic beat pulse on Typography/MV lyrics)
     val lyricsHidePlayed: Boolean = false,        // LYRICS_HIDE_PLAYED
     val lyricsHideUnplayed: Boolean = false,      // LYRICS_HIDE_UNPLAYED
     val lyricsGapDots: Boolean = true,            // LYRICS_GAP_DOTS
@@ -157,6 +158,7 @@ class SettingsStore(private val context: Context) {
         val LYRICS_SPOTLIGHT = booleanPreferencesKey("ui_lyrics_focus_spotlight")
         val LYRICS_BLUR_INACTIVE = booleanPreferencesKey("ui_lyrics_blur_inactive")
         val LYRICS_SCALE = booleanPreferencesKey("ui_lyrics_line_scale")
+        val LYRICS_BEAT_JUMP = booleanPreferencesKey("ui_lyrics_beat_jump")
         val LYRICS_HIDE_PLAYED = booleanPreferencesKey("ui_lyrics_hide_played")
         val LYRICS_HIDE_UNPLAYED = booleanPreferencesKey("ui_lyrics_hide_unplayed")
         val LYRICS_GAP_DOTS = booleanPreferencesKey("ui_lyrics_gap_dots")
@@ -229,9 +231,9 @@ class SettingsStore(private val context: Context) {
             else -> "smooth"
         }
         val rawCinemaAnim = p[Keys.CINEMA_ANIM_MODE] ?: "editorial"
-        val normalizedCinemaAnim = if (rawCinemaAnim in listOf("links", "editorial", "collage", "flight")) rawCinemaAnim else "editorial"
+        val normalizedCinemaAnim = if (rawCinemaAnim in listOf("editorial", "collage", "flight", "studio", "cutout")) rawCinemaAnim else "editorial"
         val rawMvAnim = p[Keys.MV_ANIM_MODE] ?: "flow"
-        val normalizedMvAnim = if (rawMvAnim in listOf("flow", "links", "off")) rawMvAnim else "flow"
+        val normalizedMvAnim = if (rawMvAnim in listOf("flow", "off")) rawMvAnim else "flow"
         val rawLayout = p[Keys.LAYOUT_MODE] ?: 1
         val migratedLayout = when (rawLayout) {
             1, 2, 3, 4, 5 -> rawLayout
@@ -285,6 +287,7 @@ class SettingsStore(private val context: Context) {
             lyricsFocusSpotlight = p[Keys.LYRICS_SPOTLIGHT] ?: true,
             lyricsBlurInactive = p[Keys.LYRICS_BLUR_INACTIVE] ?: true,
             lyricsLineScale = p[Keys.LYRICS_SCALE] ?: true,
+            lyricsBeatJumpEnabled = p[Keys.LYRICS_BEAT_JUMP] ?: true,
             lyricsHidePlayed = p[Keys.LYRICS_HIDE_PLAYED] ?: false,
             lyricsHideUnplayed = p[Keys.LYRICS_HIDE_UNPLAYED] ?: false,
             lyricsGapDots = p[Keys.LYRICS_GAP_DOTS] ?: true,
@@ -356,8 +359,8 @@ class SettingsStore(private val context: Context) {
             p[Keys.LAYOUT_MODE] = s.layoutMode.coerceIn(1, 5)
             p[Keys.DOCK_SHOW_CLOCK] = s.dockShowClock
             p[Keys.CINEMA_MUSIC_VIDEO] = s.cinemaMusicVideoEnabled
-            p[Keys.CINEMA_ANIM_MODE] = if (s.cinemaAnimMode in listOf("links", "editorial", "collage", "flight")) s.cinemaAnimMode else "editorial"
-            p[Keys.MV_ANIM_MODE] = if (s.mvAnimMode in listOf("flow", "links", "off")) s.mvAnimMode else "flow"
+            p[Keys.CINEMA_ANIM_MODE] = if (s.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) s.cinemaAnimMode else "editorial"
+            p[Keys.MV_ANIM_MODE] = if (s.mvAnimMode in listOf("flow", "off")) s.mvAnimMode else "flow"
             p[Keys.TYPOGRAPHY_BLUR_BG] = s.typographyBlurBgEnabled
             p[Keys.RETRO_DECK_STYLE] = if (s.retroDeckStyle == "cassette") "cassette" else "vinyl"
             p[Keys.AUTO_FALLBACK_NO_LYRICS] = true
@@ -389,6 +392,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.LYRICS_SPOTLIGHT] = s.lyricsFocusSpotlight
             p[Keys.LYRICS_BLUR_INACTIVE] = s.lyricsBlurInactive
             p[Keys.LYRICS_SCALE] = s.lyricsLineScale
+            p[Keys.LYRICS_BEAT_JUMP] = s.lyricsBeatJumpEnabled
             p[Keys.LYRICS_HIDE_PLAYED] = s.lyricsHidePlayed
             p[Keys.LYRICS_HIDE_UNPLAYED] = s.lyricsHideUnplayed
             p[Keys.LYRICS_GAP_DOTS] = s.lyricsGapDots

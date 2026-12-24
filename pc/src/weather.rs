@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static CACHED_IP_COORDS: OnceLock<Mutex<Option<(String, f64, f64)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct HourlyForecastItem {
@@ -120,6 +123,12 @@ fn resolve_coords(city_query: &str) -> Result<(String, f64, f64), String> {
         return Ok((label, lat, lon));
     }
 
+    if let Ok(guard) = CACHED_IP_COORDS.get_or_init(|| Mutex::new(None)).lock() {
+        if let Some(cached) = guard.as_ref() {
+            return Ok(cached.clone());
+        }
+    }
+
     // Auto-detect city via ipwho.is
     if let Ok(r) = ureq::get("https://ipwho.is/")
         .timeout(Duration::from_secs(6))
@@ -138,6 +147,9 @@ fn resolve_coords(city_query: &str) -> Result<(String, f64, f64), String> {
                     } else {
                         format!("{city}, {region}")
                     };
+                    if let Ok(mut g) = CACHED_IP_COORDS.get_or_init(|| Mutex::new(None)).lock() {
+                        *g = Some((label.clone(), lat, lon));
+                    }
                     return Ok((label, lat, lon));
                 }
             }
@@ -161,6 +173,9 @@ fn resolve_coords(city_query: &str) -> Result<(String, f64, f64), String> {
                 } else {
                     format!("{city}, {region}")
                 };
+                if let Ok(mut g) = CACHED_IP_COORDS.get_or_init(|| Mutex::new(None)).lock() {
+                    *g = Some((label.clone(), lat, lon));
+                }
                 return Ok((label, lat, lon));
             }
         }

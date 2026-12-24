@@ -3,7 +3,7 @@ use crate::security::SecurityState;
 use base64::Engine;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -21,7 +21,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FileOpenDialog, FOLDERID_AppsFolder, IEnumShellItems, IFileOpenDialog,
-    IShellItem, IShellItem2, IShellItemImageFactory, SHGetKnownFolderItem, FOS_FILEMUSTEXIST,
+    IShellItem, IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName,
+    SHGetKnownFolderItem, FOS_FILEMUSTEXIST,
     FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_DEFAULT, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
@@ -37,6 +38,7 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 };
 
 static APPS_CACHE: OnceLock<RwLock<Vec<InstalledApp>>> = OnceLock::new();
+static EXE_ICON_CACHE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
 
 fn cache_lock() -> &'static RwLock<Vec<InstalledApp>> {
     APPS_CACHE.get_or_init(|| RwLock::new(Vec::new()))
@@ -283,6 +285,39 @@ fn hbitmap_to_png_data_url(hbmp: HBITMAP) -> Option<String> {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
         Some(format!("data:image/png;base64,{b64}"))
     }
+}
+
+
+/// Extracts and caches a 36x36 transparent PNG data URL for any Windows executable path.
+pub fn extract_exe_icon_png_cached(exe_path: &str) -> String {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let key = trimmed.to_lowercase();
+    let cache = EXE_ICON_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(guard) = cache.read() {
+        if let Some(existing) = guard.get(&key) {
+            return existing.clone();
+        }
+    }
+
+    let extracted = (|| -> Option<String> {
+        let _com = ComGuard::init_sta();
+        let wide: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.ok()?;
+        extract_shell_item_icon_png(&item, 36)
+    })()
+    .unwrap_or_default();
+
+    if let Ok(mut guard) = cache.write() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(key, extracted.clone());
+    }
+    extracted
 }
 
 /// Downscales an app icon data URL to 36x36 PNG for compact phone DeckSync payloads.

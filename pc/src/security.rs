@@ -50,7 +50,9 @@ impl SecurityState {
     }
 
     pub fn load_or_init() -> Result<(Self, Arc<rustls::ServerConfig>), Box<dyn std::error::Error>> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        #[allow(deprecated)]
+        let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
+        let _ = rustls::crypto::CryptoProvider::install_default((*crypto_provider).clone());
         let dir = Self::data_dir();
         fs::create_dir_all(&dir)?;
 
@@ -81,7 +83,8 @@ impl SecurityState {
         let cert_der = CertificateDer::from(cert_der_bytes);
         let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der_bytes));
 
-        let tls_config = rustls::ServerConfig::builder()
+        let tls_config = rustls::ServerConfig::builder_with_provider(crypto_provider)
+            .with_safe_default_protocol_versions()?
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)?;
 

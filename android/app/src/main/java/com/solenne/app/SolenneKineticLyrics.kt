@@ -2464,7 +2464,7 @@ internal val SOLENNE_KINETIC_FONTS: List<KineticFontSpec> by lazy {
         KineticFontSpec("opera_lyrics_smooth", "Opera Lyrics", FontFamily(Font(R.font.typo_opera_lyrics_smooth)), preserveCase = true, scaleBoost = 1.16f, supportsDigits = true),
         KineticFontSpec("victory_striker", "Victory Striker", FontFamily(Font(R.font.typo_victory_striker_sans)), preserveCase = false, scaleBoost = 1.08f, supportsDigits = true),
         KineticFontSpec("milker", "Milker", FontFamily(Font(R.font.typo_milker)), preserveCase = false, scaleBoost = 1.04f, supportsDigits = true),
-        KineticFontSpec("chopin_script", "Chopin Script", FontFamily(Font(R.font.typo_chopin_script)), preserveCase = true, scaleBoost = 1.26f, supportsDigits = true),
+        KineticFontSpec("instrument_serif_italic", "Instrument Serif Italic", FontFamily(Font(R.font.typo_instrument_serif_italic)), preserveCase = true, scaleBoost = 1.16f, supportsDigits = true),
         KineticFontSpec("sans", "System", FontFamily.SansSerif, preserveCase = false, scaleBoost = 1.0f, supportsDigits = true),
     )
 }
@@ -2775,12 +2775,20 @@ fun LyricFlowTypographyStage(
     compactMode: Boolean = false,
     trackArtist: String = "",
     trackTitle: String = "",
+    livePosMsProvider: (() -> Long)? = null,
     modifier: Modifier = Modifier,
 ) {
     val isMjTrack = remember(trackArtist, trackTitle) { isMichaelJacksonTrack(trackArtist, trackTitle) }
     val synced = lyrics?.synced.orEmpty()
+    // Quantize livePosMsProvider to 50ms steps via derivedStateOf (cuts MV overlay recompositions 3x!)
+    val quantizedPosMs by remember(livePosMsProvider, livePosMs) {
+        derivedStateOf {
+            val raw = livePosMsProvider?.invoke() ?: livePosMs
+            (raw / 50L) * 50L
+        }
+    }
     // Subtle +55ms perceptual lead compensates for visual reaction + display frame latency
-    val adjustedMs = livePosMs + settings.lyricsOffsetMs + 55L
+    val adjustedMs = quantizedPosMs + settings.lyricsOffsetMs + 55L
 
     val activeIndex = remember(synced, adjustedMs) {
         findActiveKineticLineIndex(synced, adjustedMs)
@@ -3097,7 +3105,7 @@ fun LyricFlowTypographyStage(
                                     )
                                     var waveY = 0f
                                     var waveScale = 1f
-                                    if (isCurrent && count > 0) {
+                                    if (settings.lyricsBeatJumpEnabled && isCurrent && count > 0) {
                                         val order = if (count > 1) i.toFloat() / (count - 1).toFloat() else 0f
                                         val stagger = if (count > 1) 0.40f else 0f
                                         val local = ((wordProgress - order * stagger) / (1f - stagger)).coerceIn(0f, 1f)
@@ -4053,452 +4061,6 @@ private fun MotionNationsWordItem(
     }
 }
 
-@Composable
-fun SolenneLinksKineticStage(
-    lyrics: LyricsResult?,
-    isLoading: Boolean,
-    hasTrack: Boolean,
-    livePosMs: Long,
-    settings: SolenneSettings,
-    accentColor: Color,
-    overVideo: Boolean,
-    onTapStage: () -> Unit,
-    artworkBitmap: Bitmap? = null,
-    compactMode: Boolean = false,
-    trackArtist: String = "",
-    trackTitle: String = "",
-    modifier: Modifier = Modifier,
-) {
-    val isMjTrack = remember(trackArtist, trackTitle) { isMichaelJacksonTrack(trackArtist, trackTitle) }
-    val synced = lyrics?.synced.orEmpty()
-    val adjustedMs = livePosMs + settings.lyricsOffsetMs + 55L
-
-    val activeIndex = remember(synced, adjustedMs) {
-        findActiveKineticLineIndex(synced, adjustedMs)
-    }
-
-    val activeLine = if (activeIndex in synced.indices) synced[activeIndex] else null
-    val nextLine = if (activeIndex + 1 in synced.indices) synced[activeIndex + 1] else null
-
-    fun resolveRom(text: String, romanized: String?): String? {
-        if (settings.lyricsRomanizedMode == "off") return null
-        return romanized?.takeIf { it.isNotBlank() } ?: LyricsTransliterator.romanizeIfNeeded(text)
-    }
-    val activeRomanized = remember(activeLine?.text, activeLine?.romanized, settings.lyricsRomanizedMode) {
-        activeLine?.let { resolveRom(it.text, it.romanized) }
-    }
-    val isRomanizedReplace = settings.lyricsRomanizedMode == "replace" && !activeRomanized.isNullOrBlank()
-    val showRomanizedBelow = settings.lyricsRomanizedMode == "below" && !activeRomanized.isNullOrBlank()
-    val isRomanizedActive = isRomanizedReplace
-    fun resolveDisplayText(text: String, romanized: String?): String {
-        val rom = resolveRom(text, romanized)
-        return if (settings.lyricsRomanizedMode == "replace" && !rom.isNullOrBlank()) rom else text
-    }
-
-    val activeText = activeLine?.let { resolveDisplayText(it.text, it.romanized) }.orEmpty()
-
-    val timedWords = remember(activeText, activeLine, nextLine?.timeMs, isRomanizedActive) {
-        buildTimedWords(activeText, activeLine, nextLine?.timeMs, isRomanizedActive)
-    }
-
-    val activeWordIdx = remember(timedWords, adjustedMs) {
-        val exact = timedWords.indexOfFirst { adjustedMs in it.startMs..it.endMs }
-        if (exact >= 0) exact
-        else {
-            val lastStarted = timedWords.indexOfLast { it.startMs <= adjustedMs }
-            if (lastStarted >= 0) lastStarted else 0
-        }
-    }
-
-    val albumPalette = remember(artworkBitmap, accentColor) {
-        extractAlbumLyricPalette(artworkBitmap, accentColor)
-    }
-    val defaultPrimary = albumPalette[abs(activeIndex.coerceAtLeast(0)) % albumPalette.size]
-    val defaultSecondary = albumPalette[abs(activeIndex.coerceAtLeast(0) + 1) % albumPalette.size]
-    val context = LocalContext.current
-    val customFontVer = SolenneCustomFontManager.versionState.intValue
-    val importedCustomFamily = remember(customFontVer, settings.lyricsFontMode) {
-        if (settings.lyricsFontMode == "custom") SolenneCustomFontManager.getCustomFontFamily(context) else null
-    }
-    val targetPrimary = resolveLyricsInkColor(
-        colorMode = settings.lyricsColorMode,
-        singleColorHex = settings.lyricsSingleColorHex,
-        customColorHex = settings.lyricsCustomColorHex,
-        seed = activeIndex.coerceAtLeast(0) * 17 + 5,
-        defaultColor = defaultPrimary,
-        useDefaultOnPureWhite = true,
-    )
-    val targetSecondary = resolveLyricsInkColor(
-        colorMode = settings.lyricsColorMode,
-        singleColorHex = settings.lyricsSingleColorHex,
-        customColorHex = settings.lyricsCustomColorHex,
-        seed = activeIndex.coerceAtLeast(0) * 17 + 11,
-        defaultColor = defaultSecondary,
-        useDefaultOnPureWhite = true,
-    )
-    val primaryAccent by animateColorAsState(
-        targetValue = targetPrimary,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-        label = "mn_primary_accent",
-    )
-    val secondaryAccent by animateColorAsState(
-        targetValue = targetSecondary,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-        label = "mn_secondary_accent",
-    )
-    val creamInk = Color(0xFFF6F2E9)
-    val deepInk = Color(0xFF0D0F13)
-
-    // Vibrant full-bleed colorful poster background for Links in Layout 4 (matching Editorial & Collage!)
-    val targetPosterBgA = remember(albumPalette, activeIndex) {
-        val seedIdx = abs(activeIndex.coerceAtLeast(0) + 2) % albumPalette.size
-        val base = albumPalette[seedIdx]
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(base.toArgb(), hsv)
-        hsv[1] = (hsv[1] * 1.18f).coerceIn(0.62f, 0.94f)
-        hsv[2] = hsv[2].coerceIn(0.32f, 0.50f)
-        Color(android.graphics.Color.HSVToColor(hsv))
-    }
-    val targetPosterBgB = remember(albumPalette, activeIndex) {
-        val seedIdx = abs(activeIndex.coerceAtLeast(0) + 4) % albumPalette.size
-        val base = albumPalette[seedIdx]
-        val hsv = FloatArray(3)
-        android.graphics.Color.colorToHSV(base.toArgb(), hsv)
-        hsv[1] = (hsv[1] * 1.15f).coerceIn(0.58f, 0.92f)
-        hsv[2] = hsv[2].coerceIn(0.18f, 0.34f)
-        Color(android.graphics.Color.HSVToColor(hsv))
-    }
-    val posterBgA by animateColorAsState(
-        targetValue = targetPosterBgA,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-        label = "mn_poster_bg_a",
-    )
-    val posterBgB by animateColorAsState(
-        targetValue = targetPosterBgB,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-        label = "mn_poster_bg_b",
-    )
-
-    val baseFontSp = if (compactMode) (settings.lyricsSizeSp + 6).coerceIn(24, 36).toFloat()
-        else (settings.lyricsSizeSp + 16).coerceIn(32, 50).toFloat()
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .clipToBounds()
-            .then(
-                if (!overVideo) {
-                    Modifier.drawBehind {
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(posterBgA, posterBgB),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height),
-                            )
-                        )
-                        val orbX = size.width * (0.28f + 0.44f * ((abs(activeIndex * 37) % 100) / 100f))
-                        val orbY = size.height * (0.30f + 0.40f * ((abs(activeIndex * 53) % 100) / 100f))
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    primaryAccent.copy(alpha = 0.26f),
-                                    Color.Transparent,
-                                ),
-                                center = Offset(orbX, orbY),
-                                radius = maxOf(size.width, size.height) * 0.72f,
-                            )
-                        )
-                        val step = 48f
-                        var x = -size.height
-                        while (x < size.width + size.height) {
-                            drawLine(
-                                color = Color.White.copy(alpha = 0.055f),
-                                start = Offset(x, 0f),
-                                end = Offset(x + size.height, size.height),
-                                strokeWidth = 1f,
-                            )
-                            x += step
-                        }
-                    }
-                } else Modifier
-            )
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onTapStage,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        val viewportWidthDp = maxWidth.value.coerceAtLeast(220f)
-        val densityPx = LocalDensity.current.density
-
-        if (!hasTrack) {
-            Text(
-                text = "Play a track to launch Links Lyrics",
-                color = Color.White.copy(alpha = 0.5f),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        } else if (isLoading && synced.isEmpty()) {
-            Text(
-                text = "Syncing lyrics...",
-                color = Color.White.copy(alpha = 0.65f),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-            )
-        } else if (activeText.isBlank()) {
-            TypoOrnamentTrio(
-                isMjTrack = isMjTrack,
-                tint = primaryAccent,
-                seed = activeIndex + trackTitle.hashCode(),
-                compactMode = compactMode,
-            )
-        } else {
-            AnimatedContent(
-                targetState = activeIndex,
-                transitionSpec = {
-                    fadeIn(tween(130, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(90, easing = FastOutSlowInEasing))
-                },
-                label = "mn_line_canvas",
-                modifier = Modifier.fillMaxSize(),
-            ) { lineIdx ->
-                if (lineIdx != activeIndex) {
-                    Box(Modifier.fillMaxSize())
-                } else {
-                    val lineSeed = remember(activeIndex, activeText) { (System.nanoTime().toInt() xor stableHash("MN3|$activeIndex|$activeText")) }
-                    val graph = remember(
-                        timedWords,
-                        lineSeed,
-                        baseFontSp,
-                        compactMode,
-                        viewportWidthDp,
-                        settings.lyricsFontMode,
-                        settings.lyricsCustomFont,
-                        importedCustomFamily,
-                    ) {
-                        buildMotionNationsCanvas(
-                            words = timedWords,
-                            lineSeed = lineSeed,
-                            baseFontSp = baseFontSp,
-                            compactMode = compactMode,
-                            viewportWidthDp = viewportWidthDp,
-                            fontMode = settings.lyricsFontMode,
-                            customFontId = settings.lyricsCustomFont,
-                            importedCustomFamily = importedCustomFamily,
-                        )
-                    }
-                    val nodes = graph.nodes
-
-                    if (nodes.isNotEmpty()) {
-                        val focusIdx = activeWordIdx.coerceIn(0, nodes.lastIndex)
-                        // Cotodama-style phrase-anchored camera: glide calmly every 2-3 words (or on hero words)
-                        // instead of snapping on every 0.25s syllable
-                        val phraseAnchorIdx = remember(focusIdx, nodes.size) {
-                            val isHero = nodes[focusIdx].displayUpper.length >= 7
-                            when {
-                                focusIdx == 0 -> 0
-                                focusIdx == nodes.lastIndex -> nodes.lastIndex
-                                isHero -> focusIdx
-                                else -> ((focusIdx / 2) * 2).coerceIn(0, nodes.lastIndex)
-                            }
-                        }
-                        val anchorNode = nodes[phraseAnchorIdx]
-                        val nextInPhrase = nodes.getOrNull((phraseAnchorIdx + 1).coerceAtMost(nodes.lastIndex)) ?: anchorNode
-                        val targetCamX = (anchorNode.xDp * 0.68f + nextInPhrase.xDp * 0.32f)
-                        val targetCamY = (anchorNode.yDp * 0.68f + nextInPhrase.yDp * 0.32f)
-
-                        val camDurationMs = 680
-                        val camX by animateFloatAsState(
-                            targetValue = targetCamX,
-                            animationSpec = tween(camDurationMs, easing = FastOutSlowInEasing),
-                            label = "mn_cam_x",
-                        )
-                        val camY by animateFloatAsState(
-                            targetValue = targetCamY,
-                            animationSpec = tween(camDurationMs, easing = FastOutSlowInEasing),
-                            label = "mn_cam_y",
-                        )
-                        val focusWord = nodes[focusIdx].word
-                        val focusProgress = if (focusWord.endMs > focusWord.startMs) {
-                            ((adjustedMs - focusWord.startMs).toFloat() / (focusWord.endMs - focusWord.startMs).toFloat()).coerceIn(0f, 1f)
-                        } else 1f
-                        val camScale by animateFloatAsState(
-                            targetValue = anchorNode.camZoom,
-                            animationSpec = tween(720, easing = FastOutSlowInEasing),
-                            label = "mn_cam_scale",
-                        )
-                        val camRot by animateFloatAsState(
-                            targetValue = anchorNode.camRotDeg,
-                            animationSpec = tween(720, easing = FastOutSlowInEasing),
-                            label = "mn_cam_rot",
-                        )
-                        val liveCamScale = (camScale + anchorNode.zoomDrift * focusProgress).coerceIn(0.64f, 1.24f)
-
-                        // Outer Camera Lens (Elastic Spring Zoom + Continuous Creep + Dutch Tilt)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = liveCamScale
-                                    scaleY = liveCamScale
-                                    rotationZ = camRot
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            // Inner World Pan (draws dim link-network connectors BEHIND all words!)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        translationX = -camX * densityPx
-                                        translationY = -camY * densityPx
-                                    }
-                                    .drawBehind {
-                                        val cx = size.width * 0.5f
-                                        val cy = size.height * 0.5f
-                                        val dash = PathEffect.dashPathEffect(
-                                            floatArrayOf(7f * densityPx, 5f * densityPx),
-                                            0f,
-                                        )
-
-                                        for (edge in graph.edges) {
-                                            val from = nodes.getOrNull(edge.fromIdx) ?: continue
-                                            val to = nodes.getOrNull(edge.toIdx) ?: continue
-                                            val toStarted = adjustedMs >= to.word.startMs - 40L
-                                            if (!toStarted) continue
-
-                                            val isActiveEdge = !edge.isCrossChord && to.word.index == activeWordIdx
-                                            val lineAlpha = when {
-                                                edge.isCrossChord -> if (overVideo) 0.14f else 0.18f
-                                                isActiveEdge -> 0.56f
-                                                else -> if (overVideo) 0.24f else 0.30f
-                                            }
-                                            val lineColor = (if (isActiveEdge) primaryAccent else creamInk).copy(alpha = lineAlpha)
-                                            val strokeW = (if (isActiveEdge) 1.8f else 1.2f) * densityPx
-
-                                            val p1 = Offset(cx + from.xDp * densityPx, cy + from.yDp * densityPx)
-                                            val p2 = Offset(cx + to.xDp * densityPx, cy + to.yDp * densityPx)
-
-                                            when (edge.style) {
-                                                2 -> { // Crisp 90-degree architectural elbow connector
-                                                    val mid = Offset(p2.x, p1.y)
-                                                    drawLine(lineColor, p1, mid, strokeW, StrokeCap.Round)
-                                                    drawLine(lineColor, mid, p2, strokeW, StrokeCap.Round)
-                                                    drawCircle(lineColor, radius = 2.6f * densityPx, center = mid)
-                                                }
-                                                1 -> { // Dashed editorial leader line
-                                                    drawLine(
-                                                        color = lineColor,
-                                                        start = p1,
-                                                        end = p2,
-                                                        strokeWidth = strokeW,
-                                                        cap = StrokeCap.Round,
-                                                        pathEffect = dash,
-                                                    )
-                                                }
-                                                else -> { // Clean straight constellation ray
-                                                    drawLine(lineColor, p1, p2, strokeW, StrokeCap.Round)
-                                                }
-                                            }
-
-                                            // Tiny junction anchor dots at connected nodes
-                                            if (!edge.isCrossChord) {
-                                                drawCircle(
-                                                    color = primaryAccent.copy(alpha = lineAlpha * 1.15f),
-                                                    radius = 3.2f * densityPx,
-                                                    center = p1,
-                                                )
-                                                drawCircle(
-                                                    color = primaryAccent.copy(alpha = lineAlpha * 1.15f),
-                                                    radius = 3.2f * densityPx,
-                                                    center = p2,
-                                                )
-                                            }
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                nodes.forEach { node ->
-                                    val w = node.word
-                                    val isCurrent = w.index == activeWordIdx && adjustedMs >= w.startMs - 40L
-                                    val isPast = !isCurrent && adjustedMs >= w.startMs
-                                    val wordProgress = if (w.endMs > w.startMs) {
-                                        ((adjustedMs - w.startMs).toFloat() / (w.endMs - w.startMs).toFloat()).coerceIn(0f, 1f)
-                                    } else 1f
-
-                                    MotionNationsWordItem(
-                                        node = node,
-                                        isCurrent = isCurrent,
-                                        isPast = isPast,
-                                        wordProgress = wordProgress,
-                                        primaryAccent = primaryAccent,
-                                        secondaryAccent = secondaryAccent,
-                                        creamInk = creamInk,
-                                        deepInk = deepInk,
-                                        overVideo = overVideo,
-                                        densityPx = densityPx,
-                                    )
-                                }
-
-
-                            }
-                        }
-                    }
-                }
-            }
-            // Large, unmistakable ornament anchored cleanly in an outer corner (never overlaps lyric words)
-            val cornerOrn = remember(activeIndex, activeText, isMjTrack) {
-                pickTypoOrnament(stableHash("MN_ORN|$activeIndex|$activeText"), isMjTrack)
-            }
-            val cornerAlign = if (activeIndex % 2 == 0) Alignment.TopEnd else Alignment.BottomStart
-            Text(
-                text = cornerOrn.glyph,
-                color = primaryAccent.copy(alpha = 0.86f),
-                fontSize = ((if (compactMode) 42f else 62f) * cornerOrn.scaleBoost).sp,
-                fontFamily = cornerOrn.family,
-                style = TextStyle(
-                    shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.86f),
-                        offset = Offset(0f, 4f),
-                        blurRadius = 12f,
-                    ),
-                ),
-                modifier = Modifier
-                    .align(cornerAlign)
-                    .padding(horizontal = if (compactMode) 12.dp else 24.dp, vertical = if (compactMode) 8.dp else 16.dp),
-            )
-            if (showRomanizedBelow && !activeRomanized.isNullOrBlank()) {
-                AnimatedContent(
-                    targetState = activeRomanized,
-                    transitionSpec = { fadeIn(tween(130)) togetherWith fadeOut(tween(90)) },
-                    label = "links_rom_below",
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 20.dp, vertical = if (compactMode) 8.dp else 14.dp),
-                ) { romText ->
-                    Text(
-                        text = romText,
-                        color = creamInk.copy(alpha = 0.76f),
-                        fontSize = (if (compactMode) 12 else 15).sp,
-                        fontWeight = FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.85f),
-                                offset = Offset(0f, 2f),
-                                blurRadius = 8f,
-                            ),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-}
-
 private fun findActiveKineticLineIndex(synced: List<LyricLine>, adjustedMs: Long): Int {
     if (synced.isEmpty()) return -1
     var lo = 0
@@ -4537,6 +4099,36 @@ fun SolenneKineticStageRouter(
 ) {
     val activeMode = forcedMode ?: settings.cinemaAnimMode
     when (activeMode) {
+        "cutout" -> SolenneCutoutTypographyStage(
+            lyrics = lyrics,
+            isLoading = isLoading,
+            hasTrack = hasTrack,
+            livePosMs = livePosMs,
+            livePosMsProvider = livePosMsProvider,
+            settings = settings,
+            accentColor = accentColor,
+            onTapStage = onTapStage,
+            artworkBitmap = artworkBitmap,
+            trackArtist = trackArtist,
+            trackTitle = trackTitle,
+            isPlaying = isPlaying,
+            modifier = modifier,
+        )
+        "studio" -> SolenneStudioTypographyStage(
+            lyrics = lyrics,
+            isLoading = isLoading,
+            hasTrack = hasTrack,
+            livePosMs = livePosMs,
+            livePosMsProvider = livePosMsProvider,
+            settings = settings,
+            accentColor = accentColor,
+            onTapStage = onTapStage,
+            artworkBitmap = artworkBitmap,
+            trackArtist = trackArtist,
+            trackTitle = trackTitle,
+            isPlaying = isPlaying,
+            modifier = modifier,
+        )
         "flight" -> SolenneFlightTypographyStage(
             lyrics = lyrics,
             isLoading = isLoading,
@@ -4568,26 +4160,12 @@ fun SolenneKineticStageRouter(
             isPlaying = isPlaying,
             modifier = modifier,
         )
-        "links" -> SolenneLinksKineticStage(
-            lyrics = lyrics,
-            isLoading = isLoading,
-            hasTrack = hasTrack,
-            livePosMs = livePosMsProvider?.invoke() ?: livePosMs,
-            settings = settings,
-            accentColor = accentColor,
-            overVideo = overVideo,
-            onTapStage = onTapStage,
-            artworkBitmap = artworkBitmap,
-            compactMode = compactMode,
-            trackArtist = trackArtist,
-            trackTitle = trackTitle,
-            modifier = modifier,
-        )
         else -> LyricFlowTypographyStage(
             lyrics = lyrics,
             isLoading = isLoading,
             hasTrack = hasTrack,
-            livePosMs = livePosMsProvider?.invoke() ?: livePosMs,
+            livePosMs = livePosMs,
+            livePosMsProvider = livePosMsProvider,
             settings = settings,
             accentColor = accentColor,
             overVideo = overVideo,

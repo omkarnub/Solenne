@@ -63,6 +63,8 @@ data class DeckButtonInfo(
     val col: Int = -1,
     val row: Int = -1,
     val iconDataUrl: String = "",
+    val toggleMode: String = "",
+    val holdToConfirm: Boolean = false,
 )
 
 data class DeckPageInfo(
@@ -178,12 +180,27 @@ data class SystemStatsInfo(
     val diskWriteMbps: Float = 0f,
     val drives: List<DriveInfoItem> = emptyList(),
     val monitors: List<MonitorInfoItem> = emptyList(),
+    val recycleBinBytes: Long = 0L,
+    val recycleBinItems: Long = 0L,
+    val batteryPct: Int? = null,
+    val batteryCharging: Boolean = false,
+    val foregroundHwnd: Long = 0L,
+    val obsConnected: Boolean = false,
+    val obsRecording: Boolean = false,
+    val obsRecordingMs: Long = 0L,
+    val obsStreaming: Boolean = false,
+    val obsScene: String = "",
+    val topCpuName: String = "",
+    val topCpuPct: Float = 0f,
+    val topRamName: String = "",
+    val topRamDisplay: String = "",
 )
 
 data class WindowItemInfo(
     val hwnd: Long,
     val title: String,
     val process: String,
+    val icon: String = "",
 )
 
 data class ClipboardEntryInfo(
@@ -210,6 +227,8 @@ data class FaceDeckItem(
 data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,
+    val isManuallyDisconnected: Boolean = false,
+    val connectedHost: String = "",
     val statusText: String = "Searching for PC...",
     val discoveredHost: String = "",
     val errorText: String? = null,
@@ -283,6 +302,7 @@ class SolenneClient(
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var isConnecting: Boolean = false
+    @Volatile private var manualDisconnect: Boolean = false
     private var currentPairing: SavedPairing? = null
     private var pendingPairCode: String? = null
     private var pendingHost: String? = null
@@ -375,6 +395,7 @@ class SolenneClient(
     }
 
     fun pair(host: String, code: String) {
+        manualDisconnect = false
         val cleanHost = host.trim()
         val cleanCode = code.trim()
         if (cleanHost.isEmpty() || cleanCode.length != 6) {
@@ -385,8 +406,41 @@ class SolenneClient(
         connect(cleanHost, pinnedFp = null, pairCode = cleanCode)
     }
 
+    fun disconnectManually() {
+        manualDisconnect = true
+        reconnectJob?.cancel()
+        pingJob?.cancel()
+        val oldWs = ws
+        ws = null
+        isConnecting = false
+        oldWs?.close(1000, "manual_disconnect")
+        _state.update {
+            it.copy(
+                isConnected = false,
+                isManuallyDisconnected = true,
+                statusText = "Disconnected",
+                playback = it.playback.copy(state = "paused", rate = 0.0),
+            )
+        }
+    }
+
+    fun reconnectNow() {
+        manualDisconnect = false
+        backoffMs = 1000L
+        _state.update { it.copy(isManuallyDisconnected = false, errorText = null, statusText = "Connecting...") }
+        val p = currentPairing
+        if (p != null) {
+            connect(p.host, p.certFp, pairCode = null)
+        } else {
+            stopMdnsDiscovery()
+            startMdnsDiscovery()
+            startLanScan()
+        }
+    }
+
     fun unpair() {
         scope.launch {
+            manualDisconnect = false
             reconnectJob?.cancel()
             pingJob?.cancel()
             thumbJob?.cancel()
@@ -500,10 +554,11 @@ class SolenneClient(
 
     fun toggleAppMute(id: String) = sendCommand("app_toggle_mute", id)
 
-    fun triggerDeckButton(buttonId: String, confirmed: Boolean = false) {
+    fun triggerDeckButton(buttonId: String, confirmed: Boolean = false, newWindow: Boolean = false) {
         val payload = JSONObject()
             .put("button_id", buttonId)
             .put("confirmed", confirmed)
+            .put("new_window", newWindow)
         sendCommand("deck_trigger", payload)
     }
 
@@ -731,7 +786,7 @@ class SolenneClient(
                 scope.launch { store.save(saved) }
                 isConnecting = false
                 _state.update {
-                    it.copy(isPaired = true, isConnected = true, errorText = null, statusText = "Connected")
+                    it.copy(isPaired = true, isConnected = true, isManuallyDisconnected = false, connectedHost = host, errorText = null, statusText = "Connected")
                 }
                 sendDeviceStatus(socket = socket, force = true)
                 startPingLoop(socket)
@@ -740,7 +795,7 @@ class SolenneClient(
                 if (obj.optString("ref_type") == "auth") {
                     isConnecting = false
                     _state.update {
-                        it.copy(isConnected = true, errorText = null, statusText = "Connected")
+                        it.copy(isConnected = true, isManuallyDisconnected = false, connectedHost = pendingHost ?: currentPairing?.host.orEmpty(), errorText = null, statusText = "Connected")
                     }
                     sendDeviceStatus(socket = socket, force = true)
                     startPingLoop(socket)
@@ -921,6 +976,8 @@ class SolenneClient(
                                                 col = bObj.optInt("col", -1),
                                                 row = bObj.optInt("row", -1),
                                                 iconDataUrl = bObj.optString("icon_data_url", ""),
+                                                toggleMode = bObj.optString("toggle_mode", ""),
+                                                holdToConfirm = bObj.optBoolean("hold_to_confirm", false),
                                             ),
                                         )
                                     }
@@ -1027,6 +1084,20 @@ class SolenneClient(
                     diskWriteMbps = obj.optDouble("disk_write_mbps", 0.0).toFloat().coerceAtLeast(0f),
                     drives = drives,
                     monitors = monitors,
+                    recycleBinBytes = obj.optLong("recycle_bin_bytes", 0L),
+                    recycleBinItems = obj.optLong("recycle_bin_items", 0L),
+                    batteryPct = if (obj.isNull("battery_pct")) null else obj.optInt("battery_pct", -1).takeIf { it in 0..100 },
+                    batteryCharging = obj.optBoolean("battery_charging", false),
+                    foregroundHwnd = obj.optLong("foreground_hwnd", 0L),
+                    obsConnected = obj.optBoolean("obs_connected", false),
+                    obsRecording = obj.optBoolean("obs_recording", false),
+                    obsRecordingMs = obj.optLong("obs_recording_ms", 0L),
+                    obsStreaming = obj.optBoolean("obs_streaming", false),
+                    obsScene = obj.optString("obs_scene", ""),
+                    topCpuName = obj.optString("top_cpu_name", ""),
+                    topCpuPct = obj.optDouble("top_cpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    topRamName = obj.optString("top_ram_name", ""),
+                    topRamDisplay = obj.optString("top_ram_display", ""),
                 )
                 _state.update { cur ->
                     cur.copy(
@@ -1074,6 +1145,7 @@ class SolenneClient(
                                 hwnd = w.optLong("hwnd", 0L),
                                 title = title,
                                 process = w.optString("process"),
+                                icon = w.optString("icon"),
                             ),
                         )
                     }
@@ -1621,6 +1693,7 @@ class SolenneClient(
     }
 
     private fun scheduleReconnect() {
+        if (manualDisconnect) return
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(backoffMs)

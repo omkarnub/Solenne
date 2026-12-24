@@ -50,6 +50,8 @@ pub struct WindowItem {
     pub hwnd: isize,
     pub title: String,
     pub process: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -207,6 +209,34 @@ pub enum ServerMessage {
         disk_write_mbps: f32,
         drives: Vec<DriveInfo>,
         monitors: Vec<MonitorInfo>,
+        #[serde(default)]
+        recycle_bin_bytes: u64,
+        #[serde(default)]
+        recycle_bin_items: u64,
+        #[serde(default)]
+        battery_pct: Option<u8>,
+        #[serde(default)]
+        battery_charging: bool,
+        #[serde(default)]
+        foreground_hwnd: isize,
+        #[serde(default)]
+        obs_connected: bool,
+        #[serde(default)]
+        obs_recording: bool,
+        #[serde(default)]
+        obs_recording_ms: u64,
+        #[serde(default)]
+        obs_streaming: bool,
+        #[serde(default)]
+        obs_scene: String,
+        #[serde(default)]
+        top_cpu_name: String,
+        #[serde(default)]
+        top_cpu_pct: f32,
+        #[serde(default)]
+        top_ram_name: String,
+        #[serde(default)]
+        top_ram_display: String,
     },
     TopProcesses {
         metric: String,

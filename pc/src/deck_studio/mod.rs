@@ -344,6 +344,8 @@ pub fn apply_intent(
             icon_data_url,
             steps,
             link_type,
+            toggle_mode,
+            hold_to_confirm,
         } => {
             let snapshot = DeckHistory::snapshot(settings, &history.active_page_id);
             let page = find_page_mut(settings, &page_id)?;
@@ -373,6 +375,12 @@ pub fn apply_intent(
             }
             if let Some(lt) = link_type {
                 btn.link_type = lt;
+            }
+            if let Some(tm) = toggle_mode {
+                btn.toggle_mode = tm;
+            }
+            if let Some(hc) = hold_to_confirm {
+                btn.hold_to_confirm = hc;
             }
             history.undo_stack.push(snapshot);
             history.redo_stack.clear();

@@ -900,7 +900,7 @@ internal fun SolenneFlightTypographyStage(
         val res = if (settings.lyricsFontMode == "single") {
             PosterTypefaceCache.resolveDisplayResId(settings.lyricsCustomFont)
         } else {
-            R.font.typo_chopin_script
+            R.font.typo_instrument_serif_italic
         }
         PosterTypefaceCache.get(context, res)
     }
@@ -1055,19 +1055,14 @@ internal fun SolenneFlightTypographyStage(
 
                 val camPunched = camNow.copy(z = camNow.z * (1f + 0.014f * beatKick))
 
-                // Fast 3-pass directional ghost motion blur ONLY during real continuous whip-pans (never during seek jumps!)
-                if (velocity in 18f..900f && !isInterlude && !isSeekingJump) {
+                // Single lightweight whip trail pass (skipped on fast rap & seek jumps to save 33-66% GPU!)
+                val curBlock = worldBlocks[activeIdx]
+                if (velocity in 22f..900f && !isInterlude && !isSeekingJump && !curBlock.isFastRap && curBlock.durMs >= 1000f) {
                     drawFlightWorldPass(
                         nc, painter, worldBlocks, activeIdx, adjustedMs,
-                        blendFlightCam(camPunched, camPrev, 0.68f),
+                        blendFlightCam(camPunched, camPrev, 0.36f),
                         viewW, viewH, bgArgb, inkArgb, accArgb,
-                        tfDisplay, tfHeavy, tfScript, false, 0.14f,
-                    )
-                    drawFlightWorldPass(
-                        nc, painter, worldBlocks, activeIdx, adjustedMs,
-                        blendFlightCam(camPunched, camPrev, 0.34f),
-                        viewW, viewH, bgArgb, inkArgb, accArgb,
-                        tfDisplay, tfHeavy, tfScript, false, 0.24f,
+                        tfDisplay, tfHeavy, tfScript, false, 0.22f,
                     )
                 }
 

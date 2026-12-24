@@ -309,6 +309,8 @@ mod tests {
             icon_data_url: String::new(),
             steps: Vec::new(),
             link_type: String::new(),
+            toggle_mode: String::new(),
+            hold_to_confirm: false,
         }
     }
 

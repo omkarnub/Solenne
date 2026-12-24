@@ -155,6 +155,7 @@
   let recLivePreview = "";
   let recHadNonMod = false;
   let recPeakMods = [];
+  let recToggleMode = ""; // "" | "recording" | "toggle"
   let liveVolumePct = 65;
   let liveBrightPct = 75;
   let booted = false;
@@ -632,6 +633,11 @@
         <span class="field-label" style="margin:0;">Key Recorder (every key + modifiers)</span>
         <div id="dsKeyRecorder" class="ds-rec-box ${isRecordingKey ? "recording" : ""}" tabindex="0">${escapeHtml(recDisplay)}</div>
         <div class="ds-type-pills" title="Toggle modifiers (handy for Win+D, Alt+Tab, etc.)">${modChips}</div>
+        <div class="ds-type-pills" style="margin-top:4px;" title="Live tile indicator when tapped">
+          <button type="button" class="ds-type-pill ${recToggleMode === "" ? "active" : ""}" data-rec-ind="">Normal</button>
+          <button type="button" class="ds-type-pill ${recToggleMode === "recording" ? "active" : ""}" data-rec-ind="recording">● Recording</button>
+          <button type="button" class="ds-type-pill ${recToggleMode === "toggle" ? "active" : ""}" data-rec-ind="toggle">Toggle</button>
+        </div>
         <div class="inline-actions">
           <input id="dsKeyLabel" class="glass-input" type="text" placeholder="Button label" value="${escapeHtml(recordedShortcut)}" />
           <button id="dsBtnAddKey" class="primary-btn sm" type="button" ${recordedShortcut ? "" : "disabled"}>Add</button>
@@ -668,19 +674,28 @@
         });
       });
 
+      card.querySelectorAll("[data-rec-ind]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          recToggleMode = btn.dataset.recInd || "";
+          renderLibrary();
+        });
+      });
+
       card.querySelector("#dsBtnAddKey").addEventListener("click", () => {
         if (!recordedShortcut) return;
         const name = card.querySelector("#dsKeyLabel").value.trim() || recordedShortcut;
         addNewButton({
           name,
-          icon: "command",
+          icon: recToggleMode === "recording" ? "video" : "command",
           size: "1x1",
           action: "hotkey",
           target: recordedShortcut.toLowerCase(),
+          toggle_mode: recToggleMode,
         });
         recordedShortcut = "";
         recManualMods = { Win: false, Ctrl: false, Alt: false, Shift: false };
         recLivePreview = "";
+        recToggleMode = "";
         renderLibrary();
       });
 
@@ -808,6 +823,8 @@
       icon_data_url: spec.icon_data_url || "",
       steps: spec.steps || [],
       link_type: spec.link_type || "",
+      toggle_mode: spec.toggle_mode || "",
+      hold_to_confirm: Boolean(spec.hold_to_confirm),
     };
   }
 
@@ -841,6 +858,8 @@
       target: item.target || "",
       steps: item.steps || [],
       link_type: item.link_type || "",
+      toggle_mode: item.toggle_mode || "",
+      hold_to_confirm: Boolean(item.hold_to_confirm),
     });
     return el;
   }
@@ -1207,6 +1226,23 @@
       ${extraHtml}
 
       <div class="field-group">
+        <span class="field-label">Tile Indicator</span>
+        <div class="ds-type-pills">
+          <button type="button" class="ds-type-pill ${(btn.toggle_mode || "") === "" ? "active" : ""}" data-pop-ind="">Normal</button>
+          <button type="button" class="ds-type-pill ${btn.toggle_mode === "recording" ? "active" : ""}" data-pop-ind="recording">● Recording</button>
+          <button type="button" class="ds-type-pill ${btn.toggle_mode === "toggle" ? "active" : ""}" data-pop-ind="toggle">Toggle</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <span class="field-label">Safety</span>
+        <div class="ds-type-pills">
+          <button type="button" class="ds-type-pill ${!btn.hold_to_confirm ? "active" : ""}" data-pop-hold="0">Instant Tap</button>
+          <button type="button" class="ds-type-pill ${btn.hold_to_confirm ? "active" : ""}" data-pop-hold="1">Hold to Confirm</button>
+        </div>
+      </div>
+
+      <div class="field-group">
         <span class="field-label">Icon</span>
         <div class="ds-ico-picker">${iconsHtml}</div>
       </div>
@@ -1235,6 +1271,18 @@
     pop.querySelectorAll("[data-pop-size]").forEach((b) => {
       b.addEventListener("click", () => {
         sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, size: b.dataset.popSize });
+      });
+    });
+
+    pop.querySelectorAll("[data-pop-ind]").forEach((b) => {
+      b.addEventListener("click", () => {
+        sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, toggle_mode: b.dataset.popInd || "" });
+      });
+    });
+
+    pop.querySelectorAll("[data-pop-hold]").forEach((b) => {
+      b.addEventListener("click", () => {
+        sendIntent({ type: "update_tile", page_id: page.id, button_id: btn.id, hold_to_confirm: b.dataset.popHold === "1" });
       });
     });
 

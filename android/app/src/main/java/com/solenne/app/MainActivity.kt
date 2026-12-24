@@ -39,7 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -430,7 +435,16 @@ fun SolennePagedWorkspace(
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val enabledPages = remember(settings.enabledPages) { SolennePage.parseEnabled(settings.enabledPages) }
-    var showSettings by remember { mutableStateOf(false) }
+    var inDockMode by remember { mutableStateOf(ui.isConnected) }
+    var userExitedDock by remember { mutableStateOf(false) }
+    var showQuickSettings by remember { mutableStateOf(false) }
+    val showSettings = !inDockMode || showQuickSettings
+
+    LaunchedEffect(ui.isConnected, ui.isManuallyDisconnected) {
+        if (ui.isConnected && !userExitedDock && !ui.isManuallyDisconnected) {
+            inDockMode = true
+        }
+    }
     var musicChromeVisible by remember { mutableStateOf(true) }
     var isFacesEditing by remember { mutableStateOf(false) }
     val pagerScope = rememberCoroutineScope()
@@ -534,10 +548,12 @@ fun SolennePagedWorkspace(
         val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
         if (musicIdx < 0) return@LaunchedEffect
 
+        val activePageNow = enabledPages.getOrNull(pagerState.currentPage)
         if (settings.autoSwitchToMusicOnPlay && !handledAutoMusicForCurrentPlay) {
             handledAutoMusicForCurrentPlay = true
             musicAutoSwitchedToClock = false
-            if (pagerState.currentPage != musicIdx) {
+            // Only auto-jump to Music from ambient Clock/Faces — NEVER hijack Deck, PC Stats, Focus, or other active tools!
+            if (activePageNow == SolennePage.CLOCK && pagerState.currentPage != musicIdx) {
                 requestSmoothFadeToPage(musicIdx)
             }
         } else if (musicAutoSwitchedToClock && pagerState.currentPage == clockIdx) {
@@ -586,7 +602,7 @@ fun SolennePagedWorkspace(
                     onVolume = { client.setVolume(it) },
                     onToggleMute = { client.toggleMute() },
                     showSettings = showSettings,
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { showQuickSettings = true },
                     onChromeVisibilityChanged = { musicChromeVisible = it },
                     onSwitchToClockFace = {
                         val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
@@ -614,7 +630,7 @@ fun SolennePagedWorkspace(
                     onCommitSettings = onCommitSettings,
                     onPlayPause = { client.playPause() },
                     onSetNightDimmed = onSetIdleDimmed,
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { showQuickSettings = true },
                     onOpenMusic = {
                         val musicIdx = enabledPages.indexOf(SolennePage.MUSIC)
                         if (musicIdx >= 0 && pagerState.currentPage != musicIdx) {
@@ -626,7 +642,7 @@ fun SolennePagedWorkspace(
                 SolennePage.DECK -> MonochromeDeckPage(
                     isLandscape = isLandscape,
                     ui = ui,
-                    onTriggerDeck = { id, conf -> client.triggerDeckButton(id, conf) },
+                    onTriggerDeck = { id, conf, newWin -> client.triggerDeckButton(id, conf, newWin) },
                     onSelectProfile = { prof -> client.setDeckProfile(prof) },
                     onSetVolume = { pct -> client.setVolume(pct) },
                     onToggleMute = { client.toggleMute() },
@@ -643,26 +659,26 @@ fun SolennePagedWorkspace(
                     onCloseWindow = { client.closeWindow(it) },
                     onToggleAutoContext = { en -> client.setAutoContextEnabled(en) },
                     onResumeAutoContext = { client.resumeAutoContext() },
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { showQuickSettings = true },
                 )
                 SolennePage.STATS -> PcStatsPage(
                     isLandscape = isLandscape,
                     ui = ui,
                     onRequestTopProcesses = { metric -> client.requestTopProcesses(metric) },
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { showQuickSettings = true },
                 )
                 SolennePage.FOCUS -> FocusPomodoroPage(
                     isLandscape = isLandscape,
                     ui = ui,
                     onSelectStudyProfile = { client.setDeckProfile("Study") },
                     onPauseMusic = { if (ui.playback.state == "playing") client.playPause() },
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { showQuickSettings = true },
                 )
                 SolennePage.NUMPAD -> QuickNumpadPage(
                     isLandscape = isLandscape,
                     ui = ui,
                     onSendKey = { client.sendNumpadKey(it) },
-                    onOpenSettings = { showSettings = true },
+                    onOpenSettings = { showQuickSettings = true },
                 )
             }
             }
@@ -726,13 +742,13 @@ fun SolennePagedWorkspace(
             )
         }
 
-        // Rotate into a spacious, dedicated full-screen Portrait Settings page when opened
+        // Orientation follows Dock Mode (Landscape) vs Home Screen (Portrait); Quick Settings stays Landscape!
         val hostActivity = LocalContext.current as? android.app.Activity
-        LaunchedEffect(showSettings) {
-            hostActivity?.requestedOrientation = if (showSettings) {
-                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            } else {
+        LaunchedEffect(inDockMode) {
+            hostActivity?.requestedOrientation = if (inDockMode) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
         DisposableEffect(Unit) {
@@ -740,23 +756,55 @@ fun SolennePagedWorkspace(
                 hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             }
         }
-        BackHandler(enabled = showSettings) { showSettings = false }
+        BackHandler(enabled = showQuickSettings) { showQuickSettings = false }
 
-        // Dedicated Full-Screen Portrait Settings Page (all settings live here, zero cramped dock dialogs)
+        // PART 2: Compact Landscape Quick Settings Overlay inside Dock Mode (zero rotation!)
         AnimatedVisibility(
-            visible = showSettings,
+            visible = inDockMode && showQuickSettings,
+            enter = fadeIn(tween(180, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(140, easing = AppleFluidEasing)),
+        ) {
+            DockQuickSettingsOverlay(
+                ui = ui,
+                settings = settings,
+                onCommit = onCommitSettings,
+                onExitDockMode = {
+                    showQuickSettings = false
+                    userExitedDock = true
+                    inDockMode = false
+                },
+                onClose = { showQuickSettings = false },
+            )
+        }
+
+        // PART 1: Dedicated Portrait Home Screen (PC Hub + Full Settings + Floating Dock Mode button)
+        AnimatedVisibility(
+            visible = !inDockMode,
             enter = fadeIn(tween(220, easing = AppleFluidEasing)),
             exit = fadeOut(tween(160, easing = AppleFluidEasing)),
         ) {
-            CategorizedSettingsOverlay(
-                isLandscape = isLandscape,
+            SolenneHomeScreen(
+                ui = ui,
                 settings = settings,
                 currentTrack = ui.track,
                 onImportLocalLyrics = { raw, name -> client.importLocalLyricsFile(raw, name) },
                 onPreview = onPreviewSettings,
                 onCommit = onCommitSettings,
-                onClose = { showSettings = false },
-                onUnpair = { showSettings = false; client.unpair() },
+                onEnterDockMode = {
+                    userExitedDock = false
+                    showQuickSettings = false
+                    inDockMode = true
+                },
+                onDisconnect = {
+                    userExitedDock = true
+                    client.disconnectManually()
+                },
+                onReconnect = { client.reconnectNow() },
+                onUnpair = {
+                    userExitedDock = false
+                    inDockMode = false
+                    client.unpair()
+                },
             )
         }
     }
@@ -816,43 +864,87 @@ fun MusicScreen(
     // Stored as MutableLongState and read ONLY inside draw passes / 1Hz timestamp derivedStateOf
     // so MusicScreen, SplitLyricsLayout, AnimatedArtworkVideo & TransportRow recompose 0 times/sec!
     val livePosMsState = remember { mutableLongStateOf(ui.playback.positionMs) }
-    // Optimistic seek pin: prevents livePosMsState from snapping back to pre-seek PC playback for 1 frame
-    // while waiting 200-600ms for the PC companion to echo the updated Playback packet.
+    // Optimistic seek pin & resume-anchor:
+    // 1) Survives pause -> seek -> play cleanly (never expires while paused, and resets anchor on Play!)
+    // 2) Guards against Windows SMTC emitting a transient positionMs=0L packet right when resuming from pause.
     var seekPinTargetMs by remember { mutableLongStateOf(-1L) }
     var seekPinAtElapsedMs by remember { mutableLongStateOf(0L) }
     var seekPinBasePlaybackElapsed by remember { mutableLongStateOf(-1L) }
+    var lastTrackIdForPos by remember { mutableStateOf(ui.track?.id) }
+    var lastValidPosMs by remember { mutableLongStateOf(ui.playback.positionMs.coerceAtLeast(0L)) }
+    var prevPlaybackState by remember { mutableStateOf(ui.playback.state) }
 
-    LaunchedEffect(ui.playback.receivedAtElapsedMs, ui.track?.id) {
-        if (seekPinTargetMs >= 0L && ui.playback.receivedAtElapsedMs != seekPinBasePlaybackElapsed) {
-            // Fresh Playback packet arrived from PC after our seek -> release pin smoothly
+    LaunchedEffect(ui.track?.id) {
+        if (ui.track?.id != lastTrackIdForPos) {
+            lastTrackIdForPos = ui.track?.id
             seekPinTargetMs = -1L
+            lastValidPosMs = ui.playback.positionMs.coerceAtLeast(0L)
+        }
+    }
+
+    LaunchedEffect(ui.playback.receivedAtElapsedMs, ui.playback.state, ui.playback.positionMs) {
+        val now = SystemClock.elapsedRealtime()
+        // When transitioning paused -> playing while a seek pin is active, anchor play start to NOW!
+        if (prevPlaybackState != "playing" && ui.playback.state == "playing" && seekPinTargetMs >= 0L) {
+            seekPinAtElapsedMs = now
+        }
+        prevPlaybackState = ui.playback.state
+
+        if (seekPinTargetMs >= 0L && ui.playback.receivedAtElapsedMs != seekPinBasePlaybackElapsed) {
+            // Only release the seek pin once PC actually confirms a position near our seek target
+            // (prevents stale paused/0ms SMTC packets from snapping typography back to the start!)
+            val closeToPin = kotlin.math.abs(ui.playback.positionMs - seekPinTargetMs) <= 3500L
+            val timedOutWhilePlaying = ui.playback.state == "playing" && (now - seekPinAtElapsedMs) > 2500L
+            if (closeToPin || timedOutWhilePlaying) {
+                seekPinTargetMs = -1L
+            }
+        }
+        if (ui.playback.positionMs > 0L) {
+            lastValidPosMs = ui.playback.positionMs
         }
     }
 
     LaunchedEffect(ui.isConnected, ui.playback, durationMs, ui.clockOffsetMs, settings.liteVisualsEnabled, seekPinTargetMs, seekPinAtElapsedMs) {
         val now0 = SystemClock.elapsedRealtime()
-        val pinActive0 = seekPinTargetMs >= 0L && (now0 - seekPinAtElapsedMs) in 0L..1600L
         if (!ui.isConnected || ui.playback.state != "playing" || durationMs <= 0L) {
-            livePosMsState.longValue = when {
-                ui.playback.state == "stopped" || durationMs <= 0L -> 0L
-                pinActive0 -> seekPinTargetMs.coerceIn(0L, durationMs)
-                else -> ui.playback.positionMs.coerceIn(0L, durationMs)
+            val pausedPos = when {
+                durationMs <= 0L -> 0L
+                seekPinTargetMs >= 0L -> seekPinTargetMs.coerceIn(0L, durationMs)
+                ui.playback.state == "stopped" -> 0L
+                ui.playback.positionMs > 0L -> ui.playback.positionMs.coerceIn(0L, durationMs)
+                else -> lastValidPosMs.coerceIn(0L, durationMs)
             }
+            livePosMsState.longValue = pausedPos
+            if (pausedPos > 0L) lastValidPosMs = pausedPos
             return@LaunchedEffect
         }
+        // Playing: if SMTC briefly reports positionMs == 0L right after resuming from a mid-song pause,
+        // hold lastValidPosMs instead of snapping typography back to 0:00!
+        val bogusZeroOnResume = seekPinTargetMs < 0L &&
+            ui.playback.positionMs == 0L &&
+            lastValidPosMs > 3000L &&
+            (now0 - ui.playback.receivedAtElapsedMs) < 1800L
+        val resumeAnchorElapsed = now0
+        val resumeAnchorPos = lastValidPosMs
+
         while (true) {
             withFrameMillis {
                 val now = SystemClock.elapsedRealtime()
                 val effRate = if (ui.playback.rate > 0.0) ui.playback.rate else 1.0
-                val pinActive = seekPinTargetMs >= 0L && (now - seekPinAtElapsedMs) in 0L..1600L
-                val computed = if (pinActive) {
-                    seekPinTargetMs + ((now - seekPinAtElapsedMs) * effRate).toLong()
-                } else {
-                    if (seekPinTargetMs >= 0L) seekPinTargetMs = -1L
-                    val elapsed = (now - ui.playback.receivedAtElapsedMs).coerceAtLeast(0L)
-                    ui.playback.positionMs + (elapsed * effRate).toLong()
+                val pinActive = seekPinTargetMs >= 0L && (now - seekPinAtElapsedMs) in 0L..2500L
+                val computed = when {
+                    pinActive -> seekPinTargetMs + ((now - seekPinAtElapsedMs) * effRate).toLong()
+                    bogusZeroOnResume && (now - resumeAnchorElapsed) < 1800L ->
+                        resumeAnchorPos + ((now - resumeAnchorElapsed) * effRate).toLong()
+                    else -> {
+                        if (seekPinTargetMs >= 0L) seekPinTargetMs = -1L
+                        val elapsed = (now - ui.playback.receivedAtElapsedMs).coerceAtLeast(0L)
+                        ui.playback.positionMs + (elapsed * effRate).toLong()
+                    }
                 }
-                livePosMsState.longValue = computed.coerceIn(0L, durationMs)
+                val clamped = computed.coerceIn(0L, durationMs)
+                livePosMsState.longValue = clamped
+                if (clamped > 0L) lastValidPosMs = clamped
             }
             if (settings.liteVisualsEnabled) delay(50L)
         }
@@ -871,20 +963,26 @@ fun MusicScreen(
         label = "dynamic_accent",
     )
 
-    LaunchedEffect(showSettings, settings.posterModeEnabled) {
-        if (showSettings || !settings.posterModeEnabled) isPosterMode = false
+    var showLayoutPicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showSettings) {
+        if (showSettings) showLayoutPicker = false
+    }
+    LaunchedEffect(showSettings, showLayoutPicker, settings.posterModeEnabled) {
+        if (showSettings || showLayoutPicker || !settings.posterModeEnabled) isPosterMode = false
     }
 
     // Auto Poster Mode timer (enters Poster Mode after inactivity while actively playing)
     LaunchedEffect(
         isPlaying,
         showSettings,
+        showLayoutPicker,
         isPosterMode,
         settings.posterModeEnabled,
         settings.autoPosterDelaySec,
         lastInteractionMs,
     ) {
-        if (!isPlaying || showSettings || isPosterMode || !settings.posterModeEnabled || settings.autoPosterDelaySec <= 0) {
+        if (!isPlaying || showSettings || showLayoutPicker || isPosterMode || !settings.posterModeEnabled || settings.autoPosterDelaySec <= 0) {
             return@LaunchedEffect
         }
         delay(settings.autoPosterDelaySec * 1000L)
@@ -989,6 +1087,7 @@ fun MusicScreen(
         seekPinTargetMs = clamped
         seekPinAtElapsedMs = SystemClock.elapsedRealtime()
         seekPinBasePlaybackElapsed = ui.playback.receivedAtElapsedMs
+        lastValidPosMs = clamped
         livePosMsState.longValue = clamped
         onSeek(clamped)
     }
@@ -1047,6 +1146,34 @@ fun MusicScreen(
     }
 
     val curSettings by rememberUpdatedState(settings)
+    val selectLayout: (Int, Boolean) -> Unit = { target, showToast ->
+        val cur = curSettings.layoutMode.coerceIn(1, 5)
+        val next = target.coerceIn(1, 5)
+        val missingLyricsForChoice = next in listOf(2, 3) &&
+            ui.track != null &&
+            !ui.lyricsLoading &&
+            !(ui.lyrics != null && ui.lyrics.hasDisplayableLyrics)
+        if (missingLyricsForChoice) {
+            layoutToastName = "No lyrics available"
+            layoutToastToken++
+        }
+        if (next != cur) {
+            layoutSwipeDir = if (next > cur) 1 else -1
+            if (showToast && !missingLyricsForChoice) {
+                layoutToastName = when (next) {
+                    1 -> "Dock"
+                    2 -> "Split"
+                    3 -> "Lyrics"
+                    4 -> "Typography"
+                    else -> "MV"
+                }
+                layoutToastToken++
+            }
+            lastInteractionMs = SystemClock.uptimeMillis()
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onCommitSettings(curSettings.copy(layoutMode = next))
+        }
+    }
     val stepLayout: (Int) -> Unit = { delta ->
         val cur = curSettings.layoutMode.coerceIn(1, 5)
         val next = ((cur - 1 + delta + 5) % 5) + 1
@@ -1064,47 +1191,6 @@ fun MusicScreen(
     }
     val curStepLayout by rememberUpdatedState(stepLayout)
     val layoutSwipeThresholdPx = with(LocalDensity.current) { 68.dp.toPx() }
-    val layoutOverscrollThresholdPx = with(LocalDensity.current) { 84.dp.toPx() }
-    val layoutNestedScroll = remember(layoutOverscrollThresholdPx) {
-        object : NestedScrollConnection {
-            var overscrollY = 0f
-            var triggered = false
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (kotlin.math.abs(consumed.y) > 0.5f) {
-                    overscrollY = 0f
-                    triggered = false
-                    return Offset.Zero
-                }
-                if (kotlin.math.abs(available.y) > 0.5f && !triggered) {
-                    overscrollY += available.y
-                    if (overscrollY <= -layoutOverscrollThresholdPx) {
-                        triggered = true
-                        overscrollY = 0f
-                        curStepLayout(1)
-                    } else if (overscrollY >= layoutOverscrollThresholdPx) {
-                        triggered = true
-                        overscrollY = 0f
-                        curStepLayout(-1)
-                    }
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPostFling(
-                consumed: androidx.compose.ui.unit.Velocity,
-                available: androidx.compose.ui.unit.Velocity,
-            ): androidx.compose.ui.unit.Velocity {
-                overscrollY = 0f
-                triggered = false
-                return androidx.compose.ui.unit.Velocity.Zero
-            }
-        }
-    }
 
     val hasAnyLyrics = ui.lyrics != null && ui.lyrics.hasDisplayableLyrics
     val shouldFallbackFromLyrics = settings.layoutMode in listOf(2, 3) &&
@@ -1209,18 +1295,33 @@ fun MusicScreen(
             )
         }
 
-        // Main Music Surface (infinite vertical swipe to cycle layouts 1 -> 2 -> 3 -> 4 -> 1)
+        val curEffectiveLayoutMode by rememberUpdatedState(effectiveLayoutMode)
+        val curIsLandscape by rememberUpdatedState(isLandscape)
+
+        // Main Music Surface (vertical swipe disabled over lyrics scroll zones so lyrics scrolling never conflicts)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .nestedScroll(layoutNestedScroll)
                 .pointerInput(layoutSwipeThresholdPx) {
                     var dragY = 0f
                     var switched = false
+                    var allowLayoutSwipe = true
                     detectVerticalDragGestures(
-                        onDragStart = {
+                        onDragStart = { startOffset ->
                             dragY = 0f
                             switched = false
+                            val mode = curEffectiveLayoutMode
+                            allowLayoutSwipe = when (mode) {
+                                // Pure Lyrics: full screen is scrollable lyrics -> use auto-hide HUD pill
+                                3 -> false
+                                // Split Lyrics: only left album-art side swipes layouts (right side scrolls lyrics)
+                                2 -> if (curIsLandscape) {
+                                    startOffset.x < size.width * 0.38f
+                                } else {
+                                    startOffset.y < size.height * 0.35f
+                                }
+                                else -> true
+                            }
                         },
                         onDragCancel = {
                             dragY = 0f
@@ -1231,7 +1332,7 @@ fun MusicScreen(
                             switched = false
                         },
                         onVerticalDrag = { _, dragAmount ->
-                            if (!switched) {
+                            if (allowLayoutSwipe && !switched) {
                                 dragY += dragAmount
                                 if (dragY <= -layoutSwipeThresholdPx) {
                                     switched = true
@@ -1358,7 +1459,7 @@ fun MusicScreen(
 
             // Subtle transient layout label when swiping vertically between layouts
             AnimatedVisibility(
-                visible = layoutToastName != null,
+                visible = layoutToastName != null && !showLayoutPicker,
                 enter = fadeIn(tween(160, easing = AppleFluidEasing)) +
                     scaleIn(initialScale = 0.92f, animationSpec = tween(180, easing = AppleFluidEasing)),
                 exit = fadeOut(tween(260, easing = AppleFluidEasing)),
@@ -1411,6 +1512,71 @@ fun MusicScreen(
                         }
                     }
 
+                    // Minimal borderless Layout icon (opens sleek SVG wireframe layout picker)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    lastInteractionMs = SystemClock.uptimeMillis()
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showLayoutPicker = !showLayoutPicker
+                                },
+                            ),
+                    ) {
+                        val iconAlpha by animateFloatAsState(
+                            targetValue = if (showLayoutPicker) 0.96f else 0.56f,
+                            animationSpec = tween(200, easing = AppleFluidEasing),
+                            label = "layout_icon_alpha",
+                        )
+                        Canvas(modifier = Modifier.size(17.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val stroke = Stroke(
+                                width = 1.45.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round,
+                            )
+                            val col = Color.White.copy(alpha = iconAlpha)
+                            val gap = 2.4.dp.toPx()
+                            val r = CornerRadius(2.2.dp.toPx(), 2.2.dp.toPx())
+                            val leftW = (w - gap) * 0.48f
+                            val rightX = leftW + gap
+                            val rightW = w - rightX
+                            val rightTopH = (h - gap) * 0.54f
+                            val rightBotY = rightTopH + gap
+                            val rightBotH = h - rightBotY
+
+                            // Left tall pane
+                            drawRoundRect(
+                                color = col,
+                                topLeft = Offset(0f, 0f),
+                                size = Size(leftW, h),
+                                cornerRadius = r,
+                                style = stroke,
+                            )
+                            // Top-right pane
+                            drawRoundRect(
+                                color = col,
+                                topLeft = Offset(rightX, 0f),
+                                size = Size(rightW, rightTopH),
+                                cornerRadius = r,
+                                style = stroke,
+                            )
+                            // Bottom-right pane
+                            drawRoundRect(
+                                color = col,
+                                topLeft = Offset(rightX, rightBotY),
+                                size = Size(rightW, rightBotH),
+                                cornerRadius = r,
+                                style = stroke,
+                            )
+                        }
+                    }
+
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -1432,6 +1598,18 @@ fun MusicScreen(
                     }
                 }
             }
+
+            // Sleek SVG-preview Layout Picker Overlay
+            MusicLayoutPickerOverlay(
+                visible = showLayoutPicker,
+                isLandscape = isLandscape,
+                activeMode = effectiveLayoutMode,
+                onSelect = { modeId ->
+                    showLayoutPicker = false
+                    selectLayout(modeId, false)
+                },
+                onDismiss = { showLayoutPicker = false },
+            )
         }
 
         if (idleVeilAlpha > 0.005f) {
@@ -2790,17 +2968,33 @@ private fun TypographyPosterLayout(
 ) {
     val trackTitle = ui.track?.title.orEmpty()
     val trackArtist = ui.track?.artist.orEmpty()
-    val activeTypoMode = if (settings.cinemaAnimMode in listOf("links", "editorial", "collage", "flight")) {
+    val activeTypoMode = if (settings.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) {
         settings.cinemaAnimMode
     } else {
         "editorial"
     }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var interactionNonce by remember { mutableIntStateOf(0) }
+    val showHud = !isPosterMode && controlsVisible
+
+    // Auto-hide seekbar & transport controls after 5s of inactivity while playing
+    LaunchedEffect(controlsVisible, interactionNonce, isPlaying, isPosterMode) {
+        if (!controlsVisible || isPosterMode || !isPlaying) return@LaunchedEffect
+        delay(5_000L)
+        controlsVisible = false
+    }
+
+    val bumpControls: () -> Unit = {
+        controlsVisible = true
+        interactionNonce++
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // Pure Full-Bleed Colorful Typography Stage (Links, Editorial, or Collage — zero video/blur/mesh overhead)
+        // Pure Full-Bleed Colorful Typography Stage (Links, Editorial, Collage, Flight, Studio)
         SolenneKineticStageRouter(
             lyrics = ui.lyrics,
             isLoading = ui.lyricsLoading,
@@ -2810,7 +3004,16 @@ private fun TypographyPosterLayout(
             settings = settings,
             accentColor = accentColor,
             overVideo = false,
-            onTapStage = onTogglePoster,
+            onTapStage = {
+                if (isPosterMode) {
+                    onTogglePoster()
+                    bumpControls()
+                } else if (controlsVisible) {
+                    controlsVisible = false
+                } else {
+                    bumpControls()
+                }
+            },
             artworkBitmap = ui.displayArt ?: ui.blurredBg,
             trackArtist = trackArtist,
             trackTitle = trackTitle,
@@ -2819,11 +3022,11 @@ private fun TypographyPosterLayout(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Minimal Top HUD (Hidden in Poster Mode)
+        // Minimal Top HUD (Auto-hides after 5s while playing or in Poster Mode)
         androidx.compose.animation.AnimatedVisibility(
-            visible = !isPosterMode,
-            enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(180)),
+            visible = showHud,
+            enter = fadeIn(tween(240, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(260, easing = AppleFluidEasing)),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
@@ -2839,11 +3042,11 @@ private fun TypographyPosterLayout(
             )
         }
 
-        // Compact Bottom Transport HUD (Hidden in Poster Mode)
+        // Compact Bottom Transport HUD (Auto-hides after 5s while playing or in Poster Mode)
         androidx.compose.animation.AnimatedVisibility(
-            visible = !isPosterMode,
-            enter = fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 3 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 3 },
+            visible = showHud,
+            enter = fadeIn(tween(240, easing = AppleFluidEasing)) + slideInVertically(tween(280, easing = AppleFluidEasing)) { it / 2 },
+            exit = fadeOut(tween(240, easing = AppleFluidEasing)) + slideOutVertically(tween(280, easing = AppleFluidEasing)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -2854,9 +3057,27 @@ private fun TypographyPosterLayout(
                     modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
+                    LiveSeekBarSection(
+                        livePosMsState = livePosMsState,
+                        durationMs = ui.track?.durationMs ?: 0L,
+                        showRemaining = settings.showRemainingTime,
+                        onToggleRemaining = { bumpControls(); onToggleRemaining() },
+                        onSeek = { pos -> bumpControls(); onSeek(pos) },
+                    )
                     Spacer(Modifier.height(6.dp))
-                    TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
+                    TransportRow(
+                        isPlaying = isPlaying,
+                        shuffle = ui.playback.shuffle,
+                        repeat = ui.playback.repeat,
+                        showShuffleRepeat = settings.showShuffleRepeat,
+                        accentColor = accentColor,
+                        onPrev = { bumpControls(); onPrev() },
+                        onPlayPause = { bumpControls(); onPlayPause() },
+                        onNext = { bumpControls(); onNext() },
+                        onToggleShuffle = { bumpControls(); onToggleShuffle() },
+                        onCycleRepeat = { bumpControls(); onCycleRepeat() },
+                        compact = true,
+                    )
                 }
             }
         }
@@ -2886,7 +3107,7 @@ private fun MusicVideoLyricsLayout(
     onToggleRemaining: () -> Unit,
     onCommitSettings: (SolenneSettings) -> Unit,
 ) {
-    val activeMvMode = if (settings.mvAnimMode in listOf("flow", "links", "off")) settings.mvAnimMode else "flow"
+    val activeMvMode = if (settings.mvAnimMode in listOf("flow", "off")) settings.mvAnimMode else "flow"
     val trackTitle = ui.track?.title.orEmpty()
     val trackArtist = ui.track?.artist.orEmpty()
     val trackKey = "$trackArtist|$trackTitle"
@@ -4912,4 +5133,320 @@ private fun fastBoxBlurInPlace(bmp: Bitmap, radius: Int) {
         }
     }
     bmp.setPixels(src, 0, w, 0, 0, w, h)
+}
+
+
+@Composable
+private fun MusicLayoutPickerOverlay(
+    visible: Boolean,
+    isLandscape: Boolean,
+    activeMode: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val layouts = remember {
+        listOf(
+            1 to "Dock",
+            2 to "Split",
+            3 to "Lyrics",
+            4 to "Typo",
+            5 to "MV",
+        )
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(180, easing = AppleFluidEasing)),
+        exit = fadeOut(tween(150, easing = AppleFluidEasing)),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .padding(horizontal = if (isLandscape) 28.dp else 18.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = if (isLandscape) 600.dp else 360.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color(0xFF101012).copy(alpha = 0.96f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+            ) {
+                Text(
+                    text = "Music Layout",
+                    color = Color.White.copy(alpha = 0.94f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.2.sp,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "Choose player view",
+                    color = Color.White.copy(alpha = 0.46f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Normal,
+                )
+                Spacer(Modifier.height(14.dp))
+
+                if (isLandscape) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        layouts.forEach { (modeId, label) ->
+                            MusicLayoutPreviewTile(
+                                modeId = modeId,
+                                label = label,
+                                isSelected = activeMode == modeId,
+                                onClick = { onSelect(modeId) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            layouts.take(3).forEach { (modeId, label) ->
+                                MusicLayoutPreviewTile(
+                                    modeId = modeId,
+                                    label = label,
+                                    isSelected = activeMode == modeId,
+                                    onClick = { onSelect(modeId) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            layouts.drop(3).forEach { (modeId, label) ->
+                                MusicLayoutPreviewTile(
+                                    modeId = modeId,
+                                    label = label,
+                                    isSelected = activeMode == modeId,
+                                    onClick = { onSelect(modeId) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicLayoutPreviewTile(
+    modeId: Int,
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "layout_tile_scale_$modeId",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isSelected) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.035f),
+        animationSpec = tween(200, easing = AppleFluidEasing),
+        label = "layout_tile_bg_$modeId",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) Color.White.copy(alpha = 0.54f) else Color.White.copy(alpha = 0.10f),
+        animationSpec = tween(200, easing = AppleFluidEasing),
+        label = "layout_tile_border_$modeId",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
+            .border(if (isSelected) 1.dp else 0.7.dp, borderColor, RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+    ) {
+        MusicLayoutPreviewGlyph(
+            modeId = modeId,
+            isSelected = isSelected,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.55f),
+        )
+        Spacer(Modifier.height(9.dp))
+        Text(
+            text = label,
+            color = if (isSelected) Color.White else Color.White.copy(alpha = 0.68f),
+            fontSize = 11.5.sp,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun MusicLayoutPreviewGlyph(
+    modeId: Int,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val pad = 2.dp.toPx()
+        val fw = w - pad * 2f
+        val fh = h - pad * 2f
+        val frameR = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+        val innerR = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+        val barR = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+
+        val hi = Color.White.copy(alpha = if (isSelected) 0.94f else 0.76f)
+        val mid = Color.White.copy(alpha = if (isSelected) 0.44f else 0.30f)
+        val dim = Color.White.copy(alpha = if (isSelected) 0.22f else 0.14f)
+        val frameStroke = Stroke(width = 1.15.dp.toPx())
+
+        // Outer minimal 16:10 display bezel
+        drawRoundRect(
+            color = if (isSelected) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.24f),
+            topLeft = Offset(pad, pad),
+            size = Size(fw, fh),
+            cornerRadius = frameR,
+            style = frameStroke,
+        )
+
+        val ix = pad + fw * 0.09f
+        val iy = pad + fh * 0.14f
+        val iw = fw * 0.82f
+        val ih = fh * 0.72f
+
+        when (modeId) {
+            1 -> {
+                // Dock: left square cover + right title/artist/scrubber
+                val artSide = minOf(ih, iw * 0.40f)
+                val artY = pad + (fh - artSide) / 2f
+                drawRoundRect(
+                    color = hi,
+                    topLeft = Offset(ix, artY),
+                    size = Size(artSide, artSide),
+                    cornerRadius = innerR,
+                )
+                val rx = ix + artSide + iw * 0.09f
+                val rw = (ix + iw) - rx
+                drawRoundRect(color = hi, topLeft = Offset(rx, artY + artSide * 0.12f), size = Size(rw * 0.88f, fh * 0.09f), cornerRadius = barR)
+                drawRoundRect(color = mid, topLeft = Offset(rx, artY + artSide * 0.38f), size = Size(rw * 0.58f, fh * 0.07f), cornerRadius = barR)
+                // Scrubber track + progress
+                val barY = artY + artSide * 0.78f
+                drawRoundRect(color = dim, topLeft = Offset(rx, barY), size = Size(rw, fh * 0.055f), cornerRadius = barR)
+                drawRoundRect(color = hi, topLeft = Offset(rx, barY), size = Size(rw * 0.48f, fh * 0.055f), cornerRadius = barR)
+            }
+            2 -> {
+                // Split: left cover + right stacked synced lyrics
+                val artSide = minOf(ih * 0.76f, iw * 0.36f)
+                val artY = pad + fh * 0.18f
+                drawRoundRect(
+                    color = hi,
+                    topLeft = Offset(ix, artY),
+                    size = Size(artSide, artSide),
+                    cornerRadius = innerR,
+                )
+                drawRoundRect(
+                    color = dim,
+                    topLeft = Offset(ix, artY + artSide + fh * 0.09f),
+                    size = Size(artSide * 0.75f, fh * 0.055f),
+                    cornerRadius = barR,
+                )
+                val lx = ix + artSide + iw * 0.11f
+                val lw = (ix + iw) - lx
+                drawRoundRect(color = dim, topLeft = Offset(lx, iy + ih * 0.06f), size = Size(lw * 0.76f, fh * 0.07f), cornerRadius = barR)
+                drawRoundRect(color = hi, topLeft = Offset(lx, iy + ih * 0.34f), size = Size(lw * 0.96f, fh * 0.10f), cornerRadius = barR)
+                drawRoundRect(color = mid, topLeft = Offset(lx, iy + ih * 0.64f), size = Size(lw * 0.68f, fh * 0.07f), cornerRadius = barR)
+                drawRoundRect(color = dim, topLeft = Offset(lx, iy + ih * 0.86f), size = Size(lw * 0.52f, fh * 0.06f), cornerRadius = barR)
+            }
+            3 -> {
+                // Pure Lyrics: full-width expressive lyric lines
+                drawRoundRect(color = dim, topLeft = Offset(ix, iy + ih * 0.02f), size = Size(iw * 0.56f, fh * 0.075f), cornerRadius = barR)
+                drawRoundRect(color = hi, topLeft = Offset(ix, iy + ih * 0.28f), size = Size(iw * 0.90f, fh * 0.125f), cornerRadius = barR)
+                drawRoundRect(color = mid, topLeft = Offset(ix, iy + ih * 0.58f), size = Size(iw * 0.74f, fh * 0.085f), cornerRadius = barR)
+                drawRoundRect(color = dim, topLeft = Offset(ix, iy + ih * 0.84f), size = Size(iw * 0.44f, fh * 0.07f), cornerRadius = barR)
+            }
+            4 -> {
+                // Typography: bold editorial poster composition (big "A" + editorial blocks)
+                val letterH = ih * 0.72f
+                val letterW = iw * 0.36f
+                val lx = ix + iw * 0.04f
+                val ly = iy + ih * 0.12f
+                val aPath = Path().apply {
+                    moveTo(lx + letterW * 0.5f, ly)
+                    lineTo(lx, ly + letterH)
+                    moveTo(lx + letterW * 0.5f, ly)
+                    lineTo(lx + letterW, ly + letterH)
+                    moveTo(lx + letterW * 0.18f, ly + letterH * 0.68f)
+                    lineTo(lx + letterW * 0.82f, ly + letterH * 0.68f)
+                }
+                drawPath(
+                    path = aPath,
+                    color = hi,
+                    style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                )
+                val rx = lx + letterW + iw * 0.12f
+                val rw = (ix + iw) - rx
+                drawRoundRect(color = mid, topLeft = Offset(rx, ly + letterH * 0.08f), size = Size(rw, fh * 0.11f), cornerRadius = barR)
+                drawRoundRect(color = dim, topLeft = Offset(rx, ly + letterH * 0.38f), size = Size(rw * 0.72f, fh * 0.08f), cornerRadius = barR)
+                drawRoundRect(color = hi, topLeft = Offset(rx, ly + letterH * 0.72f), size = Size(rw * 0.52f, fh * 0.08f), cornerRadius = barR)
+            }
+            else -> {
+                // MV: cinema widescreen frame + play triangle + floating bottom subtitle bar
+                val cx = pad + fw * 0.5f
+                val cy = pad + fh * 0.40f
+                val triR = fh * 0.16f
+                val playPath = Path().apply {
+                    moveTo(cx - triR * 0.55f, cy - triR * 0.75f)
+                    lineTo(cx + triR * 0.90f, cy)
+                    lineTo(cx - triR * 0.55f, cy + triR * 0.75f)
+                    close()
+                }
+                drawPath(path = playPath, color = hi)
+                // Floating bottom MV subtitle line
+                val subW = iw * 0.64f
+                drawRoundRect(
+                    color = mid,
+                    topLeft = Offset(pad + (fw - subW) / 2f, pad + fh * 0.74f),
+                    size = Size(subW, fh * 0.08f),
+                    cornerRadius = barR,
+                )
+            }
+        }
+    }
 }

@@ -2,9 +2,11 @@ use crate::audio::AudioCommand;
 use crate::deck_controls;
 use crate::deck_studio::model::{CatalogGroup, CatalogItem, DeckCatalogResponse};
 use crate::pc_settings::{
-    lock_windows_workstation, open_windows_app, open_windows_file, open_windows_folder,
-    open_windows_url, restart_windows_pc, run_custom_command, run_custom_webhook,
-    shutdown_windows_pc, sleep_windows_pc, MacroStep, PcSettings,
+    empty_windows_recycle_bin, lock_windows_workstation, open_windows_app,
+    open_windows_app_new_window, open_windows_file,
+    open_windows_folder, open_windows_url, restart_windows_pc, run_custom_command,
+    run_custom_webhook, shutdown_windows_pc, sleep_windows_pc, toggle_windows_dark_mode,
+    turn_off_display, MacroStep, PcSettings,
 };
 use std::sync::mpsc as std_mpsc;
 
@@ -19,6 +21,21 @@ pub fn build_catalog() -> DeckCatalogResponse {
         target: target.into(),
         steps: Vec::new(),
         link_type: String::new(),
+        toggle_mode: String::new(),
+        hold_to_confirm: action == "empty_trash",
+    };
+    let mk_ind = |id: &str, label: &str, icon: &str, action: &str, size: &str, meta: &str, target: &str, mode: &str| CatalogItem {
+        id: id.into(),
+        label: label.into(),
+        icon: icon.into(),
+        action: action.into(),
+        size: size.into(),
+        meta: meta.into(),
+        target: target.into(),
+        steps: Vec::new(),
+        link_type: String::new(),
+        toggle_mode: mode.into(),
+        hold_to_confirm: false,
     };
 
     let controls = vec![
@@ -107,6 +124,57 @@ pub fn build_catalog() -> DeckCatalogResponse {
             ],
         },
         CatalogGroup {
+            group: "Live PC Stats".into(),
+            items: vec![
+                mk("st_bat", "Battery", "battery_saver", "stat_battery", "1x1", "Live %", ""),
+                mk("st_cpu", "CPU Load", "activity", "stat_cpu", "1x1", "Live %", ""),
+                mk("st_ram", "RAM Used", "layers", "stat_ram", "1x1", "Live GB", ""),
+                mk("st_gpu", "GPU Temp", "zap", "stat_gpu", "1x1", "Live °C", ""),
+            ],
+        },
+        CatalogGroup {
+            group: "Streaming & Recording".into(),
+            items: vec![
+                // NVIDIA ShadowPlay / NVIDIA App
+                mk_ind("str_nv_rec", "NVIDIA Record", "video", "hotkey", "1x1", "Alt+F9", "alt+f9", "recording"),
+                mk("str_nv_rep", "Instant Replay", "refresh", "hotkey", "1x1", "Alt+F10", "alt+f10"),
+                mk("str_nv_ovl", "NVIDIA Overlay", "gamepad", "hotkey", "1x1", "Alt+Z", "alt+z"),
+                mk("str_nv_shot", "NVIDIA Shot", "camera", "hotkey", "1x1", "Alt+F1", "alt+f1"),
+                mk_ind("str_nv_mic", "NVIDIA Mic", "mic", "hotkey", "1x1", "Alt+F7", "alt+f7", "toggle"),
+                mk_ind("str_nv_hud", "NVIDIA Perf", "activity", "hotkey", "1x1", "Alt+R", "alt+r", "toggle"),
+                // AMD Adrenalin / ReLive
+                mk_ind("str_amd_rec", "AMD Record", "video", "hotkey", "1x1", "Ctrl+Shift+E", "ctrl+shift+e", "recording"),
+                mk("str_amd_rep", "AMD Replay", "refresh", "hotkey", "1x1", "Ctrl+Shift+S", "ctrl+shift+s"),
+                mk_ind("str_amd_hud", "AMD Overlay", "activity", "hotkey", "1x1", "Ctrl+Shift+O", "ctrl+shift+o", "toggle"),
+                // Xbox Game Bar (built into all Windows 10/11 PCs)
+                mk_ind("str_xb_rec", "Game Bar Rec", "video", "hotkey", "1x1", "Win+Alt+R", "win+alt+r", "recording"),
+                mk("str_xb_30s", "Clip Last 30s", "spark", "hotkey", "1x1", "Win+Alt+G", "win+alt+g"),
+                mk("str_xb_shot", "Game Bar Shot", "camera", "hotkey", "1x1", "Win+Alt+PrtSc", "win+alt+printscreen"),
+                mk_ind("str_xb_mic", "Game Bar Mic", "mic", "hotkey", "1x1", "Win+Alt+M", "win+alt+m", "toggle"),
+                // OBS Studio / Streamlabs (universal creator hotkeys + conflict-free F13-F16 scenes)
+                mk_ind("str_obs_rec", "OBS Record", "video", "hotkey", "1x1", "Ctrl+Alt+R", "ctrl+alt+r", "recording"),
+                mk_ind("str_obs_stm", "OBS Stream", "cast", "hotkey", "1x1", "Ctrl+Alt+S", "ctrl+alt+s", "recording"),
+                mk("str_obs_rep", "OBS Replay", "refresh", "hotkey", "1x1", "Ctrl+Alt+B", "ctrl+alt+b"),
+                mk_ind("str_obs_std", "Studio Mode", "layout", "hotkey", "1x1", "Ctrl+Alt+M", "ctrl+alt+m", "toggle"),
+                mk("str_obs_s1", "Scene 1", "layers", "hotkey", "1x1", "F13 (OBS)", "f13"),
+                mk("str_obs_s2", "Scene 2", "layers", "hotkey", "1x1", "F14 (OBS)", "f14"),
+                mk("str_obs_s3", "Scene 3", "layers", "hotkey", "1x1", "F15 (OBS)", "f15"),
+                mk_ind("str_obs_brb", "BRB Scene", "moon", "hotkey", "1x1", "F16 (OBS)", "f16", "toggle"),
+            ],
+        },
+        CatalogGroup {
+            group: "Comms & Meetings".into(),
+            items: vec![
+                mk_ind("cm_dc_mute", "Discord Mute", "mic", "hotkey", "1x1", "Ctrl+Shift+M", "ctrl+shift+m", "toggle"),
+                mk_ind("cm_dc_deaf", "Discord Deafen", "headphones", "hotkey", "1x1", "Ctrl+Shift+D", "ctrl+shift+d", "toggle"),
+                mk_ind("cm_zm_mute", "Zoom Mute", "mic", "hotkey", "1x1", "Alt+A", "alt+a", "toggle"),
+                mk_ind("cm_zm_cam", "Zoom Camera", "video", "hotkey", "1x1", "Alt+V", "alt+v", "toggle"),
+                mk_ind("cm_mt_mute", "Meet Mute", "mic", "hotkey", "1x1", "Ctrl+D", "ctrl+d", "toggle"),
+                mk_ind("cm_mt_cam", "Meet Camera", "video", "hotkey", "1x1", "Ctrl+E", "ctrl+e", "toggle"),
+                mk_ind("cm_tm_mute", "Teams Mute", "mic", "hotkey", "1x1", "Ctrl+Shift+M", "ctrl+shift+m", "toggle"),
+            ],
+        },
+        CatalogGroup {
             group: "Macros".into(),
             items: vec![
                 CatalogItem {
@@ -122,6 +190,8 @@ pub fn build_catalog() -> DeckCatalogResponse {
                         MacroStep { kind: "delay".into(), label: "Delay 300ms".into(), value: "300".into() },
                     ],
                     link_type: String::new(),
+                    toggle_mode: String::new(),
+                    hold_to_confirm: false,
                 },
                 CatalogItem {
                     id: "m_focus".into(),
@@ -137,6 +207,8 @@ pub fn build_catalog() -> DeckCatalogResponse {
                         MacroStep { kind: "control".into(), label: "Mute Audio".into(), value: "mute_audio".into() },
                     ],
                     link_type: String::new(),
+                    toggle_mode: String::new(),
+                    hold_to_confirm: false,
                 },
             ],
         },
@@ -154,7 +226,15 @@ pub fn build_catalog() -> DeckCatalogResponse {
         mk("sc_ctab", "Close Tab", "x_square", "hotkey", "1x1", "Ctrl+W", "ctrl+w"),
         mk("sc_rtab", "Reopen Tab", "refresh", "hotkey", "1x1", "Ctrl+Shift+T", "ctrl+shift+t"),
         mk("sc_atab", "Alt+Tab", "layers", "hotkey", "1x1", "Alt+Tab", "alt+tab"),
+        mk("sc_ntab", "New Tab", "spark", "hotkey", "1x1", "Ctrl+T", "ctrl+t"),
+        mk("sc_stab", "Next Tab", "skip_next", "hotkey", "1x1", "Ctrl+Tab", "ctrl+tab"),
+        mk("sc_incog", "Incognito", "globe", "hotkey", "1x1", "Ctrl+Shift+N", "ctrl+shift+n"),
+        mk("sc_pplain", "Paste Plain", "clipboard", "hotkey", "1x1", "Ctrl+Shift+V", "ctrl+shift+v"),
+        mk("sc_ref", "Refresh", "refresh", "hotkey", "1x1", "F5", "f5"),
+        mk("sc_full", "Fullscreen", "monitor", "hotkey", "1x1", "F11", "f11"),
+        mk("sc_shot", "Full Shot", "camera", "hotkey", "1x1", "Win+PrtSc", "win+printscreen"),
         mk("sc_gbar", "Game Bar", "gamepad", "hotkey", "1x1", "Win+G", "win+g"),
+        mk_ind("sc_rec", "Record Screen", "video", "hotkey", "1x1", "Win+Alt+R", "win+alt+r", "recording"),
         mk("sc_clip", "Record Clip", "video", "hotkey", "1x1", "Win+Alt+G", "win+alt+g"),
     ];
 
@@ -198,20 +278,6 @@ pub fn build_catalog() -> DeckCatalogResponse {
         macro_step_options,
         icon_names,
     }
-}
-
-/// Toggles Windows 10/11 Dark Mode (`AppsUseLightTheme` & `SystemUsesLightTheme`).
-fn toggle_windows_dark_mode() -> Result<(), String> {
-    let ps = r#"
-$k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
-$cur = (Get-ItemProperty -Path $k -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
-$next = if ($cur -eq 0) { 1 } else { 0 }
-Set-ItemProperty -Path $k -Name AppsUseLightTheme -Value $next -Type DWord -Force
-Set-ItemProperty -Path $k -Name SystemUsesLightTheme -Value $next -Type DWord -Force
-"#;
-    run_custom_command(&format!(
-        "powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command \"{ps}\""
-    ))
 }
 
 fn launch_touch_keyboard() -> Result<(), String> {
@@ -271,12 +337,12 @@ fn execute_single_action(
         "win_cast" => deck_controls::send_hotkey_combo("win+k")?,
         "win_captions" => deck_controls::send_hotkey_combo("win+ctrl+l")?,
         "win_accessibility" => deck_controls::send_hotkey_combo("win+u")?,
-        "win_dark_mode" => toggle_windows_dark_mode()?,
+        "win_dark_mode" => toggle_windows_dark_mode(),
         "win_osk" => open_windows_app("osk.exe")?,
         "win_touch_kbd" => launch_touch_keyboard()?,
         "win_x_menu" => deck_controls::send_hotkey_combo("win+x")?,
         // Existing system & window controls
-        "task_manager" => deck_controls::send_hotkey_combo("ctrl+shift+esc")?,
+        "task_manager" => open_windows_app("taskmgr.exe")?,
         "show_desktop" => deck_controls::send_hotkey_combo("win+d")?,
         "file_explorer" => deck_controls::send_hotkey_combo("win+e")?,
         "win_settings" => deck_controls::send_hotkey_combo("win+i")?,
@@ -291,18 +357,10 @@ fn execute_single_action(
         "brightness_down" => {
             deck_controls::step_monitor_brightness(-10);
         }
-        "display_off" => {
-            run_custom_command(r##"powershell -NoProfile -WindowStyle Hidden -Command "(Add-Type '[DllImport(\"user32.dll\")]public static extern int SendMessage(int hWnd,int hMsg,int wParam,int lParam);' -Name a -Pas)::SendMessage(-1,0x0112,0xF170,2)""##)?;
-        }
-        "power_saver" => {
-            run_custom_command("powercfg /setactive a1841308-3541-4fab-bc81-f71556f20b4a")?;
-        }
-        "power_balanced" => {
-            run_custom_command("powercfg /setactive 381b4222-f694-41f0-9685-ff5bb260df2e")?;
-        }
-        "power_performance" => {
-            run_custom_command("powercfg /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")?;
-        }
+        "display_off" => turn_off_display(),
+        "power_saver" => deck_controls::set_power_mode("saver"),
+        "power_balanced" => deck_controls::set_power_mode("balanced"),
+        "power_performance" => deck_controls::set_power_mode("performance"),
         "task_view" => deck_controls::send_hotkey_combo("win+tab")?,
         "snap_left" => deck_controls::send_hotkey_combo("win+left")?,
         "snap_right" => deck_controls::send_hotkey_combo("win+right")?,
@@ -317,12 +375,10 @@ fn execute_single_action(
         "bluetooth_settings" => open_windows_url("ms-settings:bluetooth")?,
         "battery_settings" => open_windows_url("ms-settings:powersleep")?,
         "sound_settings" => open_windows_url("ms-settings:sound")?,
-        "empty_trash" => {
-            run_custom_command(r#"powershell -NoProfile -WindowStyle Hidden -Command "Clear-RecycleBin -Force -ErrorAction SilentlyContinue""#)?;
-        }
+        "empty_trash" => empty_windows_recycle_bin(),
         "calculator" => open_windows_app("calc.exe")?,
         "terminal" => open_windows_app("wt.exe")?,
-        "widget_brightness" | "widget_volume" | "display_mode" | "open_windows" | "open_clipboard" => {
+        "widget_brightness" | "widget_volume" | "display_mode" | "open_windows" | "open_clipboard" | "stat_battery" | "stat_cpu" | "stat_ram" | "stat_gpu" => {
             // Interactive sliders & popups handled directly on Android / PC UI
         }
         "lock" => lock_windows_workstation(),
@@ -339,6 +395,7 @@ fn execute_single_action(
 pub fn execute_button(
     button_id: &str,
     confirmed: bool,
+    new_window: bool,
     cur: &PcSettings,
     audio_cmd_tx: &std_mpsc::Sender<AudioCommand>,
 ) -> Result<String, String> {
@@ -420,7 +477,59 @@ pub fn execute_button(
             }
         }
     } else {
-        execute_single_action(&btn.action, &btn.target, audio_cmd_tx)?;
+        match btn.action.as_str() {
+            "open_app" => {
+                if new_window {
+                    open_windows_app_new_window(&btn.target)?;
+                } else if !crate::system_telemetry::smart_toggle_app_window(&btn.target, &btn.name) {
+                    open_windows_app(&btn.target)?;
+                }
+            }
+            "terminal" => {
+                if new_window {
+                    open_windows_app_new_window("wt.exe")?;
+                } else if !crate::system_telemetry::smart_toggle_app_window("WindowsTerminal.exe", "Terminal") {
+                    open_windows_app("wt.exe")?;
+                }
+            }
+            "calculator" => {
+                if new_window {
+                    open_windows_app("calc.exe")?;
+                } else if !crate::system_telemetry::smart_toggle_app_window("CalculatorApp.exe", "Calculator") {
+                    open_windows_app("calc.exe")?;
+                }
+            }
+            "file_explorer" if new_window => {
+                open_windows_app_new_window("explorer.exe")?;
+            }
+            "hotkey" => {
+                let id_lc = btn.id.to_lowercase();
+                let nm_lc = btn.name.to_lowercase();
+                let obs_handled = if crate::obs_sync::is_connected() {
+                    if id_lc == "str_obs_rec" || nm_lc.contains("obs record") {
+                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleRecord)
+                    } else if id_lc == "str_obs_stm" || nm_lc.contains("obs stream") {
+                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleStream)
+                    } else if id_lc == "str_obs_rep" || nm_lc.contains("obs replay") {
+                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SaveReplayBuffer)
+                    } else if id_lc == "str_obs_s1" {
+                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(0))
+                    } else if id_lc == "str_obs_s2" {
+                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(1))
+                    } else if id_lc == "str_obs_s3" {
+                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(2))
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !obs_handled {
+                    execute_single_action(&btn.action, &btn.target, audio_cmd_tx)?;
+                }
+            }
+            _ => execute_single_action(&btn.action, &btn.target, audio_cmd_tx)?,
+        }
     }
 
     Ok(format!("Deck: triggered '{}' ({})", btn.name, btn.action))

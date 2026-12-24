@@ -31,7 +31,7 @@ enum class SolennePage(val id: String, val label: String, val subtitle: String) 
 fun MonochromeDeckPage(
     isLandscape: Boolean,
     ui: SolenneUiState,
-    onTriggerDeck: (buttonId: String, confirmed: Boolean) -> Unit,
+    onTriggerDeck: (buttonId: String, confirmed: Boolean, newWindow: Boolean) -> Unit,
     onSelectProfile: (String) -> Unit,
     onSetVolume: (Int) -> Unit = {},
     onToggleMute: () -> Unit = {},

@@ -65,7 +65,7 @@ internal object PosterTypefaceCache {
         "opera_lyrics_smooth" -> R.font.typo_opera_lyrics_smooth
         "victory_striker" -> R.font.typo_victory_striker_sans
         "milker" -> R.font.typo_milker
-        "chopin_script" -> R.font.typo_chopin_script
+        "instrument_serif_italic", "chopin_script" -> R.font.typo_instrument_serif_italic
         else -> R.font.typo_poppins_black
     }
 }
@@ -121,6 +121,29 @@ private fun pMod(a: Float, m: Float): Float = if (m <= 0f) 0f else ((a % m) + m)
 private fun pModInt(a: Int, m: Int): Int = if (m <= 0) 0 else ((a % m) + m) % m
 private fun wave(tMs: Float, i: Float = 0f, sp: Float = 420f, amp: Float = 1f): Float =
     sin(tMs / sp + i * 0.9f) * amp
+
+/**
+ * Estimates a natural musical beat interval (ms) from the track's synced lyric cadence
+ * so Beat Jump adapts to slow ballads (~75 BPM) vs fast tracks (~150 BPM) instead of a fixed 120 BPM.
+ */
+private fun estimateTrackBeatMs(lines: List<PosterLineData>): Float {
+    if (lines.size < 4) return 500f
+    val intervals = ArrayList<Float>(lines.size * 2)
+    for (i in 0 until lines.size - 1) {
+        val gap = (lines[i + 1].startMs - lines[i].startMs).toFloat()
+        if (gap in 600f..8000f) {
+            // Fold phrase/bar interval into musical beat range (375ms = 160 BPM .. 820ms = 73 BPM)
+            var b = gap
+            while (b > 820f) b *= 0.5f
+            while (b < 375f) b *= 2f
+            if (b in 375f..820f) intervals.add(b)
+        }
+    }
+    if (intervals.size < 3) return 500f
+    intervals.sort()
+    val mid = intervals[intervals.size / 2]
+    return mid.coerceIn(375f, 820f)
+}
 
 private fun beatPulse(tMs: Float, beatMs: Float = 500f): Float {
     val frac = 1f - pMod(tMs, beatMs) / beatMs
@@ -641,7 +664,7 @@ internal fun SolennePosterTypographyStage(
         if (settings.lyricsFontMode == "single") {
             PosterTypefaceCache.resolveDisplayResId(settings.lyricsCustomFont)
         } else if (mode == "editorial") {
-            R.font.typo_chopin_script
+            R.font.typo_instrument_serif_italic
         } else {
             R.font.typo_milker
         }
@@ -649,6 +672,7 @@ internal fun SolennePosterTypographyStage(
     val primaryTf = remember(primaryDisplayRes) { PosterTypefaceCache.get(context, primaryDisplayRes) }
     val secondaryTf = remember(secondaryDisplayRes) { PosterTypefaceCache.get(context, secondaryDisplayRes) }
     val painter = remember { PosterPainter() }
+    val trackBeatMs = remember(posterLines) { estimateTrackBeatMs(posterLines) }
 
     Box(
         modifier = modifier
@@ -667,7 +691,7 @@ internal fun SolennePosterTypographyStage(
             val curLivePosMs = livePosMsProvider?.invoke() ?: livePosMs
             val adjustedMs = curLivePosMs + settings.lyricsOffsetMs + 55L
             val tMs = (if (hasTrack && curLivePosMs > 0L) curLivePosMs else animClockMs).toFloat()
-            val beatVal = beatPulse(tMs)
+            val beatVal = if (settings.lyricsBeatJumpEnabled) beatPulse(tMs, trackBeatMs) else 0f
 
             drawIntoCanvas { composeCanvas ->
                 val nc = composeCanvas.nativeCanvas

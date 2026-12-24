@@ -38,6 +38,10 @@ pub struct DeckButton {
     pub steps: Vec<MacroStep>,
     #[serde(default)]
     pub link_type: String,
+    #[serde(default)]
+    pub toggle_mode: String, // "" | "recording" | "toggle"
+    #[serde(default)]
+    pub hold_to_confirm: bool,
 }
 
 fn default_grid_pos() -> i32 {
@@ -97,6 +101,8 @@ fn mk_btn(
         icon_data_url: String::new(),
         steps: Vec::new(),
         link_type: String::new(),
+        toggle_mode: String::new(),
+        hold_to_confirm: false,
     }
 }
 
@@ -562,6 +568,40 @@ pub fn open_windows_app(target: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch '{clean}': {e}"))
 }
 
+/// Launches a fresh window/instance of an app (used on Deck long-press).
+/// Passes `--new-window` to Chromium/Firefox browsers and `-n` to Electron IDEs when targeting an `.exe`.
+pub fn open_windows_app_new_window(target: &str) -> Result<(), String> {
+    let clean = target.trim();
+    if clean.is_empty() {
+        return Err("No application path or command configured".into());
+    }
+    let stem = std::path::Path::new(clean)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(clean)
+        .trim()
+        .to_lowercase();
+    let extra_args: &[&str] = match stem.as_str() {
+        "brave" | "chrome" | "msedge" | "vivaldi" | "opera" | "firefox" | "zen" | "arc" | "floorp" | "waterfox" => &["--new-window"],
+        "code" | "code - insiders" | "antigravity" | "cursor" | "windsurf" | "vscodium" | "subl" | "sublime_text" => &["-n"],
+        "wt" | "windowsterminal" => &["-w", "new"],
+        "explorer" | "notepad" | "mspaint" | "cmd" | "powershell" | "pwsh" => &[],
+        _ => &[],
+    };
+    let force_direct_spawn = !extra_args.is_empty()
+        || matches!(stem.as_str(), "explorer" | "notepad" | "mspaint" | "cmd" | "powershell" | "pwsh");
+    if force_direct_spawn {
+        let mut cmd = Command::new(clean);
+        if !extra_args.is_empty() {
+            cmd.args(extra_args);
+        }
+        if cmd.creation_flags(CREATE_NO_WINDOW).spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    open_windows_app(clean)
+}
+
 /// Opens a file with its default Windows handler.
 pub fn open_windows_file(path: &str) -> Result<(), String> {
     let clean = path.trim();
@@ -589,23 +629,66 @@ pub fn open_windows_folder(path: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to open folder '{clean}': {e}"))
 }
 
-/// Opens a website URL in the default Windows browser.
+fn has_uri_scheme(s: &str) -> bool {
+    let Some(colon) = s.find(':') else {
+        return false;
+    };
+    if colon <= 1 {
+        return false; // ignore single-char drive letters like C:\
+    }
+    let scheme = &s[..colon];
+    if !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        return false;
+    }
+    // Distinguish host:port (e.g. localhost:3000) from real URI schemes (ms-settings:, spotify:, https://)
+    let rest = &s[colon + 1..];
+    if rest.starts_with("//") {
+        return true;
+    }
+    let port_part = rest.split('/').next().unwrap_or("");
+    !(!port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Opens a website URL or Windows URI scheme (`ms-settings:*`, `spotify:*`, etc.) via native ShellExecuteW.
 pub fn open_windows_url(raw_url: &str) -> Result<(), String> {
     let clean = raw_url.trim();
     if clean.is_empty() {
         return Err("No website URL configured".into());
     }
-    let url = if clean.starts_with("http://") || clean.starts_with("https://") {
+    let url = if has_uri_scheme(clean) {
         clean.to_string()
     } else {
         format!("https://{clean}")
     };
-    Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to open '{url}': {e}"))
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op_wide: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let url_wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let res = unsafe {
+        ShellExecuteW(
+            0,
+            op_wide.as_ptr(),
+            url_wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if res <= 32 {
+        return Err(format!("Failed to open '{url}' (ShellExecuteW code {res})"));
+    }
+    Ok(())
 }
 
 /// Runs a user-defined custom Windows shell / PowerShell / CLI command silently.
@@ -614,12 +697,46 @@ pub fn run_custom_command(cmd_line: &str) -> Result<(), String> {
     if clean.is_empty() {
         return Err("No custom command configured".into());
     }
+    // Use raw_arg so embedded quotes (e.g. PowerShell -Command "...") aren't mangled with \" for cmd.exe
     Command::new("cmd")
-        .args(["/C", clean])
+        .arg("/C")
+        .raw_arg(clean)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Custom command failed: {e}"))
+}
+
+/// Empties the Windows Recycle Bin across all drives silently via native Win32 SHEmptyRecycleBinW.
+pub fn empty_windows_recycle_bin() {
+    std::thread::spawn(|| {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::E_UNEXPECTED;
+        use windows::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+        };
+        use windows::Win32::UI::Shell::{
+            SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
+        };
+
+        let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let res = unsafe {
+            SHEmptyRecycleBinW(
+                None,
+                PCWSTR::null(),
+                SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+            )
+        };
+        if let Err(e) = res {
+            // E_UNEXPECTED (0x8000FFFF) is returned by Windows when the Recycle Bin is already empty.
+            if e.code() != E_UNEXPECTED {
+                eprintln!("[Solenne Deck] SHEmptyRecycleBinW failed: {e}");
+            }
+        }
+        if com_hr.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+    });
 }
 
 /// Fires a custom HTTP webhook request (POST by default, or `GET <url>` if prefixed with GET).
@@ -659,12 +776,73 @@ pub fn lock_windows_workstation() {
         .spawn();
 }
 
-/// Puts the Windows PC to sleep.
+/// Turns off connected displays immediately via native Win32 WM_SYSCOMMAND / SC_MONITORPOWER.
+pub fn turn_off_display() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, HWND_BROADCAST, SC_MONITORPOWER, WM_SYSCOMMAND,
+    };
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND_BROADCAST),
+            WM_SYSCOMMAND,
+            WPARAM(SC_MONITORPOWER as usize),
+            LPARAM(2),
+        );
+    }
+}
+
+/// Toggles Windows 10/11 Dark Mode (`AppsUseLightTheme` & `SystemUsesLightTheme`) and broadcasts WM_SETTINGCHANGE.
+pub fn toggle_windows_dark_mode() {
+    std::thread::spawn(|| {
+        let ps = r"$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'; $cur=(Get-ItemProperty -Path $k -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme; $next=if($cur -eq 0){1}else{0}; Set-ItemProperty -Path $k -Name AppsUseLightTheme -Value $next -Type DWord -Force; Set-ItemProperty -Path $k -Name SystemUsesLightTheme -Value $next -Type DWord -Force";
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn SendMessageTimeoutW(
+                hwnd: isize,
+                msg: u32,
+                wparam: usize,
+                lparam: isize,
+                fu_flags: u32,
+                u_timeout: u32,
+                lpdw_result: *mut usize,
+            ) -> isize;
+        }
+        let param: Vec<u16> = "ImmersiveColorSet"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut result = 0usize;
+        unsafe {
+            SendMessageTimeoutW(
+                0xFFFF, // HWND_BROADCAST
+                0x001A, // WM_SETTINGCHANGE
+                0,
+                param.as_ptr() as isize,
+                0x0002, // SMTO_ABORTIFHUNG
+                1000,
+                &mut result,
+            );
+        }
+    });
+}
+
+/// Puts the Windows PC to sleep cleanly (avoids rundll32 SetSuspendState hibernate bug).
 pub fn sleep_windows_pc() {
-    let _ = Command::new("rundll32.exe")
-        .args(["powrprof.dll,SetSuspendState", "0,1,0"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    std::thread::spawn(|| {
+        #[link(name = "powrprof")]
+        extern "system" {
+            fn SetSuspendState(b_hibernate: u8, b_force: u8, b_wakeup_events_disabled: u8) -> u8;
+        }
+        unsafe {
+            let _ = SetSuspendState(0, 0, 0);
+        }
+    });
 }
 
 /// Shuts down the Windows PC.

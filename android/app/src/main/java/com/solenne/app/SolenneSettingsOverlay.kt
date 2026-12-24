@@ -1,8 +1,14 @@
 package com.solenne.app
 
 import androidx.compose.animation.*
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,8 +34,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -44,30 +59,44 @@ private enum class SettingsSection(val title: String, val subtitle: String, val 
 }
 
 /**
- * Dedicated full-screen Portrait Settings page with clean iOS-style vertical list navigation.
+ * PART 1: Full-screen Portrait Home Screen — PC Connection Hero Card (PC SVG, live status,
+ * Disconnect/Reconnect & Unpair) + All Full Settings Sections + Floating Dock Mode button.
  */
 @Composable
-fun CategorizedSettingsOverlay(
-    isLandscape: Boolean,
+fun SolenneHomeScreen(
+    ui: SolenneUiState,
     settings: SolenneSettings,
     currentTrack: TrackInfo? = null,
     onImportLocalLyrics: (String, String) -> LyricsResult? = { _, _ -> null },
     onPreview: (SolenneSettings) -> Unit,
     onCommit: (SolenneSettings) -> Unit,
-    onClose: () -> Unit,
+    onEnterDockMode: () -> Unit,
+    onDisconnect: () -> Unit,
+    onReconnect: () -> Unit,
     onUnpair: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     var activeSection by remember { mutableStateOf<SettingsSection?>(null) }
 
-    // Hardware Back returns to root Settings list first, then closes Settings
     BackHandler(enabled = activeSection != null) {
         activeSection = null
     }
 
+    val pulseTrans = rememberInfiniteTransition(label = "homePulse")
+    val livePulse by pulseTrans.animateFloat(
+        initialValue = 0.38f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "livePulse",
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF060607))
+            .background(Color(0xFF000000))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -77,12 +106,11 @@ fun CategorizedSettingsOverlay(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .displayCutoutPadding()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = if (isLandscape) 32.dp else 20.dp, vertical = 18.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
-            // Header bar: Root "Settings" or Detail "← Settings / Section Title"
+            // Top Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -90,12 +118,41 @@ fun CategorizedSettingsOverlay(
             ) {
                 if (activeSection == null) {
                     Text(
-                        "Settings",
-                        color = Color.White,
+                        text = "Solenne",
+                        color = Color(0xFFF5F5F7),
                         fontSize = 26.sp,
                         fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.5).sp,
+                        letterSpacing = (-0.6).sp,
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFF0C0C0D))
+                            .border(0.6.dp, Color(0x14FFFFFF), CircleShape)
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (ui.isConnected) Color(0xFFF5F5F7).copy(alpha = livePulse)
+                                    else Color(0x66F5F5F7),
+                                ),
+                        )
+                        Text(
+                            text = when {
+                                ui.isConnected -> "Connected"
+                                ui.isManuallyDisconnected -> "Disconnected"
+                                else -> "Offline"
+                            },
+                            color = if (ui.isConnected) Color(0xFFF5F5F7) else Color(0x99F5F5F7),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -103,7 +160,7 @@ fun CategorizedSettingsOverlay(
                     ) {
                         FrostedGlassPillButton(onClick = { activeSection = null }) {
                             Text(
-                                "← Back",
+                                "← Home",
                                 color = Color.White,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
@@ -117,40 +174,30 @@ fun CategorizedSettingsOverlay(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.3).sp,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                FrostedGlassPillButton(onClick = onClose) {
-                    Text(
-                        "Done",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                    )
-                }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Silky drill-down transition between Settings Root List and Section Detail Page
             AnimatedContent(
                 targetState = activeSection,
                 transitionSpec = {
-                    if (targetState != null) {
-                        (fadeIn(tween(200, easing = AppleFluidEasing)) +
-                            slideInHorizontally(tween(240, easing = AppleFluidEasing)) { it / 6 }) togetherWith
-                            (fadeOut(tween(150, easing = AppleFluidEasing)) +
-                                slideOutHorizontally(tween(200, easing = AppleFluidEasing)) { -it / 10 })
+                    val forward = targetState != null
+                    if (forward) {
+                        (slideInHorizontally(tween(240, easing = AppleFluidEasing)) { it / 5 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(200, easing = AppleFluidEasing)) { -it / 6 } + fadeOut(tween(150)))
                     } else {
-                        (fadeIn(tween(200, easing = AppleFluidEasing)) +
-                            slideInHorizontally(tween(240, easing = AppleFluidEasing)) { -it / 6 }) togetherWith
-                            (fadeOut(tween(150, easing = AppleFluidEasing)) +
-                                slideOutHorizontally(tween(200, easing = AppleFluidEasing)) { it / 10 })
+                        (slideInHorizontally(tween(240, easing = AppleFluidEasing)) { -it / 5 } + fadeIn(tween(200))) togetherWith
+                            (slideOutHorizontally(tween(200, easing = AppleFluidEasing)) { it / 6 } + fadeOut(tween(150)))
                     }
                 },
-                label = "settings_nav_body",
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                label = "home_section_nav",
             ) { section ->
                 Column(
                     modifier = Modifier
@@ -159,6 +206,25 @@ fun CategorizedSettingsOverlay(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     if (section == null) {
+                        // ===== PC CONNECTION HERO CARD =====
+                        PcConnectionHeroCard(
+                            ui = ui,
+                            livePulse = livePulse,
+                            onDisconnect = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onDisconnect()
+                            },
+                            onReconnect = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onReconnect()
+                            },
+                            onUnpair = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onUnpair()
+                            },
+                        )
+
+                        // ===== ALL SETTINGS SECTIONS =====
                         val pageItems = SettingsSection.entries.filter { it.group == "PAGES" }
                         val sysItems = SettingsSection.entries.filter { it.group == "SYSTEM" }
 
@@ -185,6 +251,9 @@ fun CategorizedSettingsOverlay(
                                 )
                             }
                         }
+
+                        // Clearance for floating Dock Mode pill
+                        Spacer(Modifier.height(84.dp))
                     } else {
                         when (section) {
                             SettingsSection.MUSIC_LOOK -> LookAndLayoutsTab(settings, onPreview, onCommit)
@@ -193,10 +262,487 @@ fun CategorizedSettingsOverlay(
                             SettingsSection.SCREENS -> ScreensSettingsTab(settings, onCommit)
                             SettingsSection.CONTROLS -> ControlsAndGesturesTab(settings, onCommit)
                         }
+                        Spacer(Modifier.height(28.dp))
                     }
-                    Spacer(Modifier.height(36.dp))
                 }
             }
+        }
+
+        // ===== FLOATING DOCK MODE BUTTON (Visible on Home root) =====
+        AnimatedVisibility(
+            visible = activeSection == null,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(240)) { it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 18.dp),
+        ) {
+            PressScaleButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onEnterDockMode()
+                },
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xFFF5F5F7))
+                    .border(0.6.dp, Color(0x22000000), CircleShape)
+                    .padding(horizontal = 22.dp, vertical = 13.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    Canvas(modifier = Modifier.size(18.dp, 13.dp)) {
+                        val sw = 1.5.dp.toPx()
+                        val stroke = Stroke(width = sw, cap = StrokeCap.Round)
+                        val ink = Color(0xFF050506)
+                        drawRoundRect(
+                            color = ink,
+                            topLeft = Offset(sw / 2f, sw / 2f),
+                            size = Size(size.width - sw, size.height - sw),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                            style = stroke,
+                        )
+                        drawLine(
+                            color = ink,
+                            start = Offset(size.width * 0.34f, size.height * 0.78f),
+                            end = Offset(size.width * 0.66f, size.height * 0.78f),
+                            strokeWidth = sw,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    Text(
+                        text = "Dock Mode",
+                        color = Color(0xFF050506),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcConnectionHeroCard(
+    ui: SolenneUiState,
+    livePulse: Float,
+    onDisconnect: () -> Unit,
+    onReconnect: () -> Unit,
+    onUnpair: () -> Unit,
+) {
+    val stats = ui.systemStats
+    val gpuShort = remember(stats?.gpuName) {
+        val raw = stats?.gpuName.orEmpty().trim()
+        raw.replace(Regex("(?i)^NVIDIA\\s+GeForce\\s+"), "")
+            .replace(Regex("(?i)\\s+Laptop\\s+GPU$"), "")
+            .trim()
+    }
+    val hostText = ui.connectedHost.ifBlank { ui.discoveredHost }
+    val specsLine = remember(ui.isConnected, gpuShort, stats?.ramTotalGb, stats?.cpuTempC, hostText) {
+        if (ui.isConnected) {
+            val parts = mutableListOf<String>()
+            if (gpuShort.isNotEmpty() && !gpuShort.equals("GPU", ignoreCase = true)) parts.add(gpuShort)
+            val ram = stats?.ramTotalGb ?: 0f
+            if (ram > 0.5f) parts.add("${ram.roundToInt()} GB RAM")
+            stats?.cpuTempC?.let { parts.add("${it.roundToInt()}°C") }
+            if (parts.isEmpty()) hostText.ifBlank { "Windows PC" } else parts.joinToString(" · ")
+        } else if (ui.isManuallyDisconnected) {
+            "Manually disconnected${if (hostText.isNotBlank()) " · $hostText" else ""}"
+        } else {
+            ui.statusText.ifBlank { "Searching for PC on Wi-Fi..." }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF0C0C0D))
+            .border(0.6.dp, Color(0x14FFFFFF), RoundedCornerShape(20.dp))
+            .padding(horizontal = 18.dp, vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Minimalist Monochrome PC / Laptop Vector SVG
+        Canvas(modifier = Modifier.size(72.dp, 48.dp)) {
+            val w = size.width
+            val h = size.height
+            val sw = 1.6.dp.toPx()
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round)
+            val ink = if (ui.isConnected) Color(0xFFF5F5F7) else Color(0x70F5F5F7)
+
+            val lidLeft = w * 0.14f
+            val lidW = w * 0.72f
+            val lidH = h * 0.68f
+            if (ui.isConnected) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.06f + 0.03f * livePulse),
+                    topLeft = Offset(lidLeft, h * 0.06f),
+                    size = Size(lidW, lidH),
+                    cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                )
+            }
+            drawRoundRect(
+                color = ink,
+                topLeft = Offset(lidLeft, h * 0.06f),
+                size = Size(lidW, lidH),
+                cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                style = stroke,
+            )
+
+            if (ui.isConnected) {
+                drawLine(
+                    color = ink.copy(alpha = 0.85f),
+                    start = Offset(w * 0.34f, h * 0.36f),
+                    end = Offset(w * 0.66f, h * 0.36f),
+                    strokeWidth = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = ink.copy(alpha = 0.35f),
+                    start = Offset(w * 0.40f, h * 0.50f),
+                    end = Offset(w * 0.60f, h * 0.50f),
+                    strokeWidth = 1.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            drawLine(
+                color = ink,
+                start = Offset(w * 0.04f, h * 0.84f),
+                end = Offset(w * 0.96f, h * 0.84f),
+                strokeWidth = 2.2.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = if (hostText.isNotBlank()) "Windows PC · $hostText" else "Windows PC",
+                color = Color(0xFFF5F5F7),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = specsLine,
+                color = Color(0x88F5F5F7),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PressScaleButton(
+                onClick = { if (ui.isConnected) onDisconnect() else onReconnect() },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (ui.isConnected) Color(0xFF141416) else Color(0xFFF5F5F7))
+                    .border(
+                        0.6.dp,
+                        if (ui.isConnected) Color(0x18FFFFFF) else Color.Transparent,
+                        RoundedCornerShape(12.dp),
+                    ),
+            ) {
+                Text(
+                    text = if (ui.isConnected) "Disconnect" else "Reconnect",
+                    color = if (ui.isConnected) Color(0xFFF5F5F7) else Color(0xFF050506),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            PressScaleButton(
+                onClick = onUnpair,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF141416))
+                    .border(0.6.dp, Color(0x14FFFFFF), RoundedCornerShape(12.dp)),
+            ) {
+                Text(
+                    text = "Unpair PC",
+                    color = Color(0xFFFF6961),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * PART 2: Compact Landscape Quick Settings Sheet inside Dock Mode.
+ * Stays in Landscape (zero screen rotation on a desk stand!) with high-frequency toggles + Exit Dock Mode.
+ */
+@Composable
+fun DockQuickSettingsOverlay(
+    ui: SolenneUiState,
+    settings: SolenneSettings,
+    onCommit: (SolenneSettings) -> Unit,
+    onExitDockMode: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClose,
+            )
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 540.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xF60F0F10))
+                .border(0.7.dp, Color(0x14FFFFFF), RoundedCornerShape(22.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (ui.isConnected) Color(0xFFF5F5F7) else Color(0x66F5F5F7)),
+                    )
+                    Text(
+                        text = "Quick Settings",
+                        color = Color(0xFFF5F5F7),
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = if (ui.isConnected) "PC Connected" else "Offline",
+                    color = Color(0x70F5F5F7),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QuickSettingTile(
+                        title = "Romanized",
+                        subtitle = if (settings.lyricsRomanizedMode == "off") "Off" else "Below lyrics",
+                        active = settings.lyricsRomanizedMode != "off",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val next = if (settings.lyricsRomanizedMode == "off") "below" else "off"
+                            onCommit(settings.copy(lyricsRomanizedMode = next))
+                        },
+                    )
+                    QuickSettingTile(
+                        title = "Beat Jump",
+                        subtitle = if (settings.lyricsBeatJumpEnabled) "Rhythmic pulse" else "Still",
+                        active = settings.lyricsBeatJumpEnabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCommit(settings.copy(lyricsBeatJumpEnabled = !settings.lyricsBeatJumpEnabled))
+                        },
+                    )
+                    QuickSettingTile(
+                        title = "Poster Mode",
+                        subtitle = if (settings.posterModeEnabled) "Clean cinema" else "Always show UI",
+                        active = settings.posterModeEnabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCommit(settings.copy(posterModeEnabled = !settings.posterModeEnabled))
+                        },
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    QuickSettingTile(
+                        title = "24H Clock",
+                        subtitle = if (settings.clock24Hour) "24-hour" else "12-hour",
+                        active = settings.clock24Hour,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCommit(settings.copy(clock24Hour = !settings.clock24Hour))
+                        },
+                    )
+                    QuickSettingTile(
+                        title = "Now Playing",
+                        subtitle = if (settings.faceNowPlayingLineEnabled) "Shown on Faces" else "Hidden",
+                        active = settings.faceNowPlayingLineEnabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCommit(settings.copy(faceNowPlayingLineEnabled = !settings.faceNowPlayingLineEnabled))
+                        },
+                    )
+                    QuickSettingTile(
+                        title = "Auto Dim",
+                        subtitle = if (settings.dockModeEnabled) "Dim on lock/idle" else "Stay bright",
+                        active = settings.dockModeEnabled,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCommit(settings.copy(dockModeEnabled = !settings.dockModeEnabled))
+                        },
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PressScaleButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onExitDockMode()
+                    },
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF141416))
+                        .border(0.6.dp, Color(0x18FFFFFF), RoundedCornerShape(12.dp)),
+                ) {
+                    Text(
+                        text = "Exit Dock · Full Settings",
+                        color = Color(0xFFF5F5F7),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                PressScaleButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClose()
+                    },
+                    modifier = Modifier
+                        .weight(0.75f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF5F5F7)),
+                ) {
+                    Text(
+                        text = "Done",
+                        color = Color(0xFF050506),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickSettingTile(
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val bg by animateColorAsState(
+        targetValue = if (active) Color(0xFF1E1E22) else Color(0xFF121214),
+        animationSpec = tween(180),
+        label = "qtBg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (active) Color(0x30FFFFFF) else Color(0x12FFFFFF),
+        animationSpec = tween(180),
+        label = "qtBorder",
+    )
+    val dot by animateColorAsState(
+        targetValue = if (active) Color(0xFFF5F5F7) else Color(0x38F5F5F7),
+        animationSpec = tween(180),
+        label = "qtDot",
+    )
+
+    PressScaleButton(
+        onClick = onClick,
+        modifier = modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(bg)
+            .border(0.6.dp, border, RoundedCornerShape(13.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    color = if (active) Color(0xFFF5F5F7) else Color(0xB3F5F5F7),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(dot),
+                )
+            }
+            Text(
+                text = subtitle,
+                color = Color(0x66F5F5F7),
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -630,28 +1176,36 @@ private fun LyricsCustomizationTab(
             if (settings.layoutMode == 4) {
                 SegmentedSettingRow(
                     title = "Typography Style",
-                    subtitle = "Pure full-bleed Links, Editorial, Collage, or Flight",
+                    subtitle = "Editorial, Collage, Flight, Studio, or Cutout",
                     options = listOf(
-                        "links" to "Links",
                         "editorial" to "Editorial",
                         "collage" to "Collage",
                         "flight" to "Flight",
+                        "studio" to "Studio",
+                        "cutout" to "Cutout",
                     ),
-                    selected = if (settings.cinemaAnimMode in listOf("links", "editorial", "collage", "flight")) settings.cinemaAnimMode else "editorial",
+                    selected = if (settings.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) settings.cinemaAnimMode else "editorial",
                     onSelect = { m -> onCommit(settings.copy(cinemaAnimMode = m)) },
                 )
             } else {
                 SegmentedSettingRow(
                     title = "MV Overlay",
-                    subtitle = "Kinetic Flow, Links typography, or clean video only",
+                    subtitle = "Kinetic Flow or clean video only",
                     options = listOf(
                         "flow" to "Flow",
-                        "links" to "Links",
                         "off" to "Off",
                     ),
-                    selected = if (settings.mvAnimMode in listOf("flow", "links", "off")) settings.mvAnimMode else "flow",
+                    selected = if (settings.mvAnimMode in listOf("flow", "off")) settings.mvAnimMode else "flow",
                     onSelect = { m -> onCommit(settings.copy(mvAnimMode = m)) },
                 )
+            }
+            SettingsHairline()
+            SettingsToggleItem(
+                title = "Beat Jump",
+                subtitle = "Pulse lyrics rhythmically on the beat",
+                checked = settings.lyricsBeatJumpEnabled,
+            ) { v ->
+                onCommit(settings.copy(lyricsBeatJumpEnabled = v))
             }
         } else {
             SettingsToggleItem("Word Sync", "Animate word-by-word highlight across active line", settings.lyricsWordSync) { v ->
@@ -975,7 +1529,7 @@ private fun StandByAndPcTab(
         SettingsHairline()
         SettingsToggleItem(
             title = "Auto-Open Music on Play",
-            subtitle = "Smoothly fade to Music when playback starts or is detected on launch",
+            subtitle = "Jump from Clock/Faces to Music when playback starts (never interrupts Deck, Stats, or Focus)",
             checked = settings.autoSwitchToMusicOnPlay,
         ) { v ->
             onCommit(settings.copy(autoSwitchToMusicOnPlay = v))
@@ -1201,10 +1755,10 @@ private fun StandByAndPcTab(
             .fillMaxWidth()
             .height(48.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFFFF453A).copy(alpha = 0.12f))
-            .border(0.6.dp, Color(0xFFFF453A).copy(alpha = 0.35f), RoundedCornerShape(16.dp)),
+            .background(Color(0xFF0C0C0D))
+            .border(0.6.dp, Color(0x14FFFFFF), RoundedCornerShape(16.dp)),
     ) {
-        Text("Unpair PC", color = Color(0xFFFF6961), fontSize = 14.sp, fontWeight = FontWeight.Normal)
+        Text("Unpair PC", color = Color(0xFFFF6961), fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -1453,18 +2007,8 @@ private fun FrostedGlassPillButton(
         onClick = onClick,
         modifier = Modifier
             .clip(CircleShape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.08f)),
-                ),
-            )
-            .border(
-                width = 0.8.dp,
-                brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.09f)),
-                ),
-                shape = CircleShape,
-            ),
+            .background(Color(0xFF141416))
+            .border(0.6.dp, Color(0x1CFFFFFF), CircleShape),
         content = content,
     )
 }
@@ -1475,7 +2019,7 @@ private fun SettingsSectionHeader(text: String) {
         text = text,
         color = Color.White.copy(alpha = 0.42f),
         fontSize = 11.sp,
-        fontWeight = FontWeight.Normal,
+        fontWeight = FontWeight.SemiBold,
         letterSpacing = 1.1.sp,
         modifier = Modifier.padding(start = 4.dp),
     )
@@ -1486,9 +2030,9 @@ private fun SettingsGroupCard(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.055f))
-            .border(0.6.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF0C0C0D))
+            .border(0.6.dp, Color(0x14FFFFFF), RoundedCornerShape(16.dp))
             .padding(horizontal = 18.dp, vertical = 4.dp),
         content = content,
     )
@@ -1500,7 +2044,7 @@ private fun SettingsHairline() {
         modifier = Modifier
             .fillMaxWidth()
             .height(0.6.dp)
-            .background(Color.White.copy(alpha = 0.08f)),
+            .background(Color(0x10FFFFFF)),
     )
 }
 
