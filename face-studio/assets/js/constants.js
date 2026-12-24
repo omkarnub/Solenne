@@ -376,26 +376,6 @@ SFM.WIDGET_CATALOG = [
     ]
   },
 
-  /* ── Media & Audio ── */
-  {
-    id: "music", name: "Music Player", category: "Media & Audio", defaultW: 86, defaultH: 11,
-    dataRequirements: ["media.activeTrack", "media.playbackState"],
-    variants: [
-      { id: "bar", name: "Compact Bar" },
-      { id: "vinyl", name: "Spinning Vinyl" },
-      { id: "lyrics", name: "Lyrics Card" },
-      { id: "waveform", name: "Live Waveform" }
-    ]
-  },
-  {
-    id: "now_playing_art", name: "Now Playing Card", category: "Media & Audio", defaultW: 54, defaultH: 12,
-    dataRequirements: ["media.activeTrack", "media.artwork", "media.playbackState"],
-    variants: [
-      { id: "tile", name: "Art Tile" },
-      { id: "ring", name: "Progress Ring" }
-    ]
-  },
-
   /* ── System & Battery ── */
   {
     id: "battery", name: "Battery", category: "System & Battery", defaultW: 84, defaultH: 12,

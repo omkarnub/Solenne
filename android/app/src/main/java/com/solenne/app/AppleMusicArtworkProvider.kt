@@ -21,6 +21,11 @@ import java.util.concurrent.TimeUnit
  * public web-player catalog API + downloads the H.264 HLS stream into a single local MP4 file
  * for smooth hardware-decoded looping on Android's native MediaPlayer.
  */
+data class AppleMusicArtResult(
+    val mp4File: File? = null,
+    val staticArtworkUrl: String? = null,
+)
+
 class AppleMusicArtworkProvider(context: Context) {
 
     private val cacheDir = File(context.cacheDir, "solenne_animated_art").apply { mkdirs() }
@@ -36,52 +41,64 @@ class AppleMusicArtworkProvider(context: Context) {
     private val missCache = object : LinkedHashMap<String, Boolean>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 80
     }
+    private val staticUrlCache = object : LinkedHashMap<String, String>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 120
+    }
 
-    suspend fun fetchAnimatedMp4(track: TrackInfo): File? = withContext(Dispatchers.IO) {
+    suspend fun fetchAnimatedMp4(track: TrackInfo): File? = fetchMotionAndStaticArt(track).mp4File
+
+    suspend fun fetchMotionAndStaticArt(track: TrackInfo): AppleMusicArtResult = withContext(Dispatchers.IO) {
         val rawTitle = track.title.trim()
-        if (rawTitle.isEmpty()) return@withContext null
+        if (rawTitle.isEmpty()) return@withContext AppleMusicArtResult()
 
         val key = sha1("${rawTitle.lowercase()}|${track.artist.trim().lowercase()}|${track.album.trim().lowercase()}")
+        val cachedStatic = synchronized(staticUrlCache) { staticUrlCache[key] }
         val outFile = File(cacheDir, "$key.mp4")
         if (outFile.exists() && outFile.length() > 16_384L) {
             outFile.setLastModified(System.currentTimeMillis())
-            return@withContext outFile
+            return@withContext AppleMusicArtResult(mp4File = outFile, staticArtworkUrl = cachedStatic)
         }
 
-        synchronized(missCache) {
-            if (missCache[key] == true) return@withContext null
+        val knownMotionMiss = synchronized(missCache) { missCache[key] == true }
+        if (knownMotionMiss) {
+            return@withContext AppleMusicArtResult(mp4File = null, staticArtworkUrl = cachedStatic)
         }
 
-        val hlsUrl = runCatching { findMotionArtworkUrl(track) }.getOrNull()
+        val (hlsUrl, staticUrl) = runCatching { findMotionAndStaticUrls(track) }.getOrDefault(Pair(null, null))
+        if (!staticUrl.isNullOrBlank()) {
+            synchronized(staticUrlCache) { staticUrlCache[key] = staticUrl }
+        }
         if (hlsUrl.isNullOrBlank()) {
             synchronized(missCache) { missCache[key] = true }
-            return@withContext null
+            return@withContext AppleMusicArtResult(mp4File = null, staticArtworkUrl = staticUrl ?: cachedStatic)
         }
 
         val downloaded = runCatching { downloadHlsToMp4(hlsUrl, outFile) }.getOrDefault(false)
         if (downloaded && outFile.exists() && outFile.length() > 16_384L) {
             pruneCache()
-            return@withContext outFile
+            return@withContext AppleMusicArtResult(mp4File = outFile, staticArtworkUrl = staticUrl ?: cachedStatic)
         }
         outFile.delete()
-        null
+        AppleMusicArtResult(mp4File = null, staticArtworkUrl = staticUrl ?: cachedStatic)
     }
 
-    private fun findMotionArtworkUrl(track: TrackInfo): String? {
-        val token = getDeveloperToken() ?: return null
+    private fun findMotionAndStaticUrls(track: TrackInfo): Pair<String?, String?> {
+        val token = getDeveloperToken() ?: return Pair(null, null)
         val title = cleanTitle(track.title)
         val artist = cleanArtist(track.artist)
         val album = track.album.trim()
 
         val deviceCountry = Locale.getDefault().country.lowercase(Locale.US).takeIf { it.length == 2 } ?: "us"
-        val storefronts = linkedSetOf(deviceCountry, "us")
+        val storefronts = linkedSetOf(deviceCountry, "in", "us")
         val checkedAlbums = HashSet<String>()
+        var bestStatic: String? = null
 
         for (sf in storefronts) {
-            val url = searchStorefront(token, sf, title, artist, album, checkedAlbums)
-            if (!url.isNullOrBlank()) return url
+            val (motionUrl, staticUrl) = searchStorefront(token, sf, title, artist, album, checkedAlbums)
+            if (bestStatic == null && !staticUrl.isNullOrBlank()) bestStatic = staticUrl
+            if (!motionUrl.isNullOrBlank()) return Pair(motionUrl, staticUrl ?: bestStatic)
         }
-        return null
+        return Pair(null, bestStatic)
     }
 
     private fun searchStorefront(
@@ -91,14 +108,14 @@ class AppleMusicArtworkProvider(context: Context) {
         artist: String,
         album: String,
         checkedAlbums: MutableSet<String>,
-    ): String? {
+    ): Pair<String?, String?> {
         val query = listOf(title, artist).filter { it.isNotEmpty() }.joinToString(" ")
-        if (query.isEmpty()) return null
+        if (query.isEmpty()) return Pair(null, null)
 
         val searchUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/search" +
             "?term=${enc(query)}&types=songs&limit=10&extend=editorialVideo&include=albums"
-        val root = fetchCatalogJson(token, searchUrl) ?: return null
-        val songs = root.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data") ?: return null
+        val root = fetchCatalogJson(token, searchUrl) ?: return Pair(null, null)
+        val songs = root.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data") ?: return Pair(null, null)
 
         val targetTitle = norm(title)
         val targetArtist = norm(artist)
@@ -139,17 +156,34 @@ class AppleMusicArtworkProvider(context: Context) {
 
         candidates.sortByDescending { it.score }
 
+        val topStaticUrl = candidates.firstOrNull()?.attr
+            ?.optJSONObject("artwork")
+            ?.optString("url")
+            ?.takeIf { it.startsWith("http") }
+            ?.replace("{w}", "1200")
+            ?.replace("{h}", "1200")
+
         for (c in candidates.take(4)) {
-            extractMotionUrl(c.attr.optJSONObject("editorialVideo"))?.let { return it }
+            val candStatic = c.attr.optJSONObject("artwork")?.optString("url")
+                ?.takeIf { it.startsWith("http") }
+                ?.replace("{w}", "1200")
+                ?.replace("{h}", "1200")
+                ?: topStaticUrl
+            extractMotionUrl(c.attr.optJSONObject("editorialVideo"))?.let { return Pair(it, candStatic) }
             val albId = c.albumId ?: continue
             if (checkedAlbums.add("$storefront/$albId")) {
                 val albumUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/albums/$albId?extend=editorialVideo"
                 val albRoot = fetchCatalogJson(token, albumUrl)
                 val albAttr = albRoot?.optJSONArray("data")?.optJSONObject(0)?.optJSONObject("attributes")
-                extractMotionUrl(albAttr?.optJSONObject("editorialVideo"))?.let { return it }
+                val albStatic = albAttr?.optJSONObject("artwork")?.optString("url")
+                    ?.takeIf { it.startsWith("http") }
+                    ?.replace("{w}", "1200")
+                    ?.replace("{h}", "1200")
+                    ?: candStatic
+                extractMotionUrl(albAttr?.optJSONObject("editorialVideo"))?.let { return Pair(it, albStatic) }
             }
         }
-        return null
+        return Pair(null, topStaticUrl)
     }
 
     private fun extractMotionUrl(editorialVideo: JSONObject?): String? {
@@ -309,7 +343,7 @@ class AppleMusicArtworkProvider(context: Context) {
             val height = Regex("""RESOLUTION=\d+x(\d+)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
             val codecs = Regex("CODECS=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1).orEmpty().lowercase(Locale.US)
             val isH264 = codecs.contains("avc1")
-            // Strongly prefer H.264 <= 1080p for Snapdragon 439 hardware decoder
+            // Strongly prefer crisp H.264 <= 1080p for hardware decoder
             val cappedHeight = if (height in 1..1080) height else if (height > 1080) 720 else 480
             val rank = (if (isH264) 2000 else 0) + cappedHeight
             if (rank > bestRank) {

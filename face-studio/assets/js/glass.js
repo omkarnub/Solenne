@@ -38,6 +38,10 @@ SFM.Glass = (() => {
     return /(Chrome|Chromium|Edg|SamsungBrowser)\/\d+/.test(ua) && !/Firefox\//.test(ua) ? "chromium" : "webkit";
   }
   const ENGINE = detectEngine();
+  const LOW_END_DEVICE = (
+    (typeof navigator.hardwareConcurrency === "number" && navigator.hardwareConcurrency <= 4) ||
+    (typeof navigator.deviceMemory === "number" && navigator.deviceMemory <= 3)
+  );
 
   const toneCache = new Map();
   function toneTable(material, appearance) {
@@ -526,7 +530,7 @@ SFM.Glass = (() => {
     }
 
     const { field, overlay, clip } = getMaps(w, h, r, bz, dark);
-    const canRefract = ENGINE === "chromium" && field !== "";
+    const canRefract = ENGINE === "chromium" && !LOW_END_DEVICE && field !== "";
     if (canRefract) {
       const fKey = Math.round(frostAmount * 10);
       const fid = `lg_${w}x${h}_r${r}_b${bz}_f${Math.round(refraction)}_${dark ? "d" : "l"}_${mappedMat === "regular" ? "R" + fKey : "C"}_p${Math.round(dispersion * 100)}`;
@@ -538,9 +542,11 @@ SFM.Glass = (() => {
       lens.style.webkitBackdropFilter = bd;
       lens.style.clipPath = clip;
     } else {
-      const bd = mappedMat === "regular"
-        ? `blur(${Math.max(4, frostAmount * 2).toFixed(1)}px) saturate(1.3) brightness(${dark ? 0.92 : 1.05})`
-        : `blur(12px) saturate(1.25) brightness(${dark ? 0.94 : 1.06})`;
+      const bd = LOW_END_DEVICE
+        ? `blur(6px) brightness(${dark ? 0.92 : 1.04})`
+        : (mappedMat === "regular"
+          ? `blur(${Math.max(4, frostAmount * 2).toFixed(1)}px) saturate(1.3) brightness(${dark ? 0.92 : 1.05})`
+          : `blur(12px) saturate(1.25) brightness(${dark ? 0.94 : 1.06})`);
       lens.style.backdropFilter = bd;
       lens.style.webkitBackdropFilter = bd;
       lens.style.clipPath = clip;

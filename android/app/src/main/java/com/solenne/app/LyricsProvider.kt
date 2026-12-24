@@ -1,6 +1,9 @@
 package com.solenne.app
 
 import android.content.Context
+import android.os.Build
+import android.util.Base64
+import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -11,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -41,8 +45,10 @@ data class LyricsResult(
     val plain: List<String> = emptyList(),
     val source: String = "LRCLIB",
     val hasWordSync: Boolean = false,
+    val isInstrumental: Boolean = false,
 ) {
-    val isEmpty: Boolean get() = synced.isEmpty() && plain.isEmpty()
+    val hasDisplayableLyrics: Boolean get() = synced.isNotEmpty() || plain.isNotEmpty()
+    val isEmpty: Boolean get() = !hasDisplayableLyrics && !isInstrumental
 }
 
 /**
@@ -74,15 +80,18 @@ class LyricsProvider(
     }
 
     private val lyricsPlusHosts = listOf(
-        "https://lyricsplus.prjktla.my.id",
-        "https://lyricsplus.binimum.org",
         "https://lyricsplus.prjktla.workers.dev",
+        "https://lyricsplus.binimum.org",
+        "https://lyricsplus.atomix.one",
+        "https://lyricsplus-seven.vercel.app",
+        "https://lyrics-plus-backend.vercel.app",
     )
 
     fun getCachedLyrics(track: TrackInfo): LyricsResult? {
         val rawTitle = track.title.trim()
         if (rawTitle.isBlank()) return null
-        val cacheKey = "${rawTitle.lowercase()}|${track.artist.trim().lowercase()}"
+        val durBucket = if (track.durationMs > 0L) (track.durationMs / 5000L) else 0L
+        val cacheKey = "v2|${rawTitle.lowercase()}|${track.artist.trim().lowercase()}|$durBucket"
         synchronized(cache) {
             cache[cacheKey]?.let { return if (it.isEmpty) null else it }
         }
@@ -95,7 +104,8 @@ class LyricsProvider(
         val rawTitle = track.title.trim()
         if (rawTitle.isBlank()) return@withContext null
 
-        val cacheKey = "${rawTitle.lowercase()}|${track.artist.trim().lowercase()}"
+        val durBucket = if (track.durationMs > 0L) (track.durationMs / 5000L) else 0L
+        val cacheKey = "v2|${rawTitle.lowercase()}|${track.artist.trim().lowercase()}|$durBucket"
         synchronized(cache) {
             cache[cacheKey]?.let { return@withContext if (it.isEmpty) null else it }
         }
@@ -138,6 +148,7 @@ class LyricsProvider(
 
             var bestSynced: LyricsResult? = null
             var bestPlain: LyricsResult? = null
+            var bestInstrumental: LyricsResult? = null
             var lpDone = false
             var received = 0
 
@@ -162,21 +173,51 @@ class LyricsProvider(
                         bestSynced = res
                     }
                     if (lpDone) break // Already have synced and LyricsPlus finished
-                } else if (res != null && !res.isEmpty && bestPlain == null) {
+                } else if (res != null && res.hasDisplayableLyrics && bestPlain == null) {
                     bestPlain = res
+                } else if (res != null && res.isInstrumental && bestInstrumental == null) {
+                    bestInstrumental = res
                 }
             }
 
             j1.cancel(); j2.cancel(); j3.cancel()
             lpDeferred.cancel(); lrcDeferred.cancel(); simpDeferred.cancel()
             ch.close()
-            bestSynced ?: bestPlain
+            bestSynced ?: bestPlain ?: bestInstrumental
         }
 
-        if (winner != null && !winner.isEmpty) {
-            synchronized(cache) { cache[cacheKey] = winner }
-            saveToDiskCache(cacheKey, winner)
-            return@withContext winner
+        // Provider 4 fallback: KuGou + PetitLyrics (only when primary 3 returned nothing & not instrumental)
+        val finalWinner = if (winner != null && !winner.isEmpty) {
+            normalizeLyricsResult(winner)
+        } else {
+            val fallback = coroutineScope {
+                val kgDeferred = async(Dispatchers.IO) {
+                    runCatching { fetchKuGou(cleanTitle, cleanArtist, durationSec) }.getOrNull()
+                }
+                val plDeferred = async(Dispatchers.IO) {
+                    runCatching { fetchPetitLyrics(cleanTitle, cleanArtist) }.getOrNull()
+                }
+                val kg = kgDeferred.await()
+                if (kg != null && kg.synced.isNotEmpty()) {
+                    plDeferred.cancel()
+                    kg
+                } else {
+                    val pl = plDeferred.await()
+                    when {
+                        pl != null && pl.synced.isNotEmpty() -> pl
+                        kg != null && kg.hasDisplayableLyrics -> kg
+                        pl != null && pl.hasDisplayableLyrics -> pl
+                        else -> null
+                    }
+                }
+            }
+            fallback?.let { normalizeLyricsResult(it) }
+        }
+
+        if (finalWinner != null && !finalWinner.isEmpty) {
+            synchronized(cache) { cache[cacheKey] = finalWinner }
+            saveToDiskCache(cacheKey, finalWinner)
+            return@withContext finalWinner
         }
         null
     }
@@ -194,10 +235,11 @@ class LyricsProvider(
         val ch = Channel<Pair<Boolean, LyricsResult?>>(hosts.size)
         val jobs = hosts.map { host ->
             launch(Dispatchers.IO) {
-                val sb = StringBuilder("$host/v1/ttml/get?title=${enc(title)}")
+                val sb = StringBuilder("$host/v2/lyrics/get?title=${enc(title)}")
                 if (artist.isNotBlank()) sb.append("&artist=").append(enc(artist))
                 if (album.isNotBlank()) sb.append("&album=").append(enc(album))
                 if (durationSec > 0) sb.append("&duration=").append(durationSec)
+                sb.append("&source=apple,lyricsplus,musixmatch,spotify,musixmatch-word")
 
                 val body = httpGet(
                     sb.toString(),
@@ -241,12 +283,173 @@ class LyricsProvider(
             plainRaw.lines().map { it.trim() }.filter { it.isNotEmpty() }
         } else emptyList()
         if (synced.isEmpty() && plain.isEmpty()) return null
-        return LyricsResult(
-            synced = synced,
-            plain = plain,
-            source = source.ifBlank { "Local File" },
-            hasWordSync = false,
+        return normalizeLyricsResult(
+            LyricsResult(
+                synced = synced,
+                plain = plain,
+                source = source.ifBlank { "Local File" },
+                hasWordSync = false,
+            ),
         )
+    }
+
+    /**
+     * Imports a user-selected .lrc or .ttml file for the active track, saves it to the
+     * persistent disk cache, and returns the parsed LyricsResult immediately.
+     */
+    fun importLocalFileForTrack(
+        track: TrackInfo,
+        rawContent: String,
+        fileName: String,
+    ): LyricsResult? {
+        val rawTitle = track.title.trim()
+        if (rawTitle.isBlank() || rawContent.isBlank()) return null
+        val trimmed = rawContent.trim()
+        val label = "Local (${fileName.substringAfterLast('/').take(22).ifBlank { "File" }})"
+
+        val parsed = when {
+            trimmed.contains("<tt", ignoreCase = true) ||
+                (trimmed.contains("<p", ignoreCase = true) && trimmed.contains("begin=", ignoreCase = true)) -> {
+                parseTtml(trimmed, label)
+            }
+            else -> {
+                val lrc = parseLrc(trimmed)
+                if (lrc.isNotEmpty()) {
+                    LyricsResult(synced = lrc, source = label, hasWordSync = false)
+                } else {
+                    val plain = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    if (plain.isNotEmpty()) LyricsResult(plain = plain, source = label) else null
+                }
+            }
+        } ?: return null
+
+        val normalized = normalizeLyricsResult(parsed)
+        val durBucket = if (track.durationMs > 0L) (track.durationMs / 5000L) else 0L
+        val cacheKey = "v2|${rawTitle.lowercase()}|${track.artist.trim().lowercase()}|$durBucket"
+        synchronized(cache) { cache[cacheKey] = normalized }
+        saveToDiskCache(cacheKey, normalized)
+        return normalized
+    }
+
+    private fun parseTtml(raw: String, source: String): LyricsResult? {
+        val pRegex = Regex(
+            """<p\b([^>]*)>(.*?)</p>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        val spanRegex = Regex(
+            """<span\b([^>]*)>(.*?)</span>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        val beginAttr = Regex("""begin\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val endAttr = Regex("""end\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val tagStrip = Regex("""<[^>]+>""")
+
+        val synced = mutableListOf<LyricLine>()
+        var anyWordSync = false
+
+        for (pm in pRegex.findAll(raw)) {
+            val attrs = pm.groupValues[1]
+            val inner = pm.groupValues[2]
+            val lineStart = beginAttr.find(attrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) } ?: continue
+            val lineEnd = endAttr.find(attrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) } ?: 0L
+
+            val spanMatches = spanRegex.findAll(inner).toList()
+            if (spanMatches.isNotEmpty()) {
+                val sb = StringBuilder()
+                val words = mutableListOf<LyricWord>()
+                for (sm in spanMatches) {
+                    val sAttrs = sm.groupValues[1]
+                    val ws = beginAttr.find(sAttrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) }
+                    val we = endAttr.find(sAttrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) }
+                    val wText = decodeHtmlEntities(sm.groupValues[2].replace(tagStrip, ""))
+                    if (wText.isEmpty()) continue
+                    if (ws != null) {
+                        val trimmedWord = wText.trim()
+                        if (trimmedWord.isNotEmpty()) {
+                            if (sb.isNotEmpty() && !sb.endsWith(" ") && !wText.startsWith(" ")) sb.append(' ')
+                            val cs = sb.length
+                            sb.append(trimmedWord)
+                            val ce = sb.length
+                            words.add(LyricWord(ws, we ?: (ws + 260L), cs, ce))
+                        }
+                    } else {
+                        sb.append(wText)
+                    }
+                }
+                val fullText = sb.toString().replace(Regex("""\s+"""), " ").trim()
+                if (fullText.isNotEmpty()) {
+                    if (words.isNotEmpty()) anyWordSync = true
+                    val effectiveEnd = if (lineEnd > lineStart) lineEnd else words.lastOrNull()?.endMs ?: 0L
+                    synced.add(
+                        LyricLine(
+                            timeMs = lineStart,
+                            endMs = effectiveEnd,
+                            text = fullText,
+                            words = words,
+                            romanized = LyricsTransliterator.romanizeIfNeeded(fullText),
+                        ),
+                    )
+                }
+            } else {
+                val text = decodeHtmlEntities(inner.replace(tagStrip, " "))
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                if (text.isNotEmpty()) {
+                    synced.add(
+                        LyricLine(
+                            timeMs = lineStart,
+                            endMs = lineEnd,
+                            text = text,
+                            romanized = LyricsTransliterator.romanizeIfNeeded(text),
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (synced.isEmpty()) return null
+        return LyricsResult(
+            synced = synced.sortedBy { it.timeMs },
+            source = source,
+            hasWordSync = anyWordSync,
+        )
+    }
+
+    private fun parseTtmlTimeMs(raw: String): Long? {
+        val s = raw.trim()
+        if (s.isEmpty()) return null
+        if (s.endsWith("ms", ignoreCase = true)) {
+            return s.dropLast(2).toDoubleOrNull()?.toLong()
+        }
+        if (s.endsWith("s", ignoreCase = true)) {
+            return s.dropLast(1).toDoubleOrNull()?.let { (it * 1000.0).toLong() }
+        }
+        val parts = s.split(":")
+        return when (parts.size) {
+            1 -> parts[0].toDoubleOrNull()?.let { (it * 1000.0).toLong() }
+            2 -> {
+                val m = parts[0].toLongOrNull() ?: return null
+                val sec = parts[1].toDoubleOrNull() ?: return null
+                m * 60_000L + (sec * 1000.0).toLong()
+            }
+            3 -> {
+                val h = parts[0].toLongOrNull() ?: return null
+                val m = parts[1].toLongOrNull() ?: return null
+                val sec = parts[2].toDoubleOrNull() ?: return null
+                h * 3_600_000L + m * 60_000L + (sec * 1000.0).toLong()
+            }
+            else -> null
+        }
+    }
+
+    private fun normalizeLyricsResult(res: LyricsResult): LyricsResult {
+        if (res.synced.isEmpty()) return res
+        val fixed = res.synced.map { line ->
+            val existingRom = line.romanized?.trim()?.takeIf { it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true) }
+            val consistentRom = existingRom ?: LyricsTransliterator.romanizeIfNeeded(line.text)
+            if (consistentRom == line.romanized) line else line.copy(romanized = consistentRom)
+        }
+        return res.copy(synced = fixed)
     }
 
     private fun diskCacheFile(cacheKey: String): File? {
@@ -264,6 +467,7 @@ class LyricsProvider(
             val obj = JSONObject(file.readText(Charsets.UTF_8))
             val source = obj.optString("source", "Offline Cache")
             val hasWordSync = obj.optBoolean("hasWordSync", false)
+            val isInstrumental = obj.optBoolean("isInstrumental", false)
 
             val synced = mutableListOf<LyricLine>()
             val syncedArr = obj.optJSONArray("synced")
@@ -312,6 +516,7 @@ class LyricsProvider(
                 plain = plain,
                 source = source,
                 hasWordSync = hasWordSync,
+                isInstrumental = isInstrumental,
             )
             if (res.isEmpty) null else res
         }.getOrNull()
@@ -324,6 +529,7 @@ class LyricsProvider(
             val obj = JSONObject()
                 .put("source", result.source)
                 .put("hasWordSync", result.hasWordSync)
+                .put("isInstrumental", result.isInstrumental)
 
             val syncedArr = JSONArray()
             for (line in result.synced) {
@@ -505,11 +711,12 @@ class LyricsProvider(
             if (normArtist.isNotBlank() && (eArtist.contains(normArtist) || normArtist.contains(eArtist))) score += 40
             if (durationSec > 0 && eDur > 0) {
                 val diff = abs(durationSec - eDur)
+                if (diff > 15) continue // Reject mismatched video/radio-edit durations
                 score += when {
-                    diff <= 3 -> 40
-                    diff <= 8 -> 20
-                    diff <= 15 -> 0
-                    else -> -40
+                    diff <= 2 -> 60
+                    diff <= 5 -> 30
+                    diff <= 10 -> 10
+                    else -> -20
                 }
             }
             if (score > bestScore) {
@@ -579,16 +786,21 @@ class LyricsProvider(
 
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
-            val hasSynced = !obj.optString("syncedLyrics", "").isNullOrBlank()
-            val hasPlain = !obj.optString("plainLyrics", "").isNullOrBlank()
-            if (!hasSynced && !hasPlain) continue
+            val hasSynced = !obj.optString("syncedLyrics", "").let { it.isBlank() || it == "null" }
+            val hasPlain = !obj.optString("plainLyrics", "").let { it.isBlank() || it == "null" }
+            val isInst = obj.optBoolean("instrumental", false)
+            if (!hasSynced && !hasPlain && !isInst) continue
 
             val tName = normalizeForCompare(obj.optString("trackName", ""))
             val aName = normalizeForCompare(obj.optString("artistName", ""))
             val dur = obj.optDouble("duration", -1.0).toInt()
 
             var score = 0
-            if (hasSynced) score += 120 else score += 20
+            score += when {
+                hasSynced -> 120
+                hasPlain -> 25
+                else -> 10 // instrumental flag
+            }
             if (tName == normTitle) score += 60
             else if (tName.contains(normTitle) || normTitle.contains(tName)) score += 30
             if (normArtist.isNotBlank()) {
@@ -596,11 +808,12 @@ class LyricsProvider(
             }
             if (durationSec > 0 && dur > 0) {
                 val diff = abs(durationSec - dur)
+                if (hasSynced && diff > 15) continue // Never return synced lyrics from a mismatched cut/remix
                 score += when {
-                    diff <= 3 -> 45
-                    diff <= 8 -> 20
-                    diff <= 15 -> 0
-                    else -> -40
+                    diff <= 2 -> 65
+                    diff <= 5 -> 35
+                    diff <= 10 -> 10
+                    else -> -25
                 }
             }
 
@@ -616,12 +829,83 @@ class LyricsProvider(
     private fun parseLrclibObject(obj: JSONObject): LyricsResult? {
         val syncedRaw = obj.optString("syncedLyrics", "").trim()
         val plainRaw = obj.optString("plainLyrics", "").trim()
+        val isInstrumental = obj.optBoolean("instrumental", false)
         val synced = if (syncedRaw.isNotEmpty() && syncedRaw != "null") parseLrc(syncedRaw) else emptyList()
         val plain = if (plainRaw.isNotEmpty() && plainRaw != "null") {
             plainRaw.lines().map { it.trim() }.filter { it.isNotEmpty() }
         } else emptyList()
-        if (synced.isEmpty() && plain.isEmpty()) return null
+        if (synced.isEmpty() && plain.isEmpty()) {
+            return if (isInstrumental) {
+                LyricsResult(source = "LRCLIB", isInstrumental = true)
+            } else null
+        }
         return LyricsResult(synced = synced, plain = plain, source = "LRCLIB", hasWordSync = false)
+    }
+
+    // -------------------------------------------------------------------------
+    // PROVIDER 4: KuGou + PetitLyrics (Fallback for J-Pop / C-Pop / Indie / Regional)
+    // -------------------------------------------------------------------------
+    private fun fetchKuGou(title: String, artist: String, durationSec: Int): LyricsResult? {
+        val keyword = if (artist.isNotBlank()) "$artist - $title" else title
+        val durMs = if (durationSec > 0) durationSec * 1000L else 0L
+        val searchUrl = buildString {
+            append("https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=").append(enc(keyword))
+            if (durMs > 0L) append("&duration=").append(durMs)
+        }
+        val searchBody = httpGet(searchUrl) ?: return null
+        val root = runCatching { JSONObject(searchBody) }.getOrNull() ?: return null
+        val candidates = root.optJSONArray("candidates") ?: return null
+        if (candidates.length() == 0) return null
+
+        val best = candidates.optJSONObject(0) ?: return null
+        val id = best.optString("id", "").trim()
+        val accesskey = best.optString("accesskey", "").trim()
+        if (id.isEmpty() || accesskey.isEmpty()) return null
+
+        val dlUrl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=${enc(id)}&accesskey=${enc(accesskey)}&fmt=lrc&charset=utf8"
+        val dlBody = httpGet(dlUrl) ?: return null
+        val dlObj = runCatching { JSONObject(dlBody) }.getOrNull() ?: return null
+        val b64 = dlObj.optString("content", "").trim()
+        if (b64.isEmpty()) return null
+        val decoded = runCatching {
+            String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull() ?: return null
+        val synced = parseLrc(decoded)
+        if (synced.isNotEmpty()) return LyricsResult(synced = synced, source = "KuGou", hasWordSync = false)
+        val plain = decoded.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("[") }
+        return if (plain.isNotEmpty()) LyricsResult(plain = plain, source = "KuGou") else null
+    }
+
+    private fun fetchPetitLyrics(title: String, artist: String): LyricsResult? {
+        val form = FormBody.Builder()
+            .add("clientAppId", "p1110417")
+            .add("lyricsType", "1")
+            .add("terminalType", "0")
+            .add("key_title", title)
+            .add("key_artist", artist)
+            .build()
+        val req = Request.Builder()
+            .url("https://p1.petitlyrics.com/api/GetPetitLyricsData.php")
+            .post(form)
+            .header("User-Agent", "Solenne/1.0")
+            .build()
+        val xml = runCatching {
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull() ?: return null
+
+        val b64Match = Regex("""<lyricsData>([^<]+)</lyricsData>""", RegexOption.IGNORE_CASE).find(xml)
+            ?: return null
+        val rawB64 = b64Match.groupValues[1].trim()
+        if (rawB64.isEmpty()) return null
+        val decoded = runCatching {
+            String(Base64.decode(rawB64, Base64.DEFAULT), Charsets.UTF_8)
+        }.getOrNull() ?: return null
+        val synced = parseLrc(decoded)
+        if (synced.isNotEmpty()) return LyricsResult(synced = synced, source = "PetitLyrics", hasWordSync = false)
+        val plain = decoded.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        return if (plain.isNotEmpty()) LyricsResult(plain = plain, source = "PetitLyrics") else null
     }
 
     private fun parseLrc(raw: String): List<LyricLine> {
@@ -726,18 +1010,66 @@ class LyricsProvider(
  * Returns null if the line is already Latin script so zero extra text is shown on English songs.
  */
 object LyricsTransliterator {
-    fun romanizeIfNeeded(input: String): String? {
-        var hasDevanagari = false
-        var hasHangul = false
-        var hasKana = false
+    private val icuTransliterator: Any? by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
+            }.getOrNull()
+        } else null
+    }
+
+    private fun hasNonLatinScript(input: String): Boolean {
         for (ch in input) {
-            when (ch.code) {
-                in 0x0900..0x097F -> hasDevanagari = true
-                in 0xAC00..0xD7A3 -> hasHangul = true
-                in 0x3040..0x30FF -> hasKana = true
+            val c = ch.code
+            if (c > 0x024F && ch !in "‘’“”—–…·•♪♫★☆♥♡") {
+                if (Character.isLetter(ch)) return true
             }
         }
-        if (!hasDevanagari && !hasHangul && !hasKana) return null
+        return false
+    }
+
+    private fun cleanRomanizedOutput(raw: String, original: String): String? {
+        val cleaned = raw
+            .replace(Regex("""\s+"""), " ")
+            .replace(Regex("""\s+([,.;!?])"""), "$1")
+            .trim()
+        if (cleaned.isEmpty() || cleaned.equals(original.trim(), ignoreCase = true)) return null
+        return cleaned
+    }
+
+    fun romanizeIfNeeded(input: String): String? {
+        if (input.isBlank() || !hasNonLatinScript(input)) return null
+
+        // Primary Morphe-grade path: Android ICU Any-Latin; Latin-ASCII (handles Kanji, Pinyin,
+        // Hangul, Kana, Devanagari, Gurmukhi, Bengali, Tamil, Telugu, Cyrillic, Arabic, Greek, Thai)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val tr = icuTransliterator as? android.icu.text.Transliterator
+            if (tr != null) {
+                val icuOut = runCatching { tr.transliterate(input) }.getOrNull()
+                if (!icuOut.isNullOrBlank()) {
+                    val cleaned = cleanRomanizedOutput(icuOut, input)
+                    if (cleaned != null && !hasNonLatinScript(cleaned)) {
+                        return cleaned
+                    }
+                }
+            }
+        }
+
+        // Offline fallback for API < 29 or partial ICU coverage
+        var hasFallbackScript = false
+        for (ch in input) {
+            when (ch.code) {
+                in 0x0900..0x097F,
+                in 0xAC00..0xD7A3,
+                in 0x3040..0x30FF,
+                in 0x0400..0x04FF,
+                in 0x0370..0x03FF -> {
+                    hasFallbackScript = true
+                    break
+                }
+            }
+        }
+        if (!hasFallbackScript) return null
 
         val sb = StringBuilder(input.length * 2)
         var i = 0
@@ -745,26 +1077,39 @@ object LyricsTransliterator {
             val ch = input[i]
             val code = ch.code
             when {
-                code in 0x0900..0x097F -> {
-                    val consumed = appendDevanagari(input, i, sb)
-                    i += consumed
-                }
-                code in 0xAC00..0xD7A3 -> {
-                    appendHangul(ch, sb)
-                    i++
-                }
-                code in 0x3040..0x30FF -> {
-                    val consumed = appendKana(input, i, sb)
-                    i += consumed
-                }
-                else -> {
-                    sb.append(ch)
-                    i++
-                }
+                code in 0x0900..0x097F -> i += appendDevanagari(input, i, sb)
+                code in 0xAC00..0xD7A3 -> { appendHangul(ch, sb); i++ }
+                code in 0x3040..0x30FF -> i += appendKana(input, i, sb)
+                code in 0x0400..0x04FF -> { appendCyrillic(ch, sb); i++ }
+                code in 0x0370..0x03FF -> { appendGreek(ch, sb); i++ }
+                else -> { sb.append(ch); i++ }
             }
         }
-        val out = sb.toString().replace(Regex("""\s+"""), " ").trim()
-        return if (out.isNotEmpty() && out != input) out else null
+        return cleanRomanizedOutput(sb.toString(), input)
+    }
+
+    private fun appendCyrillic(ch: Char, sb: StringBuilder) {
+        val mapped = when (ch.lowercaseChar()) {
+            'а' -> "a"; 'б' -> "b"; 'в' -> "v"; 'г' -> "g"; 'д' -> "d"; 'е' -> "e"; 'ё' -> "yo"
+            'ж' -> "zh"; 'з' -> "z"; 'и' -> "i"; 'й' -> "y"; 'к' -> "k"; 'л' -> "l"; 'м' -> "m"
+            'н' -> "n"; 'о' -> "o"; 'п' -> "p"; 'р' -> "r"; 'с' -> "s"; 'т' -> "t"; 'у' -> "u"
+            'ф' -> "f"; 'х' -> "kh"; 'ц' -> "ts"; 'ч' -> "ch"; 'ш' -> "sh"; 'щ' -> "shch"
+            'ъ' -> ""; 'ы' -> "y"; 'ь' -> ""; 'э' -> "e"; 'ю' -> "yu"; 'я' -> "ya"
+            'і' -> "i"; 'ї' -> "yi"; 'є' -> "ye"; 'ґ' -> "g"
+            else -> ch.toString()
+        }
+        sb.append(if (ch.isUpperCase() && mapped.isNotEmpty()) mapped.replaceFirstChar { it.uppercase() } else mapped)
+    }
+
+    private fun appendGreek(ch: Char, sb: StringBuilder) {
+        val mapped = when (ch.lowercaseChar()) {
+            'α', 'ά' -> "a"; 'β' -> "v"; 'γ' -> "g"; 'δ' -> "d"; 'ε', 'έ' -> "e"; 'ζ' -> "z"
+            'η', 'ή' -> "i"; 'θ' -> "th"; 'ι', 'ί', 'ϊ' -> "i"; 'κ' -> "k"; 'λ' -> "l"; 'μ' -> "m"
+            'ν' -> "n"; 'ξ' -> "x"; 'ο', 'ό' -> "o"; 'π' -> "p"; 'ρ' -> "r"; 'σ', 'ς' -> "s"
+            'τ' -> "t"; 'υ', 'ύ', 'ϋ' -> "y"; 'φ' -> "f"; 'χ' -> "ch"; 'ψ' -> "ps"; 'ω', 'ώ' -> "o"
+            else -> ch.toString()
+        }
+        sb.append(if (ch.isUpperCase() && mapped.isNotEmpty()) mapped.replaceFirstChar { it.uppercase() } else mapped)
     }
 
     private val devVowels = mapOf(
@@ -917,5 +1262,87 @@ object LyricsTransliterator {
         }
         kanaMap[h]?.let { sb.append(it) } ?: sb.append(s[idx])
         return 1
+    }
+}
+
+
+/**
+ * Persisted per-track lyrics sync offset store (filesDir/track_lyrics_offsets.json).
+ * Allows fine-tuning timing for individual songs without disturbing global lyricsOffsetMs.
+ */
+object TrackLyricsOffsetStore {
+    val versionState = mutableIntStateOf(0)
+
+    @Volatile
+    private var loaded = false
+    private val map = LinkedHashMap<String, Int>(64, 0.75f, true)
+
+    fun trackKey(track: TrackInfo?): String? {
+        val title = track?.title?.trim().orEmpty()
+        if (title.isBlank()) return null
+        return "${title.lowercase()}|${track?.artist?.trim().orEmpty().lowercase()}"
+    }
+
+    private fun ensureLoaded(context: Context) {
+        if (loaded) return
+        synchronized(map) {
+            if (loaded) return
+            val f = File(context.filesDir, "track_lyrics_offsets.json")
+            if (f.isFile) {
+                runCatching {
+                    val obj = JSONObject(f.readText(Charsets.UTF_8))
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        map[k] = obj.optInt(k, 0).coerceIn(-2000, 2000)
+                    }
+                }
+            }
+            loaded = true
+        }
+    }
+
+    private fun persist(context: Context) {
+        runCatching {
+            val obj = JSONObject()
+            synchronized(map) {
+                while (map.size > 500) {
+                    val firstKey = map.keys.firstOrNull() ?: break
+                    map.remove(firstKey)
+                }
+                for ((k, v) in map) obj.put(k, v)
+            }
+            File(context.filesDir, "track_lyrics_offsets.json").writeText(obj.toString(), Charsets.UTF_8)
+        }
+    }
+
+    fun getOverride(context: Context, track: TrackInfo?): Int? {
+        val key = trackKey(track) ?: return null
+        ensureLoaded(context)
+        return synchronized(map) { map[key] }
+    }
+
+    fun resolveOffsetMs(context: Context, track: TrackInfo?, globalOffsetMs: Int): Int {
+        return getOverride(context, track) ?: globalOffsetMs
+    }
+
+    fun setOverride(context: Context, track: TrackInfo?, offsetMs: Int) {
+        val key = trackKey(track) ?: return
+        ensureLoaded(context)
+        synchronized(map) {
+            map[key] = offsetMs.coerceIn(-2000, 2000)
+        }
+        persist(context)
+        versionState.intValue++
+    }
+
+    fun clearOverride(context: Context, track: TrackInfo?) {
+        val key = trackKey(track) ?: return
+        ensureLoaded(context)
+        val removed = synchronized(map) { map.remove(key) != null }
+        if (removed) {
+            persist(context)
+            versionState.intValue++
+        }
     }
 }

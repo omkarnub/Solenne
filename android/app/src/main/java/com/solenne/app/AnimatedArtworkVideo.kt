@@ -85,6 +85,8 @@ private class VideoPlayerHolder(private val file: File) {
     private var wantPlaying = true
     private var videoW = 0
     private var videoH = 0
+    private var lastTxKey = 0L
+    private var lastAppliedPlaying: Boolean? = null
 
     fun attach(
         textureView: TextureView,
@@ -122,6 +124,7 @@ private class VideoPlayerHolder(private val file: File) {
                 videoW = readyMp.videoWidth
                 videoH = readyMp.videoHeight
                 updateTransform(textureView, textureView.width.coerceAtLeast(viewW), textureView.height.coerceAtLeast(viewH))
+                lastAppliedPlaying = wantPlaying
                 if (wantPlaying) {
                     runCatching { readyMp.start() }
                 } else {
@@ -141,15 +144,18 @@ private class VideoPlayerHolder(private val file: File) {
     fun setPlaying(playing: Boolean) {
         wantPlaying = playing
         val mp = player ?: return
-        if (!prepared) return
+        if (!prepared || lastAppliedPlaying == playing) return
+        lastAppliedPlaying = playing
         runCatching {
-            if (playing && !mp.isPlaying) mp.start()
-            else if (!playing && mp.isPlaying) mp.pause()
+            if (playing) mp.start() else mp.pause()
         }
     }
 
     fun updateTransform(textureView: TextureView, viewW: Int, viewH: Int) {
         if (viewW <= 0 || viewH <= 0 || videoW <= 0 || videoH <= 0) return
+        val key = (viewW.toLong() shl 48) xor (viewH.toLong() shl 32) xor (videoW.toLong() shl 16) xor videoH.toLong()
+        if (key == lastTxKey) return
+        lastTxKey = key
         val viewRatio = viewW.toFloat() / viewH.toFloat()
         val videoRatio = videoW.toFloat() / videoH.toFloat()
         var scaleX = 1f
@@ -166,6 +172,8 @@ private class VideoPlayerHolder(private val file: File) {
 
     fun release() {
         prepared = false
+        lastTxKey = 0L
+        lastAppliedPlaying = null
         runCatching { player?.stop() }
         runCatching { player?.release() }
         player = null

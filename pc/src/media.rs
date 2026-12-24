@@ -14,6 +14,9 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as PlaybackStatus,
 };
 use windows::Storage::Streams::{Buffer, DataReader, InputStreamOptions};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible};
 
 const TAB_CLOSE_GRACE: Duration = Duration::from_millis(1800);
 
@@ -240,22 +243,200 @@ fn app_priority_score(app_id_lower: &str) -> i32 {
     10
 }
 
+fn is_browser_app_id(app_id_lower: &str) -> bool {
+    const BROWSERS: &[&str] = &[
+        "chrome", "msedge", "edge", "brave", "firefox", "opera",
+        "vivaldi", "arc", "zen", "waterfox", "chromium", "floorp", "librewolf",
+    ];
+    BROWSERS.iter().any(|k| app_id_lower.contains(k))
+}
+
+fn match_web_player_from_title(title_lower: &str) -> Option<&'static str> {
+    const WEB_PLAYERS: &[(&str, &str)] = &[
+        ("youtube music", "YouTube Music"),
+        ("music.youtube.com", "YouTube Music"),
+        ("spotify", "Spotify"),
+        ("apple music", "Apple Music"),
+        ("music.apple.com", "Apple Music"),
+        ("tidal", "TIDAL"),
+        ("deezer", "Deezer"),
+        ("amazon music", "Amazon Music"),
+        ("music.amazon", "Amazon Music"),
+        ("soundcloud", "SoundCloud"),
+        ("bandcamp", "Bandcamp"),
+        ("qobuz", "Qobuz"),
+        ("pandora", "Pandora"),
+        ("jiosaavn", "JioSaavn"),
+        ("saavn", "JioSaavn"),
+        ("gaana", "Gaana"),
+        ("wynk", "Wynk Music"),
+        ("hungama", "Hungama"),
+        ("anghami", "Anghami"),
+        ("qq music", "QQ Music"),
+        ("y.qq.com", "QQ Music"),
+        ("netease", "NetEase Music"),
+        ("music.163.com", "NetEase Music"),
+        ("网易云音乐", "NetEase Music"),
+        ("kugou", "KuGou"),
+        ("酷狗", "KuGou"),
+        ("kuwo", "KuWo"),
+        ("melon", "Melon"),
+        ("genie", "Genie"),
+        ("line music", "LINE Music"),
+        ("yandex music", "Yandex Music"),
+        ("яндекс музыка", "Yandex Music"),
+        ("vk music", "VK Music"),
+        ("zvuk", "Zvuk"),
+        ("plexamp", "Plexamp"),
+        ("plex", "Plex"),
+        ("jellyfin", "Jellyfin"),
+        ("navidrome", "Navidrome"),
+        ("mixcloud", "Mixcloud"),
+        ("audiomack", "Audiomack"),
+        ("boomplay", "Boomplay"),
+        ("iheartradio", "iHeartRadio"),
+        ("iheart", "iHeartRadio"),
+        ("tunein", "TuneIn"),
+        ("twitch", "Twitch"),
+        ("bilibili", "Bilibili"),
+        ("niconico", "Niconico"),
+        ("youtube", "YouTube"),
+    ];
+    for (needle, label) in WEB_PLAYERS {
+        if title_lower.contains(needle) {
+            return Some(*label);
+        }
+    }
+    None
+}
+
+fn detect_browser_web_player(track_title: &str, track_artist: &str) -> Option<String> {
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 || len > 512 {
+            return BOOL(1);
+        }
+        let mut buf = vec![0u16; (len as usize) + 1];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        if copied > 0 {
+            let text = String::from_utf16_lossy(&buf[..copied as usize]);
+            let titles = &mut *(lparam.0 as *mut Vec<String>);
+            titles.push(text);
+        }
+        BOOL(1)
+    }
+
+    let mut titles: Vec<String> = Vec::with_capacity(48);
+    unsafe {
+        let ptr = &mut titles as *mut Vec<String> as isize;
+        let _ = EnumWindows(Some(enum_proc), LPARAM(ptr));
+    }
+
+    let t_low = track_title.trim().to_lowercase();
+    let a_low = track_artist.trim().to_lowercase();
+    let mut fallback_match: Option<&'static str> = None;
+
+    for raw_win in &titles {
+        let w_low = raw_win.to_lowercase();
+        let Some(player) = match_web_player_from_title(&w_low) else {
+            continue;
+        };
+        if (!t_low.is_empty() && w_low.contains(&t_low))
+            || (!a_low.is_empty() && a_low.len() >= 3 && w_low.contains(&a_low))
+        {
+            return Some(player.to_string());
+        }
+        if fallback_match.is_none() || (fallback_match == Some("YouTube") && player != "YouTube") {
+            fallback_match = Some(player);
+        }
+    }
+    fallback_match.map(|s| s.to_string())
+}
+
 fn clean_app_label(raw: &str) -> String {
     let low = raw.to_lowercase();
-    if low.contains("spotify") { return "Spotify".into(); }
-    if low.contains("brave") { return "Brave".into(); }
-    if low.contains("chrome") { return "Chrome".into(); }
-    if low.contains("msedge") || low.contains("edge") { return "Edge".into(); }
-    if low.contains("firefox") { return "Firefox".into(); }
-    if low.contains("vlc") { return "VLC".into(); }
-    if low.contains("foobar") { return "foobar2000".into(); }
-    if low.contains("musicbee") { return "MusicBee".into(); }
-    if low.contains("applemusic") || low.contains("itunes") { return "Apple Music".into(); }
-    if low.contains("tidal") { return "TIDAL".into(); }
-    if low.contains("discord") { return "Discord".into(); }
+    const KNOWN_APPS: &[(&str, &str)] = &[
+        ("youtube music", "YouTube Music"),
+        ("youtubemusic", "YouTube Music"),
+        ("ytmdesktop", "YouTube Music"),
+        ("pear-desktop", "YouTube Music"),
+        ("spotify", "Spotify"),
+        ("applemusic", "Apple Music"),
+        ("apple music", "Apple Music"),
+        ("itunes", "Apple Music"),
+        ("cider", "Cider"),
+        ("tidal", "TIDAL"),
+        ("deezer", "Deezer"),
+        ("amazonmusic", "Amazon Music"),
+        ("amazon music", "Amazon Music"),
+        ("qobuz", "Qobuz"),
+        ("soundcloud", "SoundCloud"),
+        ("pandora", "Pandora"),
+        ("jiosaavn", "JioSaavn"),
+        ("gaana", "Gaana"),
+        ("wynk", "Wynk Music"),
+        ("anghami", "Anghami"),
+        ("cloudmusic", "NetEase Music"),
+        ("netease", "NetEase Music"),
+        ("qqmusic", "QQ Music"),
+        ("kugou", "KuGou"),
+        ("kuwo", "KuWo"),
+        ("melon", "Melon"),
+        ("yandex", "Yandex Music"),
+        ("vkmusic", "VK Music"),
+        ("plexamp", "Plexamp"),
+        ("plex", "Plex"),
+        ("jellyfin", "Jellyfin"),
+        ("foobar", "foobar2000"),
+        ("musicbee", "MusicBee"),
+        ("aimp", "AIMP"),
+        ("winamp", "Winamp"),
+        ("mediamonkey", "MediaMonkey"),
+        ("dopamine", "Dopamine"),
+        ("harmonoid", "Harmonoid"),
+        ("nuclear", "Nuclear"),
+        ("roon", "Roon"),
+        ("audirvana", "Audirvana"),
+        ("vlc", "VLC"),
+        ("potplayer", "PotPlayer"),
+        ("mpv", "mpv"),
+        ("mpc-hc", "MPC-HC"),
+        ("mpc-be", "MPC-BE"),
+        ("kodi", "Kodi"),
+        ("zune", "Media Player"),
+        ("media.player", "Media Player"),
+        ("discord", "Discord"),
+        ("brave", "Brave"),
+        ("chrome", "Chrome"),
+        ("msedge", "Edge"),
+        ("edge", "Edge"),
+        ("firefox", "Firefox"),
+        ("opera", "Opera"),
+        ("vivaldi", "Vivaldi"),
+        ("arc", "Arc"),
+        ("zen", "Zen"),
+    ];
+    for (needle, label) in KNOWN_APPS {
+        if low.contains(needle) {
+            return (*label).into();
+        }
+    }
     let base = raw.trim_end_matches(".exe").rsplit('!').next().unwrap_or(raw);
     let short = base.rsplit('.').next().unwrap_or(base);
-    if short.is_empty() { "Media App".into() } else { short.chars().take(22).collect() }
+    if short.is_empty() { "Media Player".into() } else { short.chars().take(22).collect() }
+}
+
+fn resolve_worldwide_source_label(raw_app_id: &str, title: &str, artist: &str) -> String {
+    let low = raw_app_id.to_lowercase();
+    if is_browser_app_id(&low) {
+        if let Some(web_player) = detect_browser_web_player(title, artist) {
+            return web_player;
+        }
+    }
+    clean_app_label(raw_app_id)
 }
 
 fn is_app_ignored(app_id_lower: &str, ignored: &[String]) -> bool {
@@ -502,10 +683,11 @@ fn read_track_and_thumb(session: &MediaSession) -> Option<(ServerMessage, Option
         .map(|d| (d.Duration / 10_000).max(0) as u64)
         .unwrap_or(0);
 
-    let source = session
+    let raw_source = session
         .SourceAppUserModelId()
         .map(|s| s.to_string_lossy())
         .unwrap_or_else(|_| "Unknown".to_string());
+    let source = resolve_worldwide_source_label(&raw_source, &title, &artist);
 
     let id = make_track_id(&title, &artist, &album);
     let track_msg = ServerMessage::Track {

@@ -6,6 +6,7 @@
   <title>Solenne Face Studio</title>
   <link rel="stylesheet" href="css/studio.css" />
   <link rel="stylesheet" href="studio-wizard.css" />
+  <link rel="stylesheet" href="solenne-inline-slider.css" />
 </head>
 <body class="wz-body">
   <!-- Minimal Top Header + 5-Step Guided Bar -->
@@ -42,8 +43,8 @@
         <div id="wzScreen" class="wz-screen">
           <div id="wzBgStage" class="bg-stage">
             <iframe id="wzBgIframe" class="bg-iframe" sandbox="allow-scripts" title="Background Preview"></iframe>
-            <img id="wzBgImg" class="bg-media hidden" alt="" />
-            <video id="wzBgVideo" class="bg-media hidden" autoplay loop muted playsinline></video>
+            <img id="bgImageMedia" class="bg-media hidden" alt="" draggable="false" />
+            <video id="bgVideoMedia" class="bg-media hidden" autoplay loop muted playsinline></video>
             <div class="bg-ov bg-ov-warmth"></div>
             <div class="bg-ov bg-ov-dim"></div>
             <div class="bg-ov bg-ov-tint"></div>
@@ -196,7 +197,6 @@
             <button class="wz-wcard" data-w="weather:telemetry" type="button"><b>Weather Pro</b><span>Temp, H/L, hum, wind</span></button>
             <button class="wz-wcard" data-w="battery:rings" type="button"><b>Battery Rings</b><span>Pure white Apple style</span></button>
             <button class="wz-wcard" data-w="pc_telemetry:rings" type="button"><b>PC Rings</b><span>CPU, GPU &amp; RAM icons</span></button>
-            <button class="wz-wcard" data-w="music:vinyl" type="button"><b>Now Playing</b><span>Minimal vinyl &amp; track</span></button>
           </div>
 
           <div id="wzWidgetPos">
@@ -251,5 +251,6 @@
   <script src="js/widgets.js"></script>
   <script src="js/background.js"></script>
   <script src="studio-wizard.js"></script>
+  <script src="solenne-inline-slider.js"></script>
 </body>
 </html>

@@ -444,11 +444,17 @@
       if (isSliderAction(btn.action)) {
         const isHoriz = cs > rs;
         el.classList.add("is-slider", isHoriz ? "slider-horiz" : "slider-vert");
-        const pct = btn.action === "widget_volume" ? liveVolumePct : liveBrightPct;
-        const fillStyle = isHoriz ? `width:${pct}%` : `height:${pct}%`;
+        const pct = Math.max(0, Math.min(100, btn.action === "widget_volume" ? liveVolumePct : liveBrightPct));
+        const fillStyle = isHoriz ? `width:calc(${pct}% - 4px)` : `height:calc(${pct}% - 4px)`;
+        const handleStyle = isHoriz
+          ? `left:clamp(8px, calc(${pct}% - 6px), calc(100% - 12px))`
+          : `bottom:clamp(8px, calc(${pct}% - 6px), calc(100% - 12px))`;
+        const dotsMarkup = Array.from({ length: 10 }, () => `<span class="ds-slider-dot"></span>`).join("");
         el.innerHTML = `
           <div class="ds-slider-track">
             <div class="ds-slider-fill" style="${fillStyle}"></div>
+            <div class="ds-slider-dots" aria-hidden="true">${dotsMarkup}</div>
+            <div class="ds-slider-handle" style="${handleStyle}" aria-hidden="true"></div>
             <div class="ds-slider-content">
               <div class="ds-slider-meta">
                 ${svgIcon(btn.icon)}

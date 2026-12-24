@@ -2536,6 +2536,7 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
     if (hay.includes("weather")) return "Weather";
     if (hay.includes("ink ridges") || hay.includes("ink_ridges")) return "Random";
     if (CYCLE_24H_KEYWORDS.some((k) => hay.includes(k))) return "24h Cycle";
+    if (p.custom || String(p.id || "").startsWith("wz_")) return "Custom";
     return "";
   }
 
@@ -2590,12 +2591,31 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
       const badge = badgeFor(p);
       const layers = (p.layouts?.portrait?.layers || []).length;
 
+      const isCustom = !!(p.custom || String(p.id || "").startsWith("wz_"));
       const wrap = document.createElement("div");
       wrap.className = "face-thumb-wrap";
       const chk = document.createElement("span");
       chk.className = "face-check";
       chk.textContent = "✓";
       wrap.appendChild(chk);
+      if (isCustom) {
+        const delBtn = document.createElement("span");
+        delBtn.className = "face-del-btn";
+        delBtn.title = "Delete custom face";
+        delBtn.textContent = "×";
+        delBtn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          try {
+            await window.__TAURI__?.core?.invoke("delete_custom_face", { id: p.id });
+            selectedIds.delete(p.id);
+            allPresets = allPresets.filter((x) => x.id !== p.id);
+            render();
+          } catch (err) {
+            console.error("[Solenne] Failed to delete custom face:", err);
+          }
+        });
+        wrap.appendChild(delBtn);
+      }
       if (p.thumbnailDataUrl) {
         const img = document.createElement("img");
         img.className = "face-thumb";
@@ -2648,7 +2668,21 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
     } catch (_) {}
     const userSaved = await readIdbPresets();
     userSaved.forEach((p) => { if (p?.id) map.set(p.id, p); });
-    allPresets = Array.from(map.values()).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    try {
+      const rawCustom = await window.__TAURI__?.core?.invoke("list_custom_faces_meta");
+      if (rawCustom) {
+        const diskCustom = JSON.parse(rawCustom);
+        if (Array.isArray(diskCustom)) {
+          diskCustom.forEach((p) => { if (p?.id) map.set(p.id, p); });
+        }
+      }
+    } catch (_) {}
+    allPresets = Array.from(map.values()).sort((a, b) => {
+      const aCust = a.custom || String(a.id || "").startsWith("wz_") ? 0 : 1;
+      const bCust = b.custom || String(b.id || "").startsWith("wz_") ? 0 : 1;
+      if (aCust !== bCust) return aCust - bCust;
+      return (a.name || "").localeCompare(b.name || "");
+    });
     render();
   }
 
@@ -2682,22 +2716,42 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
       const label = p.stage || (p.total > 0 ? `Sending ${p.current} / ${p.total}…` : "Pushing…");
       setPushProgress(p.pct ?? 0, label, true);
     }).catch(() => {});
+    window.__TAURI__.event.listen("custom-faces-updated", () => {
+      loadFacesGallery();
+    }).catch(() => {});
   }
+  window.addEventListener("focus", () => {
+    const clockView = document.getElementById("view-clock");
+    if (clockView && !clockView.hidden && clockView.classList.contains("active")) {
+      loadFacesGallery();
+    }
+  });
 
   pushBtn?.addEventListener("click", async () => {
+    // Hydrate full payloads only for selected _metaOnly custom faces right before pushing
+    const selectedRaw = allPresets.filter((p) => selectedIds.has(p.id));
+    if (!selectedRaw.length) return;
+    const metaOnlyIds = selectedRaw.filter((p) => p._metaOnly).map((p) => p.id);
+    const fullById = new Map();
+    if (metaOnlyIds.length && window.__TAURI__?.core?.invoke) {
+      try {
+        const rawFull = await window.__TAURI__.core.invoke("get_custom_faces_by_ids", { ids: metaOnlyIds });
+        const parsed = JSON.parse(rawFull || "[]");
+        if (Array.isArray(parsed)) parsed.forEach((f) => { if (f?.id) fullById.set(f.id, f); });
+      } catch (_) {}
+    }
     // Strip unused base64 thumbnails before sending to phone (9.2 MB -> ~350 KB: instant, zero crash/hang!)
-    const chosen = allPresets
-      .filter((p) => selectedIds.has(p.id))
-      .map((p) => {
-        const { thumbnailDataUrl, thumbnailLandscapeDataUrl, ...slim } = p;
-        return {
-          ...slim,
-          id: p.id,
-          name: p.name || "Untitled Face",
-          badge: badgeFor(p),
-          backgroundFile: p.background?.entryFile || p.background?.entryPath || "",
-        };
-      });
+    const chosen = selectedRaw.map((p) => {
+      const full = fullById.get(p.id) || p;
+      const { thumbnailDataUrl, thumbnailLandscapeDataUrl, _metaOnly, ...slim } = full;
+      return {
+        ...slim,
+        id: full.id,
+        name: full.name || "Untitled Face",
+        badge: badgeFor(full),
+        backgroundFile: full.background?.entryFile || full.background?.entryPath || "",
+      };
+    });
     if (!chosen.length) return;
     pushBtn.textContent = "Pushing...";
     pushBtn.disabled = true;

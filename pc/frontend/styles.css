@@ -3029,7 +3029,7 @@ body {
   text-overflow: ellipsis;
 }
 
-/* Unified Single-Track Slider Tile */
+/* Unified Inline-Slider Tile (pure white fill + dots + parting handle) */
 .ds-tile.is-slider {
   padding: 0;
   display: block;
@@ -3042,26 +3042,75 @@ body {
   overflow: hidden;
   border-radius: 12px;
   background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .ds-slider-fill {
   position: absolute;
   background: #f5f5f7;
+  border-radius: 10px;
   pointer-events: none;
 }
 
 .ds-tile.slider-vert .ds-slider-fill {
-  left: 0;
-  right: 0;
-  bottom: 0;
-  width: 100%;
+  left: 2px;
+  right: 2px;
+  bottom: 2px;
+  min-height: 0;
 }
 
 .ds-tile.slider-horiz .ds-slider-fill {
-  top: 0;
-  bottom: 0;
-  left: 0;
-  height: 100%;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  min-width: 0;
+}
+
+.ds-slider-dots {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.ds-tile.slider-vert .ds-slider-dots {
+  flex-direction: column;
+  padding: 12px 0;
+}
+
+.ds-slider-dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.25);
+  mix-blend-mode: difference;
+  flex-shrink: 0;
+}
+
+.ds-slider-handle {
+  position: absolute;
+  background: #0a0a0c;
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ds-tile.slider-horiz .ds-slider-handle {
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 22px;
+}
+
+.ds-tile.slider-vert .ds-slider-handle {
+  left: 50%;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 4px;
 }
 
 .ds-slider-content {
@@ -3074,6 +3123,7 @@ body {
   pointer-events: none;
   color: #ffffff;
   mix-blend-mode: difference;
+  z-index: 3;
 }
 
 .ds-tile.slider-vert .ds-slider-content {
@@ -3632,4 +3682,31 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* Subtle delete button on custom face cards */
+.face-del-btn {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 10, 14, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(245, 245, 247, 0.82);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
+  z-index: 4;
+}
+.face-card:hover .face-del-btn {
+  opacity: 1;
+}
+.face-del-btn:hover {
+  background: #f5f5f7;
+  color: #0a0a0c;
 }

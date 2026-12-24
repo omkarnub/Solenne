@@ -309,8 +309,8 @@ SFM.Background = (() => {
     currentHiddenSelectors = bgConfig.hiddenSelectors || [];
     currentPlayback = bgConfig.playback || { paused: false, speed: 1 };
 
-    const imgEl = document.getElementById("bgImageMedia");
-    const vidEl = document.getElementById("bgVideoMedia");
+    const imgEl = document.getElementById("bgImageMedia") || document.getElementById("wzBgImg");
+    const vidEl = document.getElementById("bgVideoMedia") || document.getElementById("wzBgVideo");
     const hideMedia = () => {
       if (imgEl) { imgEl.classList.add("hidden"); imgEl.removeAttribute("src"); }
       if (vidEl) { vidEl.classList.add("hidden"); vidEl.pause(); vidEl.removeAttribute("src"); }
@@ -384,7 +384,7 @@ SFM.Background = (() => {
     iframeEl.style.objectFit = t.fit || "cover";
     iframeEl.classList.toggle("bg-fit-contain", t.fit === "contain");
 
-    ["bgImageMedia", "bgVideoMedia"].forEach((mid) => {
+    ["bgImageMedia", "bgVideoMedia", "wzBgImg", "wzBgVideo"].forEach((mid) => {
       const m = document.getElementById(mid);
       if (!m) return;
       m.style.transform = iframeEl.style.transform;
@@ -402,7 +402,7 @@ SFM.Background = (() => {
     if (a.sepia > 0) filterParts.push(`sepia(${a.sepia}%)`);
     const filterStr = filterParts.length ? filterParts.join(" ") : "none";
     iframeEl.style.filter = filterStr;
-    ["bgImageMedia", "bgVideoMedia"].forEach((mid) => {
+    ["bgImageMedia", "bgVideoMedia", "wzBgImg", "wzBgVideo"].forEach((mid) => {
       const m = document.getElementById(mid);
       if (m) m.style.filter = filterStr;
     });

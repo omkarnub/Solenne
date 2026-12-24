@@ -1385,47 +1385,258 @@ async fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<
     spawn_or_focus_face_studio(&app, &theme, tint)
 }
 
-#[tauri::command]
-fn minimize_face_studio(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("face-studio") {
-        let _ = w.minimize();
-    }
+
+fn custom_faces_path() -> std::path::PathBuf {
+    SecurityState::data_dir().join("custom_faces.json")
 }
 
-#[tauri::command]
-fn toggle_maximize_face_studio(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("face-studio") {
-        if w.is_maximized().unwrap_or(false) {
-            let _ = w.unmaximize();
-        } else {
-            let _ = w.maximize();
-        }
-    }
+fn read_custom_faces_vec() -> Vec<serde_json::Value> {
+    let path = custom_faces_path();
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
+        .unwrap_or_default()
 }
 
-#[tauri::command]
-fn close_face_studio(app: AppHandle) {
-    // Destroy the WebView2 window completely so it uses 0 RAM / 0 CPU when closed.
-    if let Some(w) = app.get_webview_window("face-studio") {
-        let _ = w.close();
-    }
-}
-
-#[tauri::command]
-fn save_face_studio_draft(json: String) -> Result<(), String> {
+fn write_custom_faces_vec(list: &[serde_json::Value]) -> Result<(), String> {
     let dir = SecurityState::data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
-    let path = dir.join("face_studio_draft.json");
-    std::fs::write(&path, json).map_err(|e| format!("Failed to save Face Studio draft: {e}"))
+    let json = serde_json::to_string(list).map_err(|e| format!("Failed to serialize custom faces: {e}"))?;
+    std::fs::write(custom_faces_path(), json).map_err(|e| format!("Failed to save custom faces: {e}"))
+}
+
+fn upsert_custom_face_on_disk(face_json: &str) -> Result<serde_json::Value, String> {
+    let face: serde_json::Value =
+        serde_json::from_str(face_json).map_err(|e| format!("Invalid face JSON: {e}"))?;
+    let id = face
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut list = read_custom_faces_vec();
+    if !id.is_empty() {
+        list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+    }
+    list.insert(0, face.clone());
+    write_custom_faces_vec(&list)?;
+    Ok(face)
+}
+
+fn delete_custom_face_on_disk(id: &str) -> Result<(), String> {
+    let mut list = read_custom_faces_vec();
+    list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id));
+    write_custom_faces_vec(&list)
 }
 
 #[tauri::command]
-fn load_face_studio_draft() -> Result<String, String> {
-    let path = SecurityState::data_dir().join("face_studio_draft.json");
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => Ok(raw),
-        Err(_) => Ok(String::new()),
+fn list_custom_faces() -> Result<String, String> {
+    let list = read_custom_faces_vec();
+    serde_json::to_string(&list).map_err(|e| e.to_string())
+}
+
+/// Lightweight gallery list: strips multi-megabyte full-res background dataUrls/files
+/// so opening the PC Faces tab stays instant while keeping thumbnails and metadata intact.
+#[tauri::command]
+fn list_custom_faces_meta() -> Result<String, String> {
+    let mut list = read_custom_faces_vec();
+    for item in &mut list {
+        if let Some(bg) = item.get_mut("background").and_then(|v| v.as_object_mut()) {
+            bg.remove("dataUrl");
+            bg.remove("files");
+        }
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("_metaOnly".to_string(), serde_json::Value::Bool(true));
+        }
     }
+    serde_json::to_string(&list).map_err(|e| e.to_string())
+}
+
+/// Loads full custom face payloads only for the selected IDs right before pushing to phone.
+#[tauri::command]
+fn get_custom_faces_by_ids(ids: Vec<String>) -> Result<String, String> {
+    let wanted: std::collections::HashSet<String> = ids.into_iter().collect();
+    let list: Vec<serde_json::Value> = read_custom_faces_vec()
+        .into_iter()
+        .filter(|item| {
+            item.get("id")
+                .and_then(|v| v.as_str())
+                .map(|id| wanted.contains(id))
+                .unwrap_or(false)
+        })
+        .collect();
+    serde_json::to_string(&list).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_custom_face(app: AppHandle, face_json: String) -> Result<(), String> {
+    let _ = upsert_custom_face_on_disk(&face_json)?;
+    let _ = app.emit("custom-faces-updated", serde_json::json!({}));
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_custom_face(app: AppHandle, id: String) -> Result<(), String> {
+    delete_custom_face_on_disk(&id)?;
+    let _ = app.emit("custom-faces-updated", serde_json::json!({}));
+    Ok(())
+}
+
+fn broadcast_faces_payload(
+    app: &AppHandle,
+    broadcast_tx: &broadcast::Sender<ServerMessage>,
+    logs: &Arc<StdRwLock<Vec<LogEntry>>>,
+    faces_json: &str,
+) -> usize {
+    let dir = SecurityState::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("faces_deck.json"), faces_json);
+    let count = serde_json::from_str::<Vec<serde_json::Value>>(faces_json)
+        .map(|v| v.len())
+        .unwrap_or(0);
+    let msgs = crate::protocol::build_faces_deck_messages(faces_json);
+    let total = msgs.len().max(1);
+    let mut receivers = 0usize;
+    for (idx, msg) in msgs.into_iter().enumerate() {
+        receivers = receivers.max(broadcast_tx.send(msg).unwrap_or(0));
+        let current = idx + 1;
+        let pct = ((current * 100) / total).min(100);
+        let stage = if current == total {
+            format!("Finalizing {count} face(s)…")
+        } else {
+            format!("Sending chunk {current} / {total}…")
+        };
+        let _ = app.emit(
+            "faces-push-progress",
+            serde_json::json!({
+                "current": current,
+                "total": total,
+                "pct": pct,
+                "stage": stage
+            }),
+        );
+    }
+    push_log(
+        logs,
+        "info",
+        format!("Pushed {count} face preset(s) to {receivers} connected phone(s)"),
+    );
+    receivers
+}
+
+fn spawn_face_studio_bridge(
+    app: AppHandle,
+    broadcast_tx: broadcast::Sender<ServerMessage>,
+    logs: Arc<StdRwLock<Vec<LogEntry>>>,
+) {
+    tauri::async_runtime::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:9444").await {
+            Ok(l) => {
+                push_log(&logs, "info", "Face Studio bridge listening on http://127.0.0.1:9444");
+                l
+            }
+            Err(e) => {
+                push_log(&logs, "warn", format!("Face Studio bridge could not bind :9444: {e}"));
+                return;
+            }
+        };
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let app_c = app.clone();
+            let bcast_c = broadcast_tx.clone();
+            let logs_c = logs.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut buf = Vec::<u8>::with_capacity(8192);
+                let mut tmp = [0u8; 8192];
+                let mut header_end: Option<usize> = None;
+                let mut content_len: usize = 0;
+
+                loop {
+                    let n = match stream.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == [b'\r', b'\n', b'\r', b'\n']) {
+                            header_end = Some(pos + 4);
+                            let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr_str.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        if buf.len() >= he + content_len {
+                            break;
+                        }
+                    }
+                    if buf.len() > 24 * 1024 * 1024 {
+                        break;
+                    }
+                }
+
+                let Some(he) = header_end else { return; };
+                let hdr_str = String::from_utf8_lossy(&buf[..he]);
+                let mut req_line = hdr_str.lines().next().unwrap_or("").split_whitespace();
+                let method = req_line.next().unwrap_or("");
+                let raw_path = req_line.next().unwrap_or("/");
+                let path = raw_path.split('?').next().unwrap_or("/");
+                let body_bytes = &buf[he..buf.len().min(he + content_len)];
+                let body_str = String::from_utf8_lossy(body_bytes);
+
+                let (status, resp_body) = match (method, path) {
+                    ("OPTIONS", _) => ("200 OK", String::new()),
+                    ("GET", "/api/custom-faces") => {
+                        let list = read_custom_faces_vec();
+                        ("200 OK", serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()))
+                    }
+                    ("POST", "/api/custom-faces") => match upsert_custom_face_on_disk(&body_str) {
+                        Ok(_) => {
+                            let _ = app_c.emit("custom-faces-updated", serde_json::json!({}));
+                            ("200 OK", r#"{"ok":true}"#.to_string())
+                        }
+                        Err(e) => ("400 Bad Request", serde_json::json!({"ok":false,"error":e}).to_string()),
+                    },
+                    ("POST", "/api/push-face") => match upsert_custom_face_on_disk(&body_str) {
+                        Ok(face) => {
+                            let _ = app_c.emit("custom-faces-updated", serde_json::json!({}));
+                            let arr_json = serde_json::to_string(&vec![face]).unwrap_or_else(|_| "[]".into());
+                            let receivers = broadcast_faces_payload(&app_c, &bcast_c, &logs_c, &arr_json);
+                            ("200 OK", serde_json::json!({"ok":true,"receivers":receivers}).to_string())
+                        }
+                        Err(e) => ("400 Bad Request", serde_json::json!({"ok":false,"error":e}).to_string()),
+                    },
+                    ("DELETE", p) if p.starts_with("/api/custom-faces/") => {
+                        let id = p.trim_start_matches("/api/custom-faces/");
+                        match delete_custom_face_on_disk(id) {
+                            Ok(_) => {
+                                let _ = app_c.emit("custom-faces-updated", serde_json::json!({}));
+                                ("200 OK", r#"{"ok":true}"#.to_string())
+                            }
+                            Err(e) => ("500 Internal Server Error", serde_json::json!({"ok":false,"error":e}).to_string()),
+                        }
+                    }
+                    _ => ("404 Not Found", r#"{"error":"not found"}"#.to_string()),
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_body.len(),
+                    resp_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.flush().await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
 }
 
 #[tauri::command]
@@ -2085,6 +2296,9 @@ fn main() {
                 _mdns: mdns_daemon,
             });
 
+            // 0. Face Studio local loopback bridge (127.0.0.1:9444)
+            spawn_face_studio_bridge(app_handle.clone(), broadcast_tx.clone(), logs.clone());
+
             // 1. Event bridge
             {
                 let bcast_clone = broadcast_tx.clone();
@@ -2260,11 +2474,11 @@ fn main() {
             toggle_maximize_window,
             close_or_hide_window,
             open_face_studio,
-            minimize_face_studio,
-            toggle_maximize_face_studio,
-            close_face_studio,
-            save_face_studio_draft,
-            load_face_studio_draft,
+            list_custom_faces,
+            list_custom_faces_meta,
+            get_custom_faces_by_ids,
+            save_custom_face,
+            delete_custom_face,
             push_faces_to_phone,
         ])
         .run(tauri::generate_context!())

@@ -53,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.TransformOrigin
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -2445,21 +2447,133 @@ internal data class KineticFontSpec(
 )
 
 internal val SOLENNE_KINETIC_FONTS: List<KineticFontSpec> by lazy {
+    val poppinsFamily = FontFamily(
+        Font(R.font.typo_poppins_bold, FontWeight.Normal),
+        Font(R.font.typo_poppins_bold, FontWeight.Medium),
+        Font(R.font.typo_poppins_bold, FontWeight.SemiBold),
+        Font(R.font.typo_poppins_bold, FontWeight.Bold),
+        Font(R.font.typo_poppins_black, FontWeight.ExtraBold),
+        Font(R.font.typo_poppins_black, FontWeight.Black),
+        Font(R.font.typo_poppins_bold_italic, FontWeight.Bold, FontStyle.Italic),
+    )
     listOf(
-        KineticFontSpec("audex", "Audex", FontFamily(Font(R.font.kinetic_audex)), preserveCase = false, scaleBoost = 1.02f, supportsDigits = true),
-        KineticFontSpec("audex_italic", "Audex Italic", FontFamily(Font(R.font.kinetic_audex_italic)), preserveCase = false, scaleBoost = 1.02f, supportsDigits = true),
-        KineticFontSpec("crustaceans", "Signature", FontFamily(Font(R.font.kinetic_crustaceans_signature)), preserveCase = true, scaleBoost = 1.24f, supportsDigits = true),
-        KineticFontSpec("eroded", "Eroded", FontFamily(Font(R.font.kinetic_eroded)), preserveCase = false, scaleBoost = 1.08f, supportsDigits = true),
-        KineticFontSpec("fast_blaze", "Fast Blaze", FontFamily(Font(R.font.kinetic_fast_blaze)), preserveCase = false, scaleBoost = 1.06f, supportsDigits = true),
-        KineticFontSpec("fighter_attack", "Fighter", FontFamily(Font(R.font.kinetic_fighter_attack)), preserveCase = false, scaleBoost = 1.08f, supportsDigits = true),
-        KineticFontSpec("imprint", "Imprint", FontFamily(Font(R.font.kinetic_imprint)), preserveCase = false, scaleBoost = 1.04f, supportsDigits = true),
-        KineticFontSpec("jogrunge", "Jogrunge", FontFamily(Font(R.font.kinetic_jogrunge)), preserveCase = false, scaleBoost = 1.08f, supportsDigits = true),
-        KineticFontSpec("moliga", "Moliga", FontFamily(Font(R.font.kinetic_moliga)), preserveCase = false, scaleBoost = 1.04f, supportsDigits = false),
-        KineticFontSpec("pointer", "Pointer", FontFamily(Font(R.font.kinetic_pointer)), preserveCase = false, scaleBoost = 1.04f, supportsDigits = true),
-        KineticFontSpec("punk_kid", "Punk Kid", FontFamily(Font(R.font.kinetic_punk_kid)), preserveCase = false, scaleBoost = 1.06f, supportsDigits = true),
-        KineticFontSpec("thunky", "Thunky", FontFamily(Font(R.font.kinetic_thunky)), preserveCase = false, scaleBoost = 1.04f, supportsDigits = false),
+        KineticFontSpec("poppins", "Poppins", poppinsFamily, preserveCase = false, scaleBoost = 1.00f, supportsDigits = true),
+        KineticFontSpec("one_up", "1up", FontFamily(Font(R.font.typo_1up)), preserveCase = false, scaleBoost = 1.04f, supportsDigits = true),
+        KineticFontSpec("just_another_hand", "Just Another Hand", FontFamily(Font(R.font.typo_just_another_hand)), preserveCase = true, scaleBoost = 1.22f, supportsDigits = true),
+        KineticFontSpec("losing_grip", "Losing Grip", FontFamily(Font(R.font.typo_losing_grip)), preserveCase = false, scaleBoost = 1.08f, supportsDigits = true),
+        KineticFontSpec("opera_lyrics_smooth", "Opera Lyrics", FontFamily(Font(R.font.typo_opera_lyrics_smooth)), preserveCase = true, scaleBoost = 1.16f, supportsDigits = true),
+        KineticFontSpec("victory_striker", "Victory Striker", FontFamily(Font(R.font.typo_victory_striker_sans)), preserveCase = false, scaleBoost = 1.08f, supportsDigits = true),
+        KineticFontSpec("milker", "Milker", FontFamily(Font(R.font.typo_milker)), preserveCase = false, scaleBoost = 1.04f, supportsDigits = true),
+        KineticFontSpec("chopin_script", "Chopin Script", FontFamily(Font(R.font.typo_chopin_script)), preserveCase = true, scaleBoost = 1.26f, supportsDigits = true),
         KineticFontSpec("sans", "System", FontFamily.SansSerif, preserveCase = false, scaleBoost = 1.0f, supportsDigits = true),
     )
+}
+
+// ── Layout 4 Typography Dingbat / Ornament Packs ──
+// Rock Star + Music TFB render tastefully between general lyrics;
+// MJ The King of Pop is a special easter egg ONLY on Michael Jackson tracks.
+
+internal data class TypoOrnamentPack(
+    val id: String,
+    val family: FontFamily,
+    val glyphs: String,
+    val scaleBoost: Float = 1.0f,
+)
+
+private val SOLENNE_GENERAL_ORNAMENTS: List<TypoOrnamentPack> by lazy {
+    listOf(
+        TypoOrnamentPack(
+            id = "rock_star",
+            family = FontFamily(Font(R.font.typo_ornament_rock_star)),
+            glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+            scaleBoost = 1.04f,
+        ),
+        TypoOrnamentPack(
+            id = "rstar",
+            family = FontFamily(Font(R.font.typo_ornament_rstar)),
+            glyphs = "ABCDEFGHIJKLMNabcdefghijklmn",
+            scaleBoost = 1.02f,
+        ),
+        TypoOrnamentPack(
+            id = "music_tfb",
+            family = FontFamily(Font(R.font.typo_ornament_music_tfb)),
+            glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+            scaleBoost = 1.06f,
+        ),
+    )
+}
+
+private val SOLENNE_MJ_ORNAMENT: TypoOrnamentPack by lazy {
+    TypoOrnamentPack(
+        id = "mj_king_of_pop",
+        family = FontFamily(Font(R.font.typo_ornament_mj)),
+        glyphs = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+        scaleBoost = 1.18f,
+    )
+}
+
+internal fun isMichaelJacksonTrack(artist: String, title: String): Boolean {
+    val a = artist.trim().lowercase(Locale.US)
+    val t = title.trim().lowercase(Locale.US)
+    if (a.contains("michael jackson")) return true
+    if (t.contains("michael jackson")) return true
+    return false
+}
+
+internal data class TypoOrnamentPick(
+    val family: FontFamily,
+    val glyph: String,
+    val scaleBoost: Float,
+)
+
+internal fun pickTypoOrnament(seed: Int, isMjTrack: Boolean): TypoOrnamentPick {
+    val safeSeed = abs(seed)
+    val pack = if (isMjTrack) {
+        SOLENNE_MJ_ORNAMENT
+    } else {
+        SOLENNE_GENERAL_ORNAMENTS[safeSeed % SOLENNE_GENERAL_ORNAMENTS.size]
+    }
+    val glyphIdx = abs((safeSeed * 31) xor (safeSeed ushr 4)) % pack.glyphs.length
+    return TypoOrnamentPick(
+        family = pack.family,
+        glyph = pack.glyphs[glyphIdx].toString(),
+        scaleBoost = pack.scaleBoost,
+    )
+}
+
+@Composable
+private fun TypoOrnamentTrio(
+    isMjTrack: Boolean,
+    tint: Color,
+    seed: Int,
+    compactMode: Boolean,
+) {
+    val baseSize = if (compactMode) 44f else 66f
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(if (compactMode) 18.dp else 28.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (slot in 0..2) {
+            val pick = remember(seed, slot, isMjTrack) {
+                pickTypoOrnament(seed * 13 + slot * 37 + 7, isMjTrack)
+            }
+            val isCenter = slot == 1
+            val sz = baseSize * pick.scaleBoost * (if (isCenter) 1.28f else 0.88f)
+            Text(
+                text = pick.glyph,
+                color = tint.copy(alpha = if (isCenter) 0.96f else 0.68f),
+                fontSize = sz.sp,
+                fontFamily = pick.family,
+                style = TextStyle(
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.84f),
+                        offset = Offset(0f, 4f),
+                        blurRadius = 12f,
+                    ),
+                ),
+            )
+        }
+    }
 }
 
 internal object SolenneCustomFontManager {
@@ -2542,13 +2656,14 @@ internal object SolenneCustomFontManager {
 internal val SOLENNE_LYRICS_COLOR_PRESETS: List<Pair<Long, String>> = listOf(
     0xFFFFFFFFL to "White",
     0xFFFFF1D6L to "Cream",
-    0xFFC8D0DCL to "Silver",
+    0xFF00802FL to "Emerald",
+    0xFFDC2626L to "Crimson",
+    0xFF2563EBL to "Cobalt",
     0xFF5EEAD4L to "Cyan",
     0xFF7DD3FCL to "Sky",
     0xFFC4B5FDL to "Lavender",
     0xFFFDA4AFL to "Rose",
     0xFFFDBA74L to "Peach",
-    0xFFBEF264L to "Lime",
     0xFFFDE047L to "Gold",
 )
 
@@ -2599,13 +2714,9 @@ internal fun resolveLyricsInkColor(
     useDefaultOnPureWhite: Boolean = false,
 ): Color {
     return when (colorMode) {
-        "single" -> if (useDefaultOnPureWhite && singleColorHex == 0xFFFFFFFFL) defaultColor else Color(singleColorHex)
+        "static", "single" -> Color(singleColorHex)
         "custom" -> Color(customColorHex)
-        "random" -> {
-            val idx = abs(seed) % SOLENNE_LYRICS_COLOR_PRESETS.size
-            Color(SOLENNE_LYRICS_COLOR_PRESETS[idx].first)
-        }
-        else -> defaultColor
+        else -> defaultColor // "dynamic" (album-art adaptive palette)
     }
 }
 
@@ -2614,7 +2725,7 @@ private fun pickKineticFontFor(
     rng: Random,
     recentFontIndices: ArrayDeque<Int>,
     fontMode: String = "random",
-    singleFontId: String = "audex",
+    singleFontId: String = "poppins",
     importedCustomFamily: FontFamily? = null,
 ): Pair<Int, KineticFontSpec> {
     val sansIdx = SOLENNE_KINETIC_FONTS.lastIndex
@@ -2662,15 +2773,17 @@ fun LyricFlowTypographyStage(
     onTapStage: () -> Unit,
     artworkBitmap: Bitmap? = null,
     compactMode: Boolean = false,
+    trackArtist: String = "",
+    trackTitle: String = "",
     modifier: Modifier = Modifier,
 ) {
+    val isMjTrack = remember(trackArtist, trackTitle) { isMichaelJacksonTrack(trackArtist, trackTitle) }
     val synced = lyrics?.synced.orEmpty()
     // Subtle +55ms perceptual lead compensates for visual reaction + display frame latency
     val adjustedMs = livePosMs + settings.lyricsOffsetMs + 55L
 
     val activeIndex = remember(synced, adjustedMs) {
-        if (synced.isEmpty()) -1
-        else synced.indexOfLast { it.timeMs <= adjustedMs }
+        findActiveKineticLineIndex(synced, adjustedMs)
     }
 
     val activeLine = if (activeIndex in synced.indices) synced[activeIndex] else null
@@ -2696,11 +2809,11 @@ fun LyricFlowTypographyStage(
     val prevText = prevLine?.let { resolveDisplayText(it.text, it.romanized) }.orEmpty()
 
     val lineStartMs = activeLine?.timeMs ?: adjustedMs
-    val providerEndMs = activeLine?.endMs?.takeIf { it > lineStartMs + 300L }
+    val providerEndMs = activeLine?.endMs?.takeIf { it > lineStartMs + 180L }
     val lineEndMs = providerEndMs
-        ?: nextLine?.timeMs?.takeIf { it > lineStartMs + 350L }
+        ?: nextLine?.timeMs?.takeIf { it > lineStartMs + 180L }
         ?: (lineStartMs + 3600L)
-    val lineDurationSec = ((lineEndMs - lineStartMs) / 1000f).coerceIn(0.8f, 12f)
+    val lineDurationSec = ((lineEndMs - lineStartMs) / 1000f).coerceIn(0.28f, 12f)
     val lineAgeSec = ((adjustedMs - lineStartMs) / 1000f).coerceAtLeast(0f)
 
     val timedWords = remember(activeText, activeLine, nextLine?.timeMs, isRomanizedActive) {
@@ -2814,11 +2927,11 @@ fun LyricFlowTypographyStage(
         } else if (activeText.isBlank()) {
             val preview = synced.firstOrNull()?.let { resolveDisplayText(it.text, it.romanized) }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "·  ·  ·",
-                    color = heroAccent.copy(alpha = 0.8f),
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
+                TypoOrnamentTrio(
+                    isMjTrack = isMjTrack,
+                    tint = heroAccent,
+                    seed = activeIndex + trackTitle.hashCode(),
+                    compactMode = compactMode,
                 )
                 if (!preview.isNullOrBlank()) {
                     Spacer(Modifier.height(6.dp))
@@ -2856,6 +2969,16 @@ fun LyricFlowTypographyStage(
                 else (settings.lyricsSizeSp + 2).coerceIn(18, 28)
             val effectiveSlot = if (compactMode) "center" else lineSlot
 
+            val lineOrn = remember(activeIndex, lineSeed, isMjTrack) {
+                pickTypoOrnament(lineSeed xor (activeIndex * 97 + 19), isMjTrack)
+            }
+            val ornAlign = when (effectiveSlot) {
+                "left", "bottom-left" -> Alignment.TopEnd
+                "right", "bottom-right" -> Alignment.TopStart
+                else -> Alignment.TopCenter
+            }
+            val ornSizeSp = (if (compactMode) 40f else 58f) * lineOrn.scaleBoost
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2864,6 +2987,27 @@ fun LyricFlowTypographyStage(
                         vertical = if (compactMode) 10.dp else 22.dp,
                     ),
             ) {
+                // Dedicated non-overlapping large ornament emblem (never covers lyric words)
+                Text(
+                    text = lineOrn.glyph,
+                    color = heroAccent.copy(alpha = 0.88f),
+                    fontSize = ornSizeSp.sp,
+                    fontFamily = lineOrn.family,
+                    style = TextStyle(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.85f),
+                            offset = Offset(0f, 4f),
+                            blurRadius = 12f,
+                        ),
+                    ),
+                    modifier = Modifier
+                        .align(ornAlign)
+                        .padding(
+                            top = if (compactMode) 2.dp else 6.dp,
+                            start = 8.dp,
+                            end = 8.dp,
+                        ),
+                )
                 if (prevText.isNotBlank() && effectiveSlot != "center") {
                     val prevFade = (1f - lineAgeSec * 0.22f).coerceIn(0.32f, 0.82f)
                     Text(
@@ -2892,7 +3036,10 @@ fun LyricFlowTypographyStage(
                     modifier = Modifier
                         .align(if (compactMode) Alignment.Center else heroAlign)
                         .fillMaxWidth(if (effectiveSlot == "center") 0.94f else 0.58f)
-                        .padding(bottom = if (!compactMode && effectiveSlot.startsWith("bottom")) 30.dp else 0.dp),
+                        .padding(
+                            top = if (effectiveSlot == "center") (if (compactMode) 52.dp else 72.dp) else 0.dp,
+                            bottom = if (!compactMode && effectiveSlot.startsWith("bottom")) 30.dp else 0.dp,
+                        ),
                     horizontalArrangement = if (compactMode) Arrangement.Center else horizontalFlowAlign,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -2905,8 +3052,8 @@ fun LyricFlowTypographyStage(
                         val wordTimeSec = ((adjustedMs - w.startMs) / 1000f).coerceAtLeast(0f)
 
                         val upcomingInk = when (settings.lyricsColorMode) {
+                            "static", "single" -> Color(settings.lyricsSingleColorHex).copy(alpha = 0.88f)
                             "custom" -> Color(settings.lyricsCustomColorHex).copy(alpha = 0.88f)
-                            "single" -> Color(settings.lyricsSingleColorHex).copy(alpha = 0.90f)
                             else -> Color.White.copy(alpha = 0.90f)
                         }
                         val wordColor = when {
@@ -2983,6 +3130,8 @@ fun LyricFlowTypographyStage(
                                 }
                             }
                         }
+
+
                     }
                     if (showRomanizedBelow && !activeRomanized.isNullOrBlank()) {
                         Spacer(Modifier.height(if (compactMode) 10.dp else 14.dp))
@@ -3092,7 +3241,7 @@ private fun buildMotionNationsCanvas(
     compactMode: Boolean,
     viewportWidthDp: Float,
     fontMode: String = "random",
-    customFontId: String = "audex",
+    customFontId: String = "poppins",
     importedCustomFamily: FontFamily? = null,
 ): MnCanvasGraph {
     if (words.isEmpty()) return MnCanvasGraph(0, emptyList(), emptyList())
@@ -3916,14 +4065,16 @@ fun SolenneLinksKineticStage(
     onTapStage: () -> Unit,
     artworkBitmap: Bitmap? = null,
     compactMode: Boolean = false,
+    trackArtist: String = "",
+    trackTitle: String = "",
     modifier: Modifier = Modifier,
 ) {
+    val isMjTrack = remember(trackArtist, trackTitle) { isMichaelJacksonTrack(trackArtist, trackTitle) }
     val synced = lyrics?.synced.orEmpty()
     val adjustedMs = livePosMs + settings.lyricsOffsetMs + 55L
 
     val activeIndex = remember(synced, adjustedMs) {
-        if (synced.isEmpty()) -1
-        else synced.indexOfLast { it.timeMs <= adjustedMs }
+        findActiveKineticLineIndex(synced, adjustedMs)
     }
 
     val activeLine = if (activeIndex in synced.indices) synced[activeIndex] else null
@@ -3995,12 +4146,38 @@ fun SolenneLinksKineticStage(
         animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
         label = "mn_secondary_accent",
     )
-    val creamInk = when (settings.lyricsColorMode) {
-        "custom" -> Color(settings.lyricsCustomColorHex)
-        "single" -> if (settings.lyricsSingleColorHex == 0xFFFFFFFFL) Color(0xFFF6F2E9) else Color(settings.lyricsSingleColorHex)
-        else -> Color(0xFFF6F2E9)
-    }
+    val creamInk = Color(0xFFF6F2E9)
     val deepInk = Color(0xFF0D0F13)
+
+    // Vibrant full-bleed colorful poster background for Links in Layout 4 (matching Editorial & Collage!)
+    val targetPosterBgA = remember(albumPalette, activeIndex) {
+        val seedIdx = abs(activeIndex.coerceAtLeast(0) + 2) % albumPalette.size
+        val base = albumPalette[seedIdx]
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(base.toArgb(), hsv)
+        hsv[1] = (hsv[1] * 1.18f).coerceIn(0.62f, 0.94f)
+        hsv[2] = hsv[2].coerceIn(0.32f, 0.50f)
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    val targetPosterBgB = remember(albumPalette, activeIndex) {
+        val seedIdx = abs(activeIndex.coerceAtLeast(0) + 4) % albumPalette.size
+        val base = albumPalette[seedIdx]
+        val hsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(base.toArgb(), hsv)
+        hsv[1] = (hsv[1] * 1.15f).coerceIn(0.58f, 0.92f)
+        hsv[2] = hsv[2].coerceIn(0.18f, 0.34f)
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    val posterBgA by animateColorAsState(
+        targetValue = targetPosterBgA,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "mn_poster_bg_a",
+    )
+    val posterBgB by animateColorAsState(
+        targetValue = targetPosterBgB,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "mn_poster_bg_b",
+    )
 
     val baseFontSp = if (compactMode) (settings.lyricsSizeSp + 6).coerceIn(24, 36).toFloat()
         else (settings.lyricsSizeSp + 16).coerceIn(32, 50).toFloat()
@@ -4012,11 +4189,30 @@ fun SolenneLinksKineticStage(
             .then(
                 if (!overVideo) {
                     Modifier.drawBehind {
-                        val step = 44f
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(posterBgA, posterBgB),
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, size.height),
+                            )
+                        )
+                        val orbX = size.width * (0.28f + 0.44f * ((abs(activeIndex * 37) % 100) / 100f))
+                        val orbY = size.height * (0.30f + 0.40f * ((abs(activeIndex * 53) % 100) / 100f))
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    primaryAccent.copy(alpha = 0.26f),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(orbX, orbY),
+                                radius = maxOf(size.width, size.height) * 0.72f,
+                            )
+                        )
+                        val step = 48f
                         var x = -size.height
                         while (x < size.width + size.height) {
                             drawLine(
-                                color = Color.White.copy(alpha = 0.035f),
+                                color = Color.White.copy(alpha = 0.055f),
                                 start = Offset(x, 0f),
                                 end = Offset(x + size.height, size.height),
                                 strokeWidth = 1f,
@@ -4051,18 +4247,18 @@ fun SolenneLinksKineticStage(
                 fontWeight = FontWeight.Medium,
             )
         } else if (activeText.isBlank()) {
-            Text(
-                text = "·  ·  ·",
-                color = primaryAccent.copy(alpha = 0.85f),
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
+            TypoOrnamentTrio(
+                isMjTrack = isMjTrack,
+                tint = primaryAccent,
+                seed = activeIndex + trackTitle.hashCode(),
+                compactMode = compactMode,
             )
         } else {
             AnimatedContent(
                 targetState = activeIndex,
                 transitionSpec = {
-                    fadeIn(tween(280, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(220, easing = FastOutSlowInEasing))
+                    fadeIn(tween(130, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(90, easing = FastOutSlowInEasing))
                 },
                 label = "mn_line_canvas",
                 modifier = Modifier.fillMaxSize(),
@@ -4244,15 +4440,38 @@ fun SolenneLinksKineticStage(
                                         densityPx = densityPx,
                                     )
                                 }
+
+
                             }
                         }
                     }
                 }
             }
+            // Large, unmistakable ornament anchored cleanly in an outer corner (never overlaps lyric words)
+            val cornerOrn = remember(activeIndex, activeText, isMjTrack) {
+                pickTypoOrnament(stableHash("MN_ORN|$activeIndex|$activeText"), isMjTrack)
+            }
+            val cornerAlign = if (activeIndex % 2 == 0) Alignment.TopEnd else Alignment.BottomStart
+            Text(
+                text = cornerOrn.glyph,
+                color = primaryAccent.copy(alpha = 0.86f),
+                fontSize = ((if (compactMode) 42f else 62f) * cornerOrn.scaleBoost).sp,
+                fontFamily = cornerOrn.family,
+                style = TextStyle(
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.86f),
+                        offset = Offset(0f, 4f),
+                        blurRadius = 12f,
+                    ),
+                ),
+                modifier = Modifier
+                    .align(cornerAlign)
+                    .padding(horizontal = if (compactMode) 12.dp else 24.dp, vertical = if (compactMode) 8.dp else 16.dp),
+            )
             if (showRomanizedBelow && !activeRomanized.isNullOrBlank()) {
                 AnimatedContent(
                     targetState = activeRomanized,
-                    transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(180)) },
+                    transitionSpec = { fadeIn(tween(130)) togetherWith fadeOut(tween(90)) },
                     label = "links_rom_below",
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -4280,6 +4499,23 @@ fun SolenneLinksKineticStage(
     }
 }
 
+private fun findActiveKineticLineIndex(synced: List<LyricLine>, adjustedMs: Long): Int {
+    if (synced.isEmpty()) return -1
+    var lo = 0
+    var hi = synced.lastIndex
+    var ans = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (synced[mid].timeMs <= adjustedMs) {
+            ans = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return ans
+}
+
 @Composable
 fun SolenneKineticStageRouter(
     lyrics: LyricsResult?,
@@ -4292,34 +4528,74 @@ fun SolenneKineticStageRouter(
     onTapStage: () -> Unit,
     artworkBitmap: Bitmap? = null,
     compactMode: Boolean = false,
+    trackArtist: String = "",
+    trackTitle: String = "",
+    isPlaying: Boolean = true,
+    forcedMode: String? = null,
+    livePosMsProvider: (() -> Long)? = null,
     modifier: Modifier = Modifier,
 ) {
-    if (settings.lyricsAnimMode == "links") {
-        SolenneLinksKineticStage(
+    val activeMode = forcedMode ?: settings.cinemaAnimMode
+    when (activeMode) {
+        "flight" -> SolenneFlightTypographyStage(
             lyrics = lyrics,
             isLoading = isLoading,
             hasTrack = hasTrack,
             livePosMs = livePosMs,
+            livePosMsProvider = livePosMsProvider,
             settings = settings,
             accentColor = accentColor,
-            overVideo = overVideo,
             onTapStage = onTapStage,
             artworkBitmap = artworkBitmap,
-            compactMode = compactMode,
+            trackArtist = trackArtist,
+            trackTitle = trackTitle,
+            isPlaying = isPlaying,
             modifier = modifier,
         )
-    } else {
-        LyricFlowTypographyStage(
+        "editorial", "collage" -> SolennePosterTypographyStage(
+            mode = activeMode,
             lyrics = lyrics,
             isLoading = isLoading,
             hasTrack = hasTrack,
             livePosMs = livePosMs,
+            livePosMsProvider = livePosMsProvider,
+            settings = settings,
+            accentColor = accentColor,
+            onTapStage = onTapStage,
+            artworkBitmap = artworkBitmap,
+            trackArtist = trackArtist,
+            trackTitle = trackTitle,
+            isPlaying = isPlaying,
+            modifier = modifier,
+        )
+        "links" -> SolenneLinksKineticStage(
+            lyrics = lyrics,
+            isLoading = isLoading,
+            hasTrack = hasTrack,
+            livePosMs = livePosMsProvider?.invoke() ?: livePosMs,
             settings = settings,
             accentColor = accentColor,
             overVideo = overVideo,
             onTapStage = onTapStage,
             artworkBitmap = artworkBitmap,
             compactMode = compactMode,
+            trackArtist = trackArtist,
+            trackTitle = trackTitle,
+            modifier = modifier,
+        )
+        else -> LyricFlowTypographyStage(
+            lyrics = lyrics,
+            isLoading = isLoading,
+            hasTrack = hasTrack,
+            livePosMs = livePosMsProvider?.invoke() ?: livePosMs,
+            settings = settings,
+            accentColor = accentColor,
+            overVideo = overVideo,
+            onTapStage = onTapStage,
+            artworkBitmap = artworkBitmap,
+            compactMode = compactMode,
+            trackArtist = trackArtist,
+            trackTitle = trackTitle,
             modifier = modifier,
         )
     }

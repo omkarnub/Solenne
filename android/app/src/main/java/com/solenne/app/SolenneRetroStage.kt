@@ -2,6 +2,7 @@ package com.solenne.app
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -59,88 +60,63 @@ fun SolenneAmbientMeshBackground(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val palette = remember(artworkBitmap, accentColor) {
-        extractAlbumLyricPalette(artworkBitmap, accentColor)
-    }
-    val c1 by animateColorAsState(
-        targetValue = palette.getOrElse(0) { accentColor },
-        animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing),
-        label = "mesh_c1",
-    )
-    val c2 by animateColorAsState(
-        targetValue = palette.getOrElse(1) { accentColor.copy(alpha = 0.7f) },
-        animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing),
-        label = "mesh_c2",
-    )
-    val c3 by animateColorAsState(
-        targetValue = palette.getOrElse(2) { Color(0xFF1A2233) },
-        animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing),
-        label = "mesh_c3",
-    )
-
-    // Capped ~18 FPS gentle drift (freezes cleanly when paused to keep idle GPU at 0%)
-    var phase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        while (isPlaying) {
-            delay(55L)
-            phase = (phase + 0.012f) % (2f * PI.toFloat())
-        }
-    }
-
     val dim = dimAlpha.coerceIn(0.35f, 0.92f)
-    val orbAlpha = (1f - dim * 0.58f).coerceIn(0.28f, 0.72f)
+    val smoothAccent by animateColorAsState(
+        targetValue = accentColor,
+        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        label = "bg_true_accent",
+    )
 
-    Canvas(modifier = modifier.fillMaxSize().background(Color(0xFF060709))) {
-        val w = size.width
-        val h = size.height
-        if (w <= 0f || h <= 0f) return@Canvas
-        val maxDim = maxOf(w, h)
+    Box(modifier = modifier.fillMaxSize().background(Color(0xFF070709))) {
+        Crossfade(
+            targetState = artworkBitmap,
+            animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+            label = "bg_true_album_crossfade",
+            modifier = Modifier.fillMaxSize(),
+        ) { bmp ->
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.18f
+                            scaleY = 1.18f
+                        },
+                )
+            } else {
+                // Smooth fallback wash from the actual dominant album accent (never fake green/cyan)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    smoothAccent.copy(alpha = 0.55f),
+                                    smoothAccent.copy(alpha = 0.18f),
+                                    Color(0xFF070709),
+                                ),
+                            ),
+                        ),
+                )
+            }
+        }
 
-        val x1 = w * (0.28f + 0.16f * cos(phase))
-        val y1 = h * (0.30f + 0.15f * sin(phase * 0.8f))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(c1.copy(alpha = orbAlpha), Color.Transparent),
-                center = Offset(x1, y1),
-                radius = maxDim * 0.78f,
-            ),
-            radius = maxDim * 0.78f,
-            center = Offset(x1, y1),
-        )
-
-        val x2 = w * (0.74f + 0.15f * sin(phase * 0.9f + 1.4f))
-        val y2 = h * (0.68f + 0.14f * cos(phase * 0.7f + 0.8f))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(c2.copy(alpha = orbAlpha * 0.92f), Color.Transparent),
-                center = Offset(x2, y2),
-                radius = maxDim * 0.74f,
-            ),
-            radius = maxDim * 0.74f,
-            center = Offset(x2, y2),
-        )
-
-        val x3 = w * (0.52f + 0.18f * cos(phase * 0.6f + 3.1f))
-        val y3 = h * (0.50f + 0.18f * sin(phase * 1.1f + 2.2f))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(c3.copy(alpha = orbAlpha * 0.78f), Color.Transparent),
-                center = Offset(x3, y3),
-                radius = maxDim * 0.68f,
-            ),
-            radius = maxDim * 0.68f,
-            center = Offset(x3, y3),
-        )
-
-        // Filmic depth vignette for razor-sharp foreground text legibility
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.Black.copy(alpha = (dim * 0.42f).coerceIn(0.15f, 0.75f)),
-                    Color.Black.copy(alpha = (dim * 0.30f).coerceIn(0.10f, 0.65f)),
-                    Color.Black.copy(alpha = (dim * 0.68f).coerceIn(0.28f, 0.88f)),
+        // Apple-style depth dim scrim so text, clock, and iOS controls stay crisp
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = (dim * 0.58f).coerceIn(0.18f, 0.78f)),
+                            Color.Black.copy(alpha = (dim * 0.70f).coerceIn(0.24f, 0.84f)),
+                            Color.Black.copy(alpha = (dim * 0.86f).coerceIn(0.32f, 0.92f)),
+                        ),
+                    ),
                 ),
-            ),
         )
     }
 }

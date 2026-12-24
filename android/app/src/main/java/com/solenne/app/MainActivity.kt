@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -21,6 +22,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -34,16 +36,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +89,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        window.setBackgroundDrawableResource(android.R.color.black)
         enableImmersiveMode()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         Thread { SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext) }.start()
@@ -88,23 +100,22 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val scope = rememberCoroutineScope()
-            val storedSettings by settingsStore.flow.collectAsState(initial = SolenneSettings())
-            var liveSettings by remember { mutableStateOf(storedSettings) }
-            LaunchedEffect(storedSettings) { liveSettings = storedSettings }
-
+            val storedSettingsOrNull by settingsStore.flow.collectAsState(initial = null)
             val ui by client.state.collectAsState()
 
-            LaunchedEffect(
-                liveSettings.highResArtEnabled,
-                liveSettings.animatedArtEnabled,
-                liveSettings.hwVolumeKeysEnabled,
-                liveSettings.softVolumeFadeEnabled,
-            ) {
-                client.highResEnabled = liveSettings.highResArtEnabled
-                client.animatedArtEnabled = liveSettings.animatedArtEnabled
-                client.softVolumeFadeEnabled = liveSettings.softVolumeFadeEnabled
-                client.refreshAnimatedArtIfEnabled()
-                hwVolumeEnabled = liveSettings.hwVolumeKeysEnabled
+            // Seamless minimal obsidian launch splash covering the ~1.5s WebView + WebSocket warm-up
+            var showLaunchSplash by remember { mutableStateOf(true) }
+            val latestSettingsReady by rememberUpdatedState(storedSettingsOrNull != null)
+            val latestUiConnected by rememberUpdatedState(ui.isConnected)
+            LaunchedEffect(Unit) {
+                val startMs = SystemClock.uptimeMillis()
+                // Hold at least 1350ms so WebView first-paint & initial WebSocket state settle cleanly
+                delay(1350L)
+                while (SystemClock.uptimeMillis() - startMs < 1850L) {
+                    if (latestSettingsReady && latestUiConnected) break
+                    delay(40L)
+                }
+                showLaunchSplash = false
             }
 
             MaterialTheme(
@@ -115,36 +126,68 @@ class MainActivity : ComponentActivity() {
                     onPrimary = Color.Black,
                 ),
             ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
-                    AnimatedContent(
-                        targetState = ui.isPaired,
-                        transitionSpec = {
-                            (fadeIn(tween(340, easing = AppleFluidEasing)) +
-                                scaleIn(initialScale = 0.97f, animationSpec = tween(340, easing = AppleFluidEasing))) togetherWith
-                                fadeOut(tween(220, easing = AppleFluidEasing))
-                        },
-                        label = "root_screen",
-                    ) { paired ->
-                        if (!paired) {
-                            PairingScreen(
-                                ui = ui,
-                                onPair = { host, code -> client.pair(host, code) },
-                                onRescan = { client.rescanForPc() },
-                            )
-                        } else {
-                            SolennePagedWorkspace(
-                                ui = ui,
-                                settings = liveSettings,
-                                client = client,
-                                initialBrightness = getInitialScreenBrightness(),
-                                onSetBrightness = { level -> setUserBrightness(level) },
-                                onSetIdleDimmed = { dimmed -> setScreenDimmed(dimmed) },
-                                onPreviewSettings = { next -> liveSettings = next },
-                                onCommitSettings = { next ->
-                                    liveSettings = next
-                                    scope.launch { settingsStore.update { next } }
+                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF060607)) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val storedSettings = storedSettingsOrNull
+                        if (storedSettings != null) {
+                            var liveSettings by remember { mutableStateOf(storedSettings) }
+                            LaunchedEffect(storedSettings) { liveSettings = storedSettings }
+
+                            LaunchedEffect(
+                                liveSettings.highResArtEnabled,
+                                liveSettings.animatedArtEnabled,
+                                liveSettings.hwVolumeKeysEnabled,
+                                liveSettings.softVolumeFadeEnabled,
+                            ) {
+                                client.highResEnabled = liveSettings.highResArtEnabled
+                                client.animatedArtEnabled = liveSettings.animatedArtEnabled
+                                client.softVolumeFadeEnabled = liveSettings.softVolumeFadeEnabled
+                                client.refreshAnimatedArtIfEnabled()
+                                hwVolumeEnabled = liveSettings.hwVolumeKeysEnabled
+                            }
+
+                            AnimatedContent(
+                                targetState = ui.isPaired,
+                                transitionSpec = {
+                                    (fadeIn(tween(340, easing = AppleFluidEasing)) +
+                                        scaleIn(initialScale = 0.97f, animationSpec = tween(340, easing = AppleFluidEasing))) togetherWith
+                                        fadeOut(tween(220, easing = AppleFluidEasing))
                                 },
-                            )
+                                label = "root_screen",
+                            ) { paired ->
+                                if (!paired) {
+                                    PairingScreen(
+                                        ui = ui,
+                                        onPair = { host, code -> client.pair(host, code) },
+                                        onRescan = { client.rescanForPc() },
+                                    )
+                                } else {
+                                    SolennePagedWorkspace(
+                                        ui = ui,
+                                        settings = liveSettings,
+                                        client = client,
+                                        initialBrightness = getInitialScreenBrightness(),
+                                        onSetBrightness = { level -> setUserBrightness(level) },
+                                        onSetIdleDimmed = { dimmed -> setScreenDimmed(dimmed) },
+                                        onPreviewSettings = { next -> liveSettings = next },
+                                        onCommitSettings = { next ->
+                                            liveSettings = next
+                                            scope.launch { settingsStore.update { next } }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Minimal Obsidian Launch Splash (dissolves cleanly once workspace is warm)
+                        AnimatedVisibility(
+                            visible = showLaunchSplash,
+                            enter = EnterTransition.None,
+                            exit = fadeOut(tween(420, easing = AppleFluidEasing)) +
+                                scaleOut(targetScale = 1.03f, animationSpec = tween(420, easing = AppleFluidEasing)),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            SolenneLaunchSplash()
                         }
                     }
                 }
@@ -303,6 +346,76 @@ fun PairingScreen(
     }
 }
 
+@Composable
+private fun SolenneLaunchSplash() {
+    val enterAnim = remember { Animatable(0f) }
+    val pulseTransition = rememberInfiniteTransition(label = "splash_pulse")
+    val barAlpha by pulseTransition.animateFloat(
+        initialValue = 0.16f,
+        targetValue = 0.55f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "splash_bar_alpha",
+    )
+    LaunchedEffect(Unit) {
+        enterAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 440, easing = AppleFluidEasing),
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF060607)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.graphicsLayer {
+                alpha = enterAnim.value
+                val s = 0.96f + (0.04f * enterAnim.value)
+                scaleX = s
+                scaleY = s
+            },
+        ) {
+            // Minimal monochrome geometric mark
+            Canvas(modifier = Modifier.size(26.dp)) {
+                val sw = 1.5.dp.toPx()
+                val r = size.minDimension * 0.42f
+                drawCircle(
+                    color = Color(0xFFF5F5F7).copy(alpha = 0.90f),
+                    radius = r,
+                    style = Stroke(width = sw),
+                )
+                drawCircle(
+                    color = Color(0xFFF5F5F7).copy(alpha = 0.85f),
+                    radius = 2.2.dp.toPx(),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "SOLENNE",
+                color = Color(0xFFF5F5F7).copy(alpha = 0.92f),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 7.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            Box(
+                modifier = Modifier
+                    .width(34.dp)
+                    .height(1.5.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = barAlpha)),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SolennePagedWorkspace(
@@ -330,24 +443,140 @@ fun SolennePagedWorkspace(
         }
     }
 
+    // Silky GPU-composited fade-out -> instant swap -> fade-in transition for automated & tap page switches
+    val transitionVeil = remember { Animatable(0f) }
+    var pendingFadeTarget by remember { mutableStateOf<Int?>(null) }
+    var fadeRequestSeq by remember { mutableIntStateOf(0) }
+    val requestSmoothFadeToPage: (Int) -> Unit = { targetIdx ->
+        if (targetIdx in enabledPages.indices && targetIdx != pagerState.currentPage) {
+            pendingFadeTarget = targetIdx
+            fadeRequestSeq += 1
+        }
+    }
+    LaunchedEffect(fadeRequestSeq) {
+        val target = pendingFadeTarget ?: return@LaunchedEffect
+        try {
+            if (target in enabledPages.indices && pagerState.currentPage != target) {
+                transitionVeil.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 320, easing = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)),
+                )
+                pagerState.scrollToPage(target)
+                delay(40L)
+            }
+            transitionVeil.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 440, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)),
+            )
+        } finally {
+            pendingFadeTarget = null
+        }
+    }
+    LaunchedEffect(pendingFadeTarget) {
+        if (pendingFadeTarget == null && transitionVeil.value > 0.001f) {
+            transitionVeil.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    // Standby / Dock Mode: automatically switch to the user's selected Clock Face on PC lock or inactivity
+    val standbyTriggered = settings.dockModeEnabled &&
+        ui.facesDeck.isNotEmpty() &&
+        ui.isConnected &&
+        (
+            (settings.dockDimOnPcLock && ui.pcLocked) ||
+            (settings.dockIdleTimeoutSec > 0 && ui.pcIdleSec >= settings.dockIdleTimeoutSec)
+        )
+    var pageBeforeStandby by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(standbyTriggered, enabledPages) {
+        val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
+        if (standbyTriggered) {
+            if (clockIdx >= 0 && pagerState.currentPage != clockIdx) {
+                if (pageBeforeStandby == null) {
+                    pageBeforeStandby = pagerState.currentPage
+                }
+                requestSmoothFadeToPage(clockIdx)
+            }
+        } else {
+            val prev = pageBeforeStandby
+            if (prev != null) {
+                pageBeforeStandby = null
+                if (prev in enabledPages.indices && pagerState.currentPage == clockIdx) {
+                    requestSmoothFadeToPage(prev)
+                }
+            }
+        }
+    }
+
+    // Auto-Open Music on Play (toggleable): smoothly fades to Music whenever playback is detected
+    // on launch or starts playing on PC, without fighting manual swipes away from Music.
+    var musicAutoSwitchedToClock by remember { mutableStateOf(false) }
+    var handledAutoMusicForCurrentPlay by remember { mutableStateOf(false) }
+    val isMusicPlaying = ui.isConnected && ui.playback.state.equals("playing", ignoreCase = true)
+
+    LaunchedEffect(isMusicPlaying) {
+        if (!isMusicPlaying) {
+            handledAutoMusicForCurrentPlay = false
+        }
+    }
+    LaunchedEffect(
+        isMusicPlaying,
+        handledAutoMusicForCurrentPlay,
+        settings.autoSwitchToMusicOnPlay,
+        enabledPages,
+        showSettings,
+        isFacesEditing,
+    ) {
+        if (!isMusicPlaying || showSettings || isFacesEditing) return@LaunchedEffect
+        val musicIdx = enabledPages.indexOf(SolennePage.MUSIC)
+        val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
+        if (musicIdx < 0) return@LaunchedEffect
+
+        if (settings.autoSwitchToMusicOnPlay && !handledAutoMusicForCurrentPlay) {
+            handledAutoMusicForCurrentPlay = true
+            musicAutoSwitchedToClock = false
+            if (pagerState.currentPage != musicIdx) {
+                requestSmoothFadeToPage(musicIdx)
+            }
+        } else if (musicAutoSwitchedToClock && pagerState.currentPage == clockIdx) {
+            musicAutoSwitchedToClock = false
+            requestSmoothFadeToPage(musicIdx)
+        }
+    }
+    LaunchedEffect(pagerState.settledPage, enabledPages, pendingFadeTarget) {
+        if (pendingFadeTarget == null && musicAutoSwitchedToClock && enabledPages.getOrNull(pagerState.settledPage) != SolennePage.CLOCK) {
+            musicAutoSwitchedToClock = false
+        }
+    }
+
     val currentPage = enabledPages.getOrElse(pagerState.currentPage) { enabledPages.first() }
     val showBottomIndicator = enabledPages.size > 1 && (currentPage != SolennePage.MUSIC || musicChromeVisible)
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060607))) {
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = !isFacesEditing,
-            beyondViewportPageCount = 1,
+            userScrollEnabled = !isFacesEditing && pendingFadeTarget == null,
+            beyondViewportPageCount = 0,
             flingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
                 snapPositionalThreshold = 0.24f,
             ),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = 1f - (0.014f * transitionVeil.value)
+                    scaleX = s
+                    scaleY = s
+                },
         ) { pageIdx ->
+            Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
             when (enabledPages[pageIdx]) {
                 SolennePage.MUSIC -> MusicScreen(
                     ui = ui,
                     settings = settings,
+                    isActivePage = (enabledPages.getOrNull(pagerState.settledPage) == SolennePage.MUSIC),
                     onPlayPause = { client.playPause() },
                     onNext = { client.nextTrack() },
                     onPrev = { client.prevTrack() },
@@ -359,6 +588,13 @@ fun SolennePagedWorkspace(
                     showSettings = showSettings,
                     onOpenSettings = { showSettings = true },
                     onChromeVisibilityChanged = { musicChromeVisible = it },
+                    onSwitchToClockFace = {
+                        val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
+                        if (clockIdx >= 0 && pagerState.currentPage != clockIdx && !showSettings) {
+                            musicAutoSwitchedToClock = true
+                            requestSmoothFadeToPage(clockIdx)
+                        }
+                    },
                     initialBrightness = initialBrightness,
                     onSetBrightness = onSetBrightness,
                     onSetIdleDimmed = onSetIdleDimmed,
@@ -366,6 +602,12 @@ fun SolennePagedWorkspace(
                 )
                 SolennePage.CLOCK -> SolenneFacesPage(
                     isLandscape = isLandscape,
+                    isActivePage = (enabledPages.getOrNull(pagerState.settledPage) == SolennePage.CLOCK),
+                    isNearViewport = (
+                        enabledPages.getOrNull(pagerState.currentPage) == SolennePage.CLOCK ||
+                        enabledPages.getOrNull(pagerState.targetPage) == SolennePage.CLOCK ||
+                        enabledPages.getOrNull(pagerState.settledPage) == SolennePage.CLOCK
+                    ),
                     ui = ui,
                     settings = settings,
                     onPreviewSettings = onPreviewSettings,
@@ -373,6 +615,12 @@ fun SolennePagedWorkspace(
                     onPlayPause = { client.playPause() },
                     onSetNightDimmed = onSetIdleDimmed,
                     onOpenSettings = { showSettings = true },
+                    onOpenMusic = {
+                        val musicIdx = enabledPages.indexOf(SolennePage.MUSIC)
+                        if (musicIdx >= 0 && pagerState.currentPage != musicIdx) {
+                            requestSmoothFadeToPage(musicIdx)
+                        }
+                    },
                     onEditModeChanged = { isFacesEditing = it },
                 )
                 SolennePage.DECK -> MonochromeDeckPage(
@@ -417,81 +665,94 @@ fun SolennePagedWorkspace(
                     onOpenSettings = { showSettings = true },
                 )
             }
-        }
-
-        // Subtle Left & Right Side Arrows to switch pages (swipe still works; hidden during Faces Edit Mode)
-        val showSideArrows = enabledPages.size > 1 && !isFacesEditing && !showSettings &&
-            (currentPage != SolennePage.MUSIC || musicChromeVisible)
-
-        AnimatedVisibility(
-            visible = showSideArrows && pagerState.currentPage > 0,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(140)),
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 26.dp, height = 46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0x580D0E10))
-                    .border(0.6.dp, Color(0x24F4EFE6), RoundedCornerShape(14.dp))
-                    .clickable {
-                        val target = (pagerState.currentPage - 1).coerceAtLeast(0)
-                        pagerScope.launch { pagerState.animateScrollToPage(target) }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "‹",
-                    color = Color(0xCCF4EFE6),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Normal,
-                )
             }
         }
 
+        // Ultra-minimal bottom-center screen indicator (active line + inactive dots; zero card chrome)
         AnimatedVisibility(
-            visible = showSideArrows && pagerState.currentPage < enabledPages.lastIndex,
+            visible = showBottomIndicator && !isFacesEditing && !showSettings,
             enter = fadeIn(tween(180)),
             exit = fadeOut(tween(140)),
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 6.dp),
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 8.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 26.dp, height = 46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0x580D0E10))
-                    .border(0.6.dp, Color(0x24F4EFE6), RoundedCornerShape(14.dp))
-                    .clickable {
-                        val target = (pagerState.currentPage + 1).coerceAtMost(enabledPages.lastIndex)
-                        pagerScope.launch { pagerState.animateScrollToPage(target) }
-                    },
-                contentAlignment = Alignment.Center,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "›",
-                    color = Color(0xCCF4EFE6),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Normal,
-                )
+                enabledPages.forEachIndexed { idx, _ ->
+                    val isActive = idx == pagerState.currentPage
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (isActive) 18.dp else 4.dp,
+                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        label = "deckDotW",
+                    )
+                    val dotColor by animateColorAsState(
+                        targetValue = if (isActive) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = 0.28f),
+                        animationSpec = tween(220),
+                        label = "deckDotC",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                requestSmoothFadeToPage(idx)
+                            }
+                            .padding(horizontal = 3.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(dotWidth)
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                    }
+                }
             }
         }
 
-        // Shared Settings Overlay (accessible from all 12 screens)
+        // Top-level obsidian cross-fade veil (smoothly fades both Compose pages and WebView at 60fps)
+        if (transitionVeil.value > 0.002f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = transitionVeil.value }
+                    .background(Color(0xFF060607)),
+            )
+        }
+
+        // Rotate into a spacious, dedicated full-screen Portrait Settings page when opened
+        val hostActivity = LocalContext.current as? android.app.Activity
+        LaunchedEffect(showSettings) {
+            hostActivity?.requestedOrientation = if (showSettings) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+        DisposableEffect(Unit) {
+            onDispose {
+                hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+        }
+        BackHandler(enabled = showSettings) { showSettings = false }
+
+        // Dedicated Full-Screen Portrait Settings Page (all settings live here, zero cramped dock dialogs)
         AnimatedVisibility(
             visible = showSettings,
-            enter = fadeIn(tween(240, easing = AppleFluidEasing)) +
-                scaleIn(initialScale = 0.96f, animationSpec = tween(300, easing = AppleFluidEasing)),
-            exit = fadeOut(tween(180, easing = AppleFluidEasing)) +
-                scaleOut(targetScale = 0.97f, animationSpec = tween(200, easing = AppleFluidEasing)),
+            enter = fadeIn(tween(220, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(160, easing = AppleFluidEasing)),
         ) {
             CategorizedSettingsOverlay(
                 isLandscape = isLandscape,
                 settings = settings,
+                currentTrack = ui.track,
+                onImportLocalLyrics = { raw, name -> client.importLocalLyricsFile(raw, name) },
                 onPreview = onPreviewSettings,
                 onCommit = onCommitSettings,
                 onClose = { showSettings = false },
@@ -505,6 +766,7 @@ fun SolennePagedWorkspace(
 fun MusicScreen(
     ui: SolenneUiState,
     settings: SolenneSettings,
+    isActivePage: Boolean = true,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -516,6 +778,7 @@ fun MusicScreen(
     showSettings: Boolean,
     onOpenSettings: () -> Unit,
     onChromeVisibilityChanged: (Boolean) -> Unit,
+    onSwitchToClockFace: () -> Unit = {},
     initialBrightness: Float,
     onSetBrightness: (Float) -> Unit,
     onSetIdleDimmed: (Boolean) -> Unit,
@@ -527,28 +790,71 @@ fun MusicScreen(
     var lastSlideDir by remember { mutableIntStateOf(1) }
     var autoPausedByMute by remember { mutableStateOf(false) }
     var currentBrightness by remember { mutableFloatStateOf(initialBrightness.coerceIn(0.02f, 1.0f)) }
-    var nightClockDismissed by remember { mutableStateOf(false) }
-    var isPausedLongEnough by remember { mutableStateOf(false) }
 
+    val musicCtx = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isPlaying = ui.isConnected && ui.playback.state == "playing"
     val durationMs = ui.track?.durationMs ?: 0L
-    val animatedFile = if (settings.animatedArtEnabled) ui.animatedArtFile else null
+    val animatedFile = if (settings.animatedArtEnabled && !settings.liteVisualsEnabled) ui.animatedArtFile else null
 
-    // Shared interpolated playback position for SeekBar & Synced Lyrics
-    var livePosMs by remember { mutableLongStateOf(ui.playback.positionMs) }
-    LaunchedEffect(ui.isConnected, ui.playback, durationMs, ui.clockOffsetMs) {
+    // Resolve per-track lyrics sync offset + Lite Visuals overrides once for all layouts
+    val trackOffsetVer = TrackLyricsOffsetStore.versionState.intValue
+    val effectiveLyricsOffsetMs = remember(ui.track?.title, ui.track?.artist, settings.lyricsOffsetMs, trackOffsetVer) {
+        TrackLyricsOffsetStore.resolveOffsetMs(musicCtx, ui.track, settings.lyricsOffsetMs)
+    }
+    val effectiveSettings = remember(settings, effectiveLyricsOffsetMs) {
+        var out = if (effectiveLyricsOffsetMs != settings.lyricsOffsetMs) {
+            settings.copy(lyricsOffsetMs = effectiveLyricsOffsetMs)
+        } else settings
+        if (out.liteVisualsEnabled && out.lyricsBlurInactive) {
+            out = out.copy(lyricsBlurInactive = false)
+        }
+        out
+    }
+
+    // Zero-recomposition 60 FPS playback clock holder:
+    // Stored as MutableLongState and read ONLY inside draw passes / 1Hz timestamp derivedStateOf
+    // so MusicScreen, SplitLyricsLayout, AnimatedArtworkVideo & TransportRow recompose 0 times/sec!
+    val livePosMsState = remember { mutableLongStateOf(ui.playback.positionMs) }
+    // Optimistic seek pin: prevents livePosMsState from snapping back to pre-seek PC playback for 1 frame
+    // while waiting 200-600ms for the PC companion to echo the updated Playback packet.
+    var seekPinTargetMs by remember { mutableLongStateOf(-1L) }
+    var seekPinAtElapsedMs by remember { mutableLongStateOf(0L) }
+    var seekPinBasePlaybackElapsed by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(ui.playback.receivedAtElapsedMs, ui.track?.id) {
+        if (seekPinTargetMs >= 0L && ui.playback.receivedAtElapsedMs != seekPinBasePlaybackElapsed) {
+            // Fresh Playback packet arrived from PC after our seek -> release pin smoothly
+            seekPinTargetMs = -1L
+        }
+    }
+
+    LaunchedEffect(ui.isConnected, ui.playback, durationMs, ui.clockOffsetMs, settings.liteVisualsEnabled, seekPinTargetMs, seekPinAtElapsedMs) {
+        val now0 = SystemClock.elapsedRealtime()
+        val pinActive0 = seekPinTargetMs >= 0L && (now0 - seekPinAtElapsedMs) in 0L..1600L
         if (!ui.isConnected || ui.playback.state != "playing" || durationMs <= 0L) {
-            livePosMs = if (ui.playback.state == "stopped" || durationMs <= 0L) 0L
-            else ui.playback.positionMs.coerceIn(0L, durationMs)
+            livePosMsState.longValue = when {
+                ui.playback.state == "stopped" || durationMs <= 0L -> 0L
+                pinActive0 -> seekPinTargetMs.coerceIn(0L, durationMs)
+                else -> ui.playback.positionMs.coerceIn(0L, durationMs)
+            }
             return@LaunchedEffect
         }
         while (true) {
-            val serverNow = System.currentTimeMillis() + ui.clockOffsetMs
-            val elapsed = (serverNow - ui.playback.updatedAtMs).coerceAtLeast(0L)
-            val computed = ui.playback.positionMs + (elapsed * ui.playback.rate).toLong()
-            livePosMs = computed.coerceIn(0L, durationMs)
-            delay(20L)
+            withFrameMillis {
+                val now = SystemClock.elapsedRealtime()
+                val effRate = if (ui.playback.rate > 0.0) ui.playback.rate else 1.0
+                val pinActive = seekPinTargetMs >= 0L && (now - seekPinAtElapsedMs) in 0L..1600L
+                val computed = if (pinActive) {
+                    seekPinTargetMs + ((now - seekPinAtElapsedMs) * effRate).toLong()
+                } else {
+                    if (seekPinTargetMs >= 0L) seekPinTargetMs = -1L
+                    val elapsed = (now - ui.playback.receivedAtElapsedMs).coerceAtLeast(0L)
+                    ui.playback.positionMs + (elapsed * effRate).toLong()
+                }
+                livePosMsState.longValue = computed.coerceIn(0L, durationMs)
+            }
+            if (settings.liteVisualsEnabled) delay(50L)
         }
     }
 
@@ -585,32 +891,30 @@ fun MusicScreen(
         isPosterMode = true
     }
 
-    // Auto Desk Night Clock trigger (customizable delay when paused, 3s grace when PC off/stopped)
-    val isNoActiveTrack = !ui.isConnected || ui.track == null || ui.playback.state == "stopped"
-    LaunchedEffect(isPlaying, isNoActiveTrack, settings.nightClockModeEnabled, settings.nightClockDelaySec, lastInteractionMs) {
-        if (isPlaying) {
-            isPausedLongEnough = false
-            nightClockDismissed = false
+    // Auto-switch to the user's selected Clock Face when music is paused or PC is disconnected.
+    // Always respect the full configured delay while connected (and reset on track changes) so
+    // brief stopped/buffering gaps between songs never falsely trigger a switch.
+    val trackKey = ui.track?.let { "${it.title}|${it.artist}" }
+    LaunchedEffect(
+        isActivePage,
+        isPlaying,
+        ui.isConnected,
+        trackKey,
+        showSettings,
+        settings.nightClockModeEnabled,
+        settings.nightClockDelaySec,
+        lastInteractionMs,
+    ) {
+        if (!isActivePage || isPlaying || showSettings || !settings.nightClockModeEnabled) {
             return@LaunchedEffect
         }
-        if (!settings.nightClockModeEnabled) {
-            isPausedLongEnough = false
-            return@LaunchedEffect
-        }
-        isPausedLongEnough = false
         val delayMs = settings.nightClockDelaySec.coerceIn(5, 300) * 1000L
-        val waitMs = if (isNoActiveTrack && !nightClockDismissed) minOf(3_000L, delayMs) else delayMs
+        val waitMs = if (!ui.isConnected) minOf(8_000L, delayMs) else delayMs
         delay(waitMs)
-        nightClockDismissed = false
-        isPausedLongEnough = true
+        onSwitchToClockFace()
     }
-    val showNightClock = settings.nightClockModeEnabled &&
-        true &&
-        !isPlaying &&
-        isPausedLongEnough &&
-        !nightClockDismissed
-    LaunchedEffect(isPosterMode, showNightClock) {
-        onChromeVisibilityChanged(!isPosterMode && !showNightClock)
+    LaunchedEffect(isPosterMode) {
+        onChromeVisibilityChanged(!isPosterMode)
     }
 
     // Idle Auto-Dim
@@ -680,12 +984,22 @@ fun MusicScreen(
     val handlePlayPause: () -> Unit = { autoPausedByMute = false; onPlayPause() }
     val handleNext: () -> Unit = { lastSlideDir = 1; autoPausedByMute = false; onNext() }
     val handlePrev: () -> Unit = { lastSlideDir = -1; autoPausedByMute = false; onPrev() }
-    val handleSeek: (Long) -> Unit = { targetMs -> livePosMs = targetMs; onSeek(targetMs) }
+    val handleSeek: (Long) -> Unit = { targetMs ->
+        val clamped = if (durationMs > 0L) targetMs.coerceIn(0L, durationMs) else targetMs.coerceAtLeast(0L)
+        seekPinTargetMs = clamped
+        seekPinAtElapsedMs = SystemClock.elapsedRealtime()
+        seekPinBasePlaybackElapsed = ui.playback.receivedAtElapsedMs
+        livePosMsState.longValue = clamped
+        onSeek(clamped)
+    }
     val handleSeekRelative: (Long) -> Unit = { deltaMs ->
         val dur = ui.track?.durationMs ?: 0L
         if (dur > 0L) {
-            val target = (livePosMs + deltaMs).coerceIn(0L, dur)
-            livePosMs = target
+            val target = (livePosMsState.longValue + deltaMs).coerceIn(0L, dur)
+            seekPinTargetMs = target
+            seekPinAtElapsedMs = SystemClock.elapsedRealtime()
+            seekPinBasePlaybackElapsed = ui.playback.receivedAtElapsedMs
+            livePosMsState.longValue = target
             onSeek(target)
         }
     }
@@ -721,23 +1035,90 @@ fun MusicScreen(
         }
     }
 
-    val cycleLayout: () -> Unit = {
-        val nextLayout = (settings.layoutMode % 8) + 1
-        onCommitSettings(settings.copy(layoutMode = nextLayout))
+    val haptic = LocalHapticFeedback.current
+    var layoutSwipeDir by remember { mutableIntStateOf(1) }
+    var layoutToastName by remember { mutableStateOf<String?>(null) }
+    var layoutToastToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(layoutToastToken) {
+        if (layoutToastToken > 0) {
+            delay(900L)
+            layoutToastName = null
+        }
     }
 
-    val hasAnyLyrics = ui.lyrics != null && !ui.lyrics.isEmpty
-    val shouldFallbackFromLyrics = settings.autoFallbackNoLyrics &&
-        settings.layoutMode in listOf(2, 3) &&
+    val curSettings by rememberUpdatedState(settings)
+    val stepLayout: (Int) -> Unit = { delta ->
+        val cur = curSettings.layoutMode.coerceIn(1, 5)
+        val next = ((cur - 1 + delta + 5) % 5) + 1
+        layoutSwipeDir = if (delta >= 0) 1 else -1
+        layoutToastName = when (next) {
+            1 -> "Dock"
+            2 -> "Split"
+            3 -> "Lyrics"
+            4 -> "Typography"
+            else -> "MV"
+        }
+        layoutToastToken++
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onCommitSettings(curSettings.copy(layoutMode = next))
+    }
+    val curStepLayout by rememberUpdatedState(stepLayout)
+    val layoutSwipeThresholdPx = with(LocalDensity.current) { 68.dp.toPx() }
+    val layoutOverscrollThresholdPx = with(LocalDensity.current) { 84.dp.toPx() }
+    val layoutNestedScroll = remember(layoutOverscrollThresholdPx) {
+        object : NestedScrollConnection {
+            var overscrollY = 0f
+            var triggered = false
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                if (kotlin.math.abs(consumed.y) > 0.5f) {
+                    overscrollY = 0f
+                    triggered = false
+                    return Offset.Zero
+                }
+                if (kotlin.math.abs(available.y) > 0.5f && !triggered) {
+                    overscrollY += available.y
+                    if (overscrollY <= -layoutOverscrollThresholdPx) {
+                        triggered = true
+                        overscrollY = 0f
+                        curStepLayout(1)
+                    } else if (overscrollY >= layoutOverscrollThresholdPx) {
+                        triggered = true
+                        overscrollY = 0f
+                        curStepLayout(-1)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(
+                consumed: androidx.compose.ui.unit.Velocity,
+                available: androidx.compose.ui.unit.Velocity,
+            ): androidx.compose.ui.unit.Velocity {
+                overscrollY = 0f
+                triggered = false
+                return androidx.compose.ui.unit.Velocity.Zero
+            }
+        }
+    }
+
+    val hasAnyLyrics = ui.lyrics != null && ui.lyrics.hasDisplayableLyrics
+    val shouldFallbackFromLyrics = settings.layoutMode in listOf(2, 3) &&
         ui.track != null &&
         !ui.lyricsLoading &&
         !hasAnyLyrics
-    val effectiveLayoutMode = if (shouldFallbackFromLyrics) {
-        if (settings.noLyricsFallbackLayout == 4) 4 else 1
-    } else {
-        settings.layoutMode
-    }
-    val isCinemaLayout = effectiveLayoutMode == 6
+    val effectiveLayoutMode = if (shouldFallbackFromLyrics) 1 else settings.layoutMode.coerceIn(1, 5)
+    val isCinemaLayout = effectiveLayoutMode == 4 || effectiveLayoutMode == 5
+    // iOS Apple Music landscape split bleed: active on Layout 1 (Dock) & Layout 2 (Split) when Cover Style is "canvas"
+    val useIosSplitCanvas = (effectiveLayoutMode == 1 || effectiveLayoutMode == 2) &&
+        isLandscape &&
+        settings.coverStyle == "canvas" &&
+        !settings.liteVisualsEnabled &&
+        (animatedFile != null || ui.displayArt != null)
 
     Box(
         modifier = Modifier
@@ -759,27 +1140,24 @@ fun MusicScreen(
                 }
             },
     ) {
-        val effectiveBgStyle = when {
-            !settings.useBlurredBg && settings.bgStyle == "blur" -> "black"
-            else -> settings.bgStyle
-        }
+        val effectiveBgStyle = if (useIosSplitCanvas) "black" else "mesh"
 
-        // Low-FPS (~18 FPS) 3-color GPU ambient mesh gradient pulled from album art
+        // Automatic 3-color GPU ambient gradient pulled from album art (or sampled animated cover frame)
         AnimatedVisibility(
             visible = !isCinemaLayout && effectiveBgStyle == "mesh",
             enter = fadeIn(tween(520, easing = AppleFluidEasing)),
             exit = fadeOut(tween(400, easing = AppleFluidEasing)),
         ) {
             SolenneAmbientMeshBackground(
-                artworkBitmap = ui.displayArt,
+                artworkBitmap = ui.blurredBg ?: ui.displayArt,
                 accentColor = accentColor,
                 dimAlpha = settings.bgDimAlpha,
-                isPlaying = isPlaying,
+                isPlaying = isPlaying && !settings.liteVisualsEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
-        // Static pre-blurred cover glow filling 100% edge-to-edge (hidden in Layout 6 Cinema)
+        // Static pre-blurred cover glow filling 100% edge-to-edge (rich iOS blurred wash behind Split Canvas & lyrics)
         AnimatedVisibility(
             visible = !isCinemaLayout && effectiveBgStyle == "blur" && ui.blurredBg != null,
             enter = fadeIn(tween(520, easing = AppleFluidEasing)),
@@ -800,15 +1178,16 @@ fun MusicScreen(
                         )
                     }
                 }
+                val bgDim = if (useIosSplitCanvas) (settings.bgDimAlpha * 0.62f).coerceIn(0.28f, 0.56f) else settings.bgDimAlpha
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color.Black.copy(alpha = (settings.bgDimAlpha * 0.84f).coerceIn(0f, 1f)),
-                                    Color.Black.copy(alpha = settings.bgDimAlpha.coerceIn(0f, 1f)),
-                                    Color.Black.copy(alpha = (settings.bgDimAlpha + 0.18f).coerceAtMost(0.96f)),
+                                    Color.Black.copy(alpha = (bgDim * 0.78f).coerceIn(0f, 1f)),
+                                    Color.Black.copy(alpha = bgDim.coerceIn(0f, 1f)),
+                                    Color.Black.copy(alpha = (bgDim + 0.16f).coerceAtMost(0.92f)),
                                 ),
                             ),
                         ),
@@ -816,8 +1195,8 @@ fun MusicScreen(
             }
         }
 
-        // Subtle dynamic accent radial glow
-        if (!isCinemaLayout && settings.dynamicAccentEnabled && ui.accentColor != null) {
+        // Subtle dynamic accent radial glow (skipped in Lite Visuals)
+        if (!isCinemaLayout && !settings.liteVisualsEnabled && settings.dynamicAccentEnabled && ui.accentColor != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -830,10 +1209,41 @@ fun MusicScreen(
             )
         }
 
-        // Main Music Surface
+        // Main Music Surface (infinite vertical swipe to cycle layouts 1 -> 2 -> 3 -> 4 -> 1)
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .nestedScroll(layoutNestedScroll)
+                .pointerInput(layoutSwipeThresholdPx) {
+                    var dragY = 0f
+                    var switched = false
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            dragY = 0f
+                            switched = false
+                        },
+                        onDragCancel = {
+                            dragY = 0f
+                            switched = false
+                        },
+                        onDragEnd = {
+                            dragY = 0f
+                            switched = false
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (!switched) {
+                                dragY += dragAmount
+                                if (dragY <= -layoutSwipeThresholdPx) {
+                                    switched = true
+                                    curStepLayout(1)
+                                } else if (dragY >= layoutSwipeThresholdPx) {
+                                    switched = true
+                                    curStepLayout(-1)
+                                }
+                            }
+                        },
+                    )
+                }
                 .graphicsLayer {
                     scaleX = contentScale
                     scaleY = contentScale
@@ -845,15 +1255,17 @@ fun MusicScreen(
             AnimatedContent(
                 targetState = effectiveLayoutMode,
                 transitionSpec = {
-                    (fadeIn(tween(320, easing = AppleFluidEasing)) +
-                        scaleIn(initialScale = 0.97f, animationSpec = tween(320, easing = AppleFluidEasing))) togetherWith
-                        (fadeOut(tween(200, easing = AppleFluidEasing)) +
-                            scaleOut(targetScale = 0.98f, animationSpec = tween(200, easing = AppleFluidEasing)))
+                    val dir = layoutSwipeDir
+                    (fadeIn(tween(260, easing = AppleFluidEasing)) +
+                        slideInVertically(tween(280, easing = AppleFluidEasing)) { h -> dir * (h / 7) }) togetherWith
+                        (fadeOut(tween(180, easing = AppleFluidEasing)) +
+                            slideOutVertically(tween(220, easing = AppleFluidEasing)) { h -> -dir * (h / 7) })
                 },
                 label = "layout_switch",
                 modifier = Modifier.fillMaxSize(),
             ) { mode ->
-                val padMod = if (mode == 6 || mode == 7) Modifier.fillMaxSize() else Modifier
+                val isEdgeToEdgeSplit = ((mode == 1 || mode == 2) && isLandscape && settings.coverStyle == "canvas" && !settings.liteVisualsEnabled && (animatedFile != null || ui.displayArt != null))
+                val padMod = if (mode == 4 || mode == 5 || isEdgeToEdgeSplit) Modifier.fillMaxSize() else Modifier
                     .fillMaxSize()
                     .padding(
                         horizontal = if (isLandscape) 26.dp else 20.dp,
@@ -863,56 +1275,57 @@ fun MusicScreen(
                 Box(modifier = padMod) {
                     when (mode) {
                         2 -> SplitLyricsLayout(
-                            isLandscape, isPosterMode, ui, settings, isPlaying, animatedFile, livePosMs,
+                            isLandscape, isPosterMode, ui, effectiveSettings, isPlaying, animatedFile, livePosMsState,
                             accentColor, lastSlideDir, togglePoster, handlePlayPause, handleNext, handlePrev,
                             onToggleShuffle, onCycleRepeat, handleSeek, handleSeekRelative, handleVolume, handleToggleMute,
                             { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
                         )
                         3 -> PureLyricsLayout(
-                            isLandscape, isPosterMode, ui, settings, isPlaying, livePosMs, accentColor,
+                            isLandscape, isPosterMode, ui, effectiveSettings, isPlaying, livePosMsState, accentColor,
                             togglePoster, handlePlayPause, handleNext, handlePrev, onToggleShuffle,
                             onCycleRepeat, handleSeek,
                             { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
                             onCommitSettings,
                         )
-                        4 -> StandByClockDockLayout(
-                            isLandscape, isPosterMode, ui, settings, isPlaying, animatedFile, livePosMs,
-                            accentColor, lastSlideDir, togglePoster, handlePlayPause, handleNext, handlePrev,
-                            onToggleShuffle, onCycleRepeat, handleSeek, handleSeekRelative, handleVolume, handleToggleMute,
-                            { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
-                        )
-                        5 -> CenterShowcaseLayout(
-                            isLandscape, isPosterMode, ui, settings, isPlaying, animatedFile, livePosMs,
-                            accentColor, lastSlideDir, togglePoster, handlePlayPause, handleNext, handlePrev,
-                            onToggleShuffle, onCycleRepeat, handleSeek, handleSeekRelative, handleVolume, handleToggleMute,
-                            { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
-                        )
-                        6 -> CinemaPosterLayout(
-                            isLandscape, isPosterMode, ui, settings, isPlaying, animatedFile, livePosMs,
+                        4 -> TypographyPosterLayout(
+                            isLandscape, isPosterMode, ui, effectiveSettings, isPlaying,
+                            livePosMsState,
                             accentColor, togglePoster, handlePlayPause, handleNext, handlePrev,
-                            onToggleShuffle, onCycleRepeat, handleSeek, handleSeekRelative,
+                            onToggleShuffle, onCycleRepeat, handleSeek,
                             { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
                         )
-                        7 -> MusicVideoLyricsLayout(
-                            isLandscape, isPosterMode, ui, settings, isPlaying, animatedFile, livePosMs,
+                        5 -> MusicVideoLyricsLayout(
+                            isLandscape, isPosterMode, ui, effectiveSettings, isPlaying, animatedFile,
+                            livePosMsState,
                             accentColor, togglePoster, handlePlayPause, handleNext, handlePrev,
                             onToggleShuffle, onCycleRepeat, handleSeek,
                             { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
                             onCommitSettings,
                         )
-                        else -> ClassicDockLayout(
-                            isLandscape, isPosterMode, ui, settings, isPlaying, animatedFile, livePosMs,
-                            accentColor, lastSlideDir, togglePoster, handlePlayPause, handleNext, handlePrev,
-                            onToggleShuffle, onCycleRepeat, handleSeek, handleSeekRelative, handleVolume, handleToggleMute,
-                            { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
-                        )
+                        else -> {
+                            if (effectiveSettings.dockShowClock || shouldFallbackFromLyrics) {
+                                StandByClockDockLayout(
+                                    isLandscape, isPosterMode, ui, effectiveSettings, isPlaying, animatedFile, livePosMsState,
+                                    accentColor, lastSlideDir, togglePoster, handlePlayPause, handleNext, handlePrev,
+                                    onToggleShuffle, onCycleRepeat, handleSeek, handleSeekRelative, handleVolume, handleToggleMute,
+                                    { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
+                                )
+                            } else {
+                                ClassicDockLayout(
+                                    isLandscape, isPosterMode, ui, effectiveSettings, isPlaying, animatedFile, livePosMsState,
+                                    accentColor, lastSlideDir, togglePoster, handlePlayPause, handleNext, handlePrev,
+                                    onToggleShuffle, onCycleRepeat, handleSeek, handleSeekRelative, handleVolume, handleToggleMute,
+                                    { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             // Plain resizeable Clock on the RIGHT side in Poster Mode (hidden on Layout 4 which already has a giant StandBy clock)
             AnimatedVisibility(
-                visible = isPosterMode && settings.standbyClockEnabled && effectiveLayoutMode != 4,
+                visible = isPosterMode && settings.standbyClockEnabled && !(effectiveLayoutMode == 1 && (settings.dockShowClock || shouldFallbackFromLyrics)),
                 enter = fadeIn(tween(340, easing = AppleFluidEasing)) +
                     slideInVertically(tween(340, easing = AppleFluidEasing)) { -10 },
                 exit = fadeOut(tween(200, easing = AppleFluidEasing)),
@@ -924,7 +1337,7 @@ fun MusicScreen(
             }
 
             // Invisible left-edge vertical slide volume gesture in Poster Mode + floating frosted HUD
-            if (isPosterMode && settings.edgeVolumeGestureEnabled && !showNightClock) {
+            if (isPosterMode && settings.edgeVolumeGestureEnabled) {
                 PosterLeftEdgeVolumeOverlay(
                     currentVolume = ui.volume,
                     isMuted = ui.isMuted,
@@ -935,7 +1348,7 @@ fun MusicScreen(
             }
 
             // Invisible right-edge vertical slide brightness gesture in Poster Mode + floating frosted HUD
-            if (isPosterMode && settings.edgeBrightnessGestureEnabled && !showNightClock) {
+            if (isPosterMode && settings.edgeBrightnessGestureEnabled) {
                 PosterRightEdgeBrightnessOverlay(
                     currentBrightness = currentBrightness,
                     onBrightnessChange = handleBrightness,
@@ -943,16 +1356,37 @@ fun MusicScreen(
                 )
             }
 
-            // Top-right frosted glass Layout Switcher (1..6) + Settings button (hidden in Poster Mode)
+            // Subtle transient layout label when swiping vertically between layouts
+            AnimatedVisibility(
+                visible = layoutToastName != null,
+                enter = fadeIn(tween(160, easing = AppleFluidEasing)) +
+                    scaleIn(initialScale = 0.92f, animationSpec = tween(180, easing = AppleFluidEasing)),
+                exit = fadeOut(tween(260, easing = AppleFluidEasing)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isLandscape) 16.dp else 24.dp),
+            ) {
+                Text(
+                    text = (layoutToastName ?: "").uppercase(Locale.getDefault()),
+                    color = Color.White.copy(alpha = 0.84f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.6.sp,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.44f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+
+            // Minimal borderless Settings icon (no button container; layout switching is via vertical swipe)
             AnimatedVisibility(
                 visible = !isPosterMode,
-                enter = fadeIn(tween(260, easing = AppleFluidEasing)) +
-                    scaleIn(initialScale = 0.92f, animationSpec = tween(260, easing = AppleFluidEasing)),
-                exit = fadeOut(tween(180, easing = AppleFluidEasing)) +
-                    scaleOut(targetScale = 0.92f, animationSpec = tween(180, easing = AppleFluidEasing)),
+                enter = fadeIn(tween(260, easing = AppleFluidEasing)),
+                exit = fadeOut(tween(180, easing = AppleFluidEasing)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(horizontal = if (isLandscape) 24.dp else 18.dp, vertical = if (isLandscape) 16.dp else 20.dp),
+                    .padding(horizontal = if (isLandscape) 20.dp else 16.dp, vertical = if (isLandscape) 14.dp else 18.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -977,73 +1411,27 @@ fun MusicScreen(
                         }
                     }
 
-                    FrostedGlassButton(
-                        onClick = cycleLayout,
-                        shape = CircleShape,
-                        topAlpha = 0.14f,
-                        bottomAlpha = 0.06f,
-                        modifier = Modifier.height(36.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (settings.layoutMode == 3) SolenneIcons.Lyrics else SolenneIcons.LayoutGrid,
-                                contentDescription = "Switch Layout",
-                                tint = Color.White.copy(alpha = 0.86f),
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "${settings.layoutMode}",
-                                color = Color.White.copy(alpha = 0.86f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Normal,
-                            )
-                        }
-                    }
-
-                    FrostedGlassButton(
-                        onClick = onOpenSettings,
-                        shape = CircleShape,
-                        topAlpha = 0.14f,
-                        bottomAlpha = 0.06f,
-                        modifier = Modifier.size(36.dp),
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onOpenSettings,
+                            ),
                     ) {
                         Icon(
                             imageVector = SolenneIcons.Settings,
                             contentDescription = "Settings",
-                            tint = Color.White.copy(alpha = 0.86f),
+                            tint = Color.White.copy(alpha = 0.56f),
                             modifier = Modifier
-                                .size(17.dp)
+                                .size(18.dp)
                                 .graphicsLayer { rotationZ = gearRotation },
                         )
                     }
                 }
             }
-        }
-
-        // Pure-black OLED/Desk Burn-In Night Clock Mode (smoothly fades in when paused or PC stopped/off)
-        androidx.compose.animation.AnimatedVisibility(
-            visible = showNightClock,
-            enter = fadeIn(tween(720, easing = AppleFluidEasing)),
-            exit = fadeOut(tween(340, easing = AppleFluidEasing)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            DeskNightClockOverlay(
-                isLandscape = isLandscape,
-                isConnected = ui.isConnected,
-                hasTrack = ui.track != null,
-                accentColor = accentColor,
-                use24Hour = ui.syncedWeather?.clock24h ?: settings.clock24Hour,
-                showSeconds = ui.syncedWeather?.clockShowSeconds ?: false,
-                syncedWeather = ui.syncedWeather,
-                onDismiss = {
-                    nightClockDismissed = true
-                    lastInteractionMs = SystemClock.uptimeMillis()
-                },
-            )
         }
 
         if (idleVeilAlpha > 0.005f) {
@@ -1065,7 +1453,7 @@ private fun ClassicDockLayout(
     settings: SolenneSettings,
     isPlaying: Boolean,
     animatedFile: File?,
-    livePosMs: Long,
+    livePosMsState: State<Long>,
     accentColor: Color,
     slideDirection: Int,
     onTogglePoster: () -> Unit,
@@ -1082,11 +1470,144 @@ private fun ClassicDockLayout(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         if (isLandscape) {
-            val targetArtSize = if (isPosterMode) {
-                minOf(maxHeight * 0.74f, maxWidth * 0.42f).coerceAtLeast(120.dp)
+            val useEdgeCanvas = settings.coverStyle == "canvas" &&
+                !settings.liteVisualsEnabled &&
+                (animatedFile != null || ui.displayArt != null)
+
+            if (useEdgeCanvas) {
+                val curOnTap by rememberUpdatedState(onTogglePoster)
+                val curOnDoubleTap by rememberUpdatedState(onPlayPause)
+                val curOnNext by rememberUpdatedState(onNext)
+                val curOnPrev by rememberUpdatedState(onPrev)
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Left-side edge-to-edge animated / static artwork (0..52%)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.52f)
+                            .pointerInput(settings.artworkGesturesEnabled, settings.posterModeEnabled) {
+                                detectTapGestures(
+                                    onTap = { if (settings.posterModeEnabled) curOnTap() },
+                                    onDoubleTap = { if (settings.artworkGesturesEnabled) curOnDoubleTap() },
+                                )
+                            }
+                            .pointerInput(settings.artworkGesturesEnabled) {
+                                if (settings.artworkGesturesEnabled) {
+                                    var totalDrag = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { totalDrag = 0f },
+                                        onHorizontalDrag = { _, amt -> totalDrag += amt },
+                                        onDragEnd = {
+                                            if (totalDrag < -72f) curOnNext()
+                                            else if (totalDrag > 72f) curOnPrev()
+                                        },
+                                    )
+                                }
+                            },
+                    ) {
+                        val coverBmp = if (animatedFile != null) (ui.animatedPosterFrame ?: ui.displayArt) else ui.displayArt
+                        if (coverBmp != null) {
+                            Image(
+                                bitmap = coverBmp.asImageBitmap(),
+                                contentDescription = "Album Art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (animatedFile != null) {
+                            AnimatedArtworkVideo(
+                                file = animatedFile,
+                                isPlaying = isPlaying,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+
+                    // Smoothly crossfaded optical blur melt over the seam (28..100%):
+                    // Samples animated cover keyframes when animated art is active (and crossfades if
+                    // the animated scene shifts colors), or static art whenever it changes/upgrades.
+                    AnimatedSeamBackdrop(
+                        animatedFrames = if (animatedFile != null) ui.animatedBackdropFrames else emptyList(),
+                        loopDurationMs = ui.animatedLoopDurationMs,
+                        fallbackArt = ui.displayArt ?: ui.blurredBg,
+                        isPlaying = isPlaying && !settings.liteVisualsEnabled,
+                        dimAlpha = (settings.bgDimAlpha * 0.58f).coerceIn(0.26f, 0.54f),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.80f),
+                    )
+
+                    // Far-left cutout-safe vertical volume rail
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isPosterMode,
+                        enter = fadeIn(tween(240, easing = AppleFluidEasing)),
+                        exit = fadeOut(tween(160, easing = AppleFluidEasing)),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .displayCutoutPadding()
+                            .padding(start = 14.dp, top = 28.dp, bottom = 28.dp),
+                    ) {
+                        VerticalVolumeRail(
+                            serverVolume = ui.volume,
+                            isMuted = ui.isMuted,
+                            accentColor = accentColor,
+                            onVolume = onVolume,
+                            onToggleMute = onToggleMute,
+                            modifier = Modifier.fillMaxHeight(0.76f),
+                        )
+                    }
+
+                    // Right side: metadata + seekbar + transport controls (50..100%)
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.50f)
+                            .padding(start = 12.dp, end = 28.dp, top = 20.dp, bottom = 20.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        TrackMetadata(
+                            ui.track,
+                            large = true,
+                            showSource = settings.showSourceLabel,
+                            showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled,
+                            isPlaying = isPlaying,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                        AnimatedVisibility(
+                            visible = !isPosterMode,
+                            enter = fadeIn(tween(280, easing = AppleFluidEasing)) + expandVertically(tween(320, easing = AppleFluidEasing)),
+                            exit = fadeOut(tween(200, easing = AppleFluidEasing)) + shrinkVertically(tween(260, easing = AppleFluidEasing)),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Spacer(Modifier.height(20.dp))
+                                LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
+                                Spacer(Modifier.height(16.dp))
+                                TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = isPosterMode,
+                            enter = fadeIn(tween(300, easing = AppleFluidEasing)) + expandVertically(tween(340, easing = AppleFluidEasing)),
+                            exit = fadeOut(tween(180, easing = AppleFluidEasing)) + shrinkVertically(tween(240, easing = AppleFluidEasing)),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 18.dp)) {
+                                LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
+                            }
+                        }
+                    }
+                }
             } else {
-                minOf(maxHeight * 0.84f, maxWidth * 0.43f).coerceAtLeast(120.dp)
+            val baseArt = if (isPosterMode) {
+                minOf(maxHeight * 0.74f, maxWidth * 0.42f)
+            } else {
+                minOf(maxHeight * 0.82f, maxWidth * 0.42f)
             }
+            val targetArtSize = (baseArt * settings.artSizeScale).coerceIn(110.dp, minOf(maxHeight * 0.94f, maxWidth * 0.56f))
             val artSize by animateDpAsState(targetArtSize, tween(360, easing = AppleFluidEasing), label = "l1_art")
 
             Row(
@@ -1113,6 +1634,7 @@ private fun ClassicDockLayout(
                     ArtworkCard(
                         bitmap = ui.displayArt,
                         animatedFile = animatedFile,
+                        animatedPosterFrame = ui.animatedPosterFrame,
                         trackKey = ui.track?.id ?: "",
                         isPlaying = isPlaying,
                         cornerDp = settings.artCornerDp,
@@ -1138,7 +1660,7 @@ private fun ClassicDockLayout(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Spacer(Modifier.height(10.dp))
-                            SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                            LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                         }
                     }
                 }
@@ -1150,7 +1672,7 @@ private fun ClassicDockLayout(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    TrackMetadata(ui.track, large = true, showSource = settings.showSourceLabel, modifier = Modifier.padding(horizontal = 8.dp))
+                    TrackMetadata(ui.track, large = true, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.padding(horizontal = 8.dp))
                     AnimatedVisibility(
                         visible = !isPosterMode,
                         enter = fadeIn(tween(280, easing = AppleFluidEasing)) + expandVertically(tween(320, easing = AppleFluidEasing)),
@@ -1158,19 +1680,21 @@ private fun ClassicDockLayout(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                             Spacer(Modifier.height(20.dp))
-                            SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                            LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                             Spacer(Modifier.height(16.dp))
                             TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
                         }
                     }
                 }
             }
-        } else {
-            val targetArtSize = if (isPosterMode) {
-                minOf(maxWidth * 0.88f, maxHeight * 0.46f).coerceAtLeast(140.dp)
-            } else {
-                minOf(maxWidth - 52.dp, maxHeight * 0.42f).coerceAtLeast(140.dp)
             }
+        } else {
+            val baseArt = if (isPosterMode) {
+                minOf(maxWidth * 0.86f, maxHeight * 0.46f)
+            } else {
+                minOf(maxWidth - 52.dp, maxHeight * 0.42f)
+            }
+            val targetArtSize = (baseArt * settings.artSizeScale).coerceIn(130.dp, minOf(maxWidth - 20.dp, maxHeight * 0.58f))
             val artSize by animateDpAsState(targetArtSize, tween(360, easing = AppleFluidEasing), label = "l1_port_art")
 
             Column(
@@ -1197,6 +1721,7 @@ private fun ClassicDockLayout(
                     ArtworkCard(
                         bitmap = ui.displayArt,
                         animatedFile = animatedFile,
+                        animatedPosterFrame = ui.animatedPosterFrame,
                         trackKey = ui.track?.id ?: "",
                         isPlaying = isPlaying,
                         cornerDp = settings.artCornerDp,
@@ -1222,12 +1747,12 @@ private fun ClassicDockLayout(
                     exit = fadeOut(tween(180, easing = AppleFluidEasing)) + shrinkVertically(tween(240, easing = AppleFluidEasing)),
                 ) {
                     Column(modifier = Modifier.width(artSize).padding(top = 14.dp)) {
-                        SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                        LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                     }
                 }
                 Spacer(Modifier.height(if (isPosterMode) 18.dp else 16.dp))
                 Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    TrackMetadata(ui.track, large = true, showSource = settings.showSourceLabel, modifier = Modifier.padding(horizontal = 8.dp))
+                    TrackMetadata(ui.track, large = true, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.padding(horizontal = 8.dp))
                     AnimatedVisibility(
                         visible = !isPosterMode,
                         enter = fadeIn(tween(280, easing = AppleFluidEasing)) + expandVertically(tween(320, easing = AppleFluidEasing)),
@@ -1235,7 +1760,7 @@ private fun ClassicDockLayout(
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Spacer(Modifier.height(16.dp))
-                            SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                            LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                             Spacer(Modifier.height(18.dp))
                             TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = false)
                             Spacer(Modifier.height(10.dp))
@@ -1258,7 +1783,7 @@ private fun SplitLyricsLayout(
     settings: SolenneSettings,
     isPlaying: Boolean,
     animatedFile: File?,
-    livePosMs: Long,
+    livePosMsState: State<Long>,
     accentColor: Color,
     slideDirection: Int,
     onTogglePoster: () -> Unit,
@@ -1275,107 +1800,335 @@ private fun SplitLyricsLayout(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         if (isLandscape) {
-            val targetArtSize = if (isPosterMode) {
-                minOf(maxHeight * 0.64f, maxWidth * 0.34f).coerceAtLeast(110.dp)
-            } else {
-                minOf(maxHeight * 0.60f, maxWidth * 0.32f).coerceAtLeast(110.dp)
-            }
-            val artSize by animateDpAsState(targetArtSize, tween(360, easing = AppleFluidEasing), label = "l2_art")
+            val useEdgeCanvas = settings.coverStyle == "canvas" &&
+                !settings.liteVisualsEnabled &&
+                (animatedFile != null || ui.displayArt != null)
 
-            Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                AnimatedVisibility(
-                    visible = !isPosterMode,
-                    enter = fadeIn(tween(280, easing = AppleFluidEasing)) + expandHorizontally(tween(320, easing = AppleFluidEasing)),
-                    exit = fadeOut(tween(180, easing = AppleFluidEasing)) + shrinkHorizontally(tween(260, easing = AppleFluidEasing)),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        VerticalVolumeRail(ui.volume, ui.isMuted, accentColor, onVolume, onToggleMute, Modifier.height(artSize * 1.05f))
-                        Spacer(Modifier.width(14.dp))
-                    }
-                }
+            if (useEdgeCanvas) {
+                // 1:1 iOS Apple Music landscape split:
+                // Full-bleed edge-to-edge animated cover on the left half dissolving smoothly
+                // into the blurred album backdrop on the right half where lyrics & controls stay.
+                val curOnTap by rememberUpdatedState(onTogglePoster)
+                val curOnDoubleTap by rememberUpdatedState(onPlayPause)
+                val curOnNext by rememberUpdatedState(onNext)
+                val curOnPrev by rememberUpdatedState(onPrev)
 
-                Column(
-                    modifier = Modifier.width(artSize + 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    ArtworkCard(
-                        bitmap = ui.displayArt,
-                        animatedFile = animatedFile,
-                        trackKey = ui.track?.id ?: "",
-                        isPlaying = isPlaying,
-                        cornerDp = settings.artCornerDp,
-                        coverStyle = settings.coverStyle,
-                        accentColor = accentColor,
-                        slideDirection = slideDirection,
-                        gesturesEnabled = settings.artworkGesturesEnabled,
-                        posterEnabled = settings.posterModeEnabled,
-                        doubleTapSeekEnabled = settings.doubleTapSeekEnabled,
-                        seekStepSec = settings.doubleTapSeekSec,
-                        onSingleTap = onTogglePoster,
-                        onDoubleTapPlayPause = onPlayPause,
-                        onSeekRelative = onSeekRelative,
-                        onSwipeNext = onNext,
-                        onSwipePrev = onPrev,
-                        modifier = Modifier.size(artSize),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, modifier = Modifier.fillMaxWidth())
-                }
-
-                Spacer(Modifier.width(22.dp))
-
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxHeight().padding(top = 18.dp),
-                ) {
-                    if (settings.lyricsAnimMode == "typography" || settings.lyricsAnimMode == "links") {
-                        SolenneKineticStageRouter(
-                            lyrics = ui.lyrics,
-                            isLoading = ui.lyricsLoading,
-                            hasTrack = ui.track != null,
-                            livePosMs = livePosMs,
-                            settings = settings,
-                            accentColor = accentColor,
-                            overVideo = false,
-                            onTapStage = onTogglePoster,
-                            artworkBitmap = ui.displayArt ?: ui.blurredBg,
-                            compactMode = true,
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Left-side edge-to-edge animated / static artwork (0..52%; melts seamlessly into blur before 49%!)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.52f)
+                            .pointerInput(settings.artworkGesturesEnabled, settings.posterModeEnabled) {
+                                detectTapGestures(
+                                    onTap = { if (settings.posterModeEnabled) curOnTap() },
+                                    onDoubleTap = { if (settings.artworkGesturesEnabled) curOnDoubleTap() },
+                                )
+                            }
+                            .pointerInput(settings.artworkGesturesEnabled) {
+                                if (settings.artworkGesturesEnabled) {
+                                    var totalDrag = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { totalDrag = 0f },
+                                        onHorizontalDrag = { _, amt -> totalDrag += amt },
+                                        onDragEnd = {
+                                            if (totalDrag < -72f) curOnNext()
+                                            else if (totalDrag > 72f) curOnPrev()
+                                        },
+                                    )
+                                }
+                            },
+                    ) {
+                        val coverBmp = if (animatedFile != null) (ui.animatedPosterFrame ?: ui.displayArt) else ui.displayArt
+                        if (coverBmp != null) {
+                            Image(
+                                bitmap = coverBmp.asImageBitmap(),
+                                contentDescription = "Album Art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (animatedFile != null) {
+                            AnimatedArtworkVideo(
+                                file = animatedFile,
+                                isPlaying = isPlaying,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        // Bottom scrim for crisp iOS-style title & artist legibility over left artwork
+                        Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(bottom = if (isPosterMode) 12.dp else 112.dp),
-                        )
-                    } else {
-                        SyncedLyricsPanel(
-                            lyrics = ui.lyrics,
-                            isLoading = ui.lyricsLoading,
-                            hasTrack = ui.track != null,
-                            isConnected = ui.isConnected,
-                            playback = ui.playback,
-                            clockOffsetMs = ui.clockOffsetMs,
-                            durationMs = ui.track?.durationMs ?: 0L,
-                            settings = settings,
-                            accentColor = accentColor,
-                            onTapPanel = onTogglePoster,
-                            onSeekToLine = onSeek,
-                            bottomContentPadding = 128.dp,
-                            bottomFadeHeight = if (isPosterMode) 36.dp else 156.dp,
-                            modifier = Modifier.fillMaxSize(),
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.42f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            Color.Black.copy(alpha = 0.42f),
+                                            Color.Black.copy(alpha = 0.78f),
+                                        ),
+                                    ),
+                                ),
                         )
                     }
+
+                    // Smoothly crossfaded optical blur melt over the seam (28..100%):
+                    // Samples animated cover keyframes when animated art is active (and crossfades if
+                    // the animated scene shifts colors), or static art whenever it changes/upgrades.
+                    AnimatedSeamBackdrop(
+                        animatedFrames = if (animatedFile != null) ui.animatedBackdropFrames else emptyList(),
+                        loopDurationMs = ui.animatedLoopDurationMs,
+                        fallbackArt = ui.displayArt ?: ui.blurredBg,
+                        isPlaying = isPlaying && !settings.liteVisualsEnabled,
+                        dimAlpha = (settings.bgDimAlpha * 0.58f).coerceIn(0.26f, 0.54f),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.80f),
+                    )
+
+                    // Far-left sleek iOS translucent vertical volume rail (cutout-safe so it clears punch-hole camera)
                     androidx.compose.animation.AnimatedVisibility(
                         visible = !isPosterMode,
-                        enter = fadeIn(tween(240, easing = AppleFluidEasing)) + slideInVertically(tween(260, easing = AppleFluidEasing)) { it / 3 },
-                        exit = fadeOut(tween(160, easing = AppleFluidEasing)) + slideOutVertically(tween(200, easing = AppleFluidEasing)) { it / 3 },
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                        enter = fadeIn(tween(240, easing = AppleFluidEasing)),
+                        exit = fadeOut(tween(160, easing = AppleFluidEasing)),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .displayCutoutPadding()
+                            .padding(start = 14.dp, top = 24.dp, bottom = 92.dp),
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 12.dp, bottom = 4.dp),
+                        VerticalVolumeRail(
+                            serverVolume = ui.volume,
+                            isMuted = ui.isMuted,
+                            accentColor = accentColor,
+                            onVolume = onVolume,
+                            onToggleMute = onToggleMute,
+                            modifier = Modifier.fillMaxHeight(0.72f),
+                        )
+                    }
+
+                    // Bottom-left Title & Artist sitting cleanly over the full-bleed cover (cutout-safe, like iOS Apple Music)
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .displayCutoutPadding()
+                            .fillMaxWidth(0.42f)
+                            .padding(start = 20.dp, end = 16.dp, bottom = 22.dp),
+                    ) {
+                        Text(
+                            text = ui.track?.title?.ifBlank { "Not Playing" } ?: "Not Playing",
+                            color = Color.White,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.4).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val artistStr = ui.track?.artist.orEmpty()
+                        if (artistStr.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = artistStr,
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val srcLabel = if (settings.showSourceLabel && ui.track != null) formatSourceLabel(ui.track.source) else null
+                        if (!srcLabel.isNullOrBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = srcLabel.uppercase(),
+                                    color = Color.White.copy(alpha = 0.52f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    letterSpacing = 1.1.sp,
+                                    maxLines = 1,
+                                )
+                                if (settings.audioVisualizerEnabled) {
+                                    MiniAudioWaveform(
+                                        isPlaying = isPlaying && !settings.liteVisualsEnabled,
+                                        color = Color.White.copy(alpha = 0.70f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Right side: crisp lyrics + zero-recomp iOS seekbar + large iOS transport buttons (50..100%)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.50f)
+                            .padding(start = 8.dp, end = 26.dp, top = 20.dp, bottom = 14.dp),
+                    ) {
+                        if (false) {
+                            SolenneKineticStageRouter(
+                                lyrics = ui.lyrics,
+                                isLoading = ui.lyricsLoading,
+                                hasTrack = ui.track != null,
+                                livePosMs = livePosMsState.value,
+                                settings = settings,
+                                accentColor = accentColor,
+                                overVideo = false,
+                                onTapStage = onTogglePoster,
+                                artworkBitmap = ui.displayArt ?: ui.blurredBg,
+                                compactMode = true,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = if (isPosterMode) 12.dp else 124.dp),
+                            )
+                        } else {
+                            SyncedLyricsPanel(
+                                lyrics = ui.lyrics,
+                                isLoading = ui.lyricsLoading,
+                                hasTrack = ui.track != null,
+                                isConnected = ui.isConnected,
+                                playback = ui.playback,
+                                clockOffsetMs = ui.clockOffsetMs,
+                                durationMs = ui.track?.durationMs ?: 0L,
+                                settings = settings,
+                                accentColor = accentColor,
+                                onTapPanel = onTogglePoster,
+                                onSeekToLine = onSeek,
+                                sponsorBlockSegments = ui.sponsorBlockSegments,
+                                bottomContentPadding = 136.dp,
+                                bottomFadeHeight = if (isPosterMode) 36.dp else 164.dp,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isPosterMode,
+                            enter = fadeIn(tween(240, easing = AppleFluidEasing)) + slideInVertically(tween(260, easing = AppleFluidEasing)) { it / 3 },
+                            exit = fadeOut(tween(160, easing = AppleFluidEasing)) + slideOutVertically(tween(200, easing = AppleFluidEasing)) { it / 3 },
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                         ) {
-                            SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
-                            Spacer(Modifier.height(8.dp))
-                            TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 10.dp, bottom = 4.dp),
+                            ) {
+                                LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
+                                Spacer(Modifier.height(6.dp))
+                                TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
+                            }
+                        }
+                    }
+                }
+            } else {
+                val baseArt = if (isPosterMode) {
+                    minOf(maxHeight * 0.64f, maxWidth * 0.34f)
+                } else {
+                    minOf(maxHeight * 0.60f, maxWidth * 0.32f)
+                }
+                val targetArtSize = (baseArt * settings.artSizeScale).coerceIn(110.dp, minOf(maxHeight * 0.84f, maxWidth * 0.46f))
+                val artSize by animateDpAsState(targetArtSize, tween(360, easing = AppleFluidEasing), label = "l2_art")
+
+                Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    AnimatedVisibility(
+                        visible = !isPosterMode,
+                        enter = fadeIn(tween(280, easing = AppleFluidEasing)) + expandHorizontally(tween(320, easing = AppleFluidEasing)),
+                        exit = fadeOut(tween(180, easing = AppleFluidEasing)) + shrinkHorizontally(tween(260, easing = AppleFluidEasing)),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            VerticalVolumeRail(ui.volume, ui.isMuted, accentColor, onVolume, onToggleMute, Modifier.height(artSize * 1.05f))
+                            Spacer(Modifier.width(14.dp))
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.width(artSize + 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        ArtworkCard(
+                            bitmap = ui.displayArt,
+                            animatedFile = animatedFile,
+                            trackKey = ui.track?.id ?: "",
+                            isPlaying = isPlaying,
+                            cornerDp = settings.artCornerDp,
+                            coverStyle = settings.coverStyle,
+                            accentColor = accentColor,
+                            slideDirection = slideDirection,
+                            gesturesEnabled = settings.artworkGesturesEnabled,
+                            posterEnabled = settings.posterModeEnabled,
+                            doubleTapSeekEnabled = settings.doubleTapSeekEnabled,
+                            seekStepSec = settings.doubleTapSeekSec,
+                            onSingleTap = onTogglePoster,
+                            onDoubleTapPlayPause = onPlayPause,
+                            onSeekRelative = onSeekRelative,
+                            onSwipeNext = onNext,
+                            onSwipePrev = onPrev,
+                            modifier = Modifier.size(artSize),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.fillMaxWidth())
+                    }
+
+                    Spacer(Modifier.width(22.dp))
+
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxHeight().padding(top = 18.dp),
+                    ) {
+                        if (false) {
+                            SolenneKineticStageRouter(
+                                lyrics = ui.lyrics,
+                                isLoading = ui.lyricsLoading,
+                                hasTrack = ui.track != null,
+                                livePosMs = livePosMsState.value,
+                                settings = settings,
+                                accentColor = accentColor,
+                                overVideo = false,
+                                onTapStage = onTogglePoster,
+                                artworkBitmap = ui.displayArt ?: ui.blurredBg,
+                                compactMode = true,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = if (isPosterMode) 12.dp else 120.dp),
+                            )
+                        } else {
+                            SyncedLyricsPanel(
+                                lyrics = ui.lyrics,
+                                isLoading = ui.lyricsLoading,
+                                hasTrack = ui.track != null,
+                                isConnected = ui.isConnected,
+                                playback = ui.playback,
+                                clockOffsetMs = ui.clockOffsetMs,
+                                durationMs = ui.track?.durationMs ?: 0L,
+                                settings = settings,
+                                accentColor = accentColor,
+                                onTapPanel = onTogglePoster,
+                                onSeekToLine = onSeek,
+                                sponsorBlockSegments = ui.sponsorBlockSegments,
+                                bottomContentPadding = 136.dp,
+                                bottomFadeHeight = if (isPosterMode) 36.dp else 164.dp,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isPosterMode,
+                            enter = fadeIn(tween(240, easing = AppleFluidEasing)) + slideInVertically(tween(260, easing = AppleFluidEasing)) { it / 3 },
+                            exit = fadeOut(tween(160, easing = AppleFluidEasing)) + slideOutVertically(tween(200, easing = AppleFluidEasing)) { it / 3 },
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp, bottom = 4.dp),
+                            ) {
+                                LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
+                                Spacer(Modifier.height(6.dp))
+                                TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
+                            }
                         }
                     }
                 }
@@ -1398,6 +2151,7 @@ private fun SplitLyricsLayout(
                     ArtworkCard(
                         bitmap = ui.displayArt,
                         animatedFile = animatedFile,
+                        animatedPosterFrame = ui.animatedPosterFrame,
                         trackKey = ui.track?.id ?: "",
                         isPlaying = isPlaying,
                         cornerDp = (settings.artCornerDp * 0.7f).toInt().coerceAtLeast(8),
@@ -1416,16 +2170,16 @@ private fun SplitLyricsLayout(
                         modifier = Modifier.size(miniArtSize),
                     )
                     Spacer(Modifier.width(14.dp))
-                    TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, modifier = Modifier.weight(1f))
+                    TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(14.dp))
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (settings.lyricsAnimMode == "typography" || settings.lyricsAnimMode == "links") {
+                    if (false) {
                         SolenneKineticStageRouter(
                             lyrics = ui.lyrics,
                             isLoading = ui.lyricsLoading,
                             hasTrack = ui.track != null,
-                            livePosMs = livePosMs,
+                            livePosMs = livePosMsState.value,
                             settings = settings,
                             accentColor = accentColor,
                             overVideo = false,
@@ -1449,6 +2203,7 @@ private fun SplitLyricsLayout(
                             accentColor = accentColor,
                             onTapPanel = onTogglePoster,
                             onSeekToLine = onSeek,
+                                sponsorBlockSegments = ui.sponsorBlockSegments,
                             bottomContentPadding = 148.dp,
                             bottomFadeHeight = if (isPosterMode) 40.dp else 172.dp,
                             modifier = Modifier.fillMaxSize(),
@@ -1465,7 +2220,7 @@ private fun SplitLyricsLayout(
                                 .fillMaxWidth()
                                 .padding(top = 14.dp, bottom = 6.dp),
                         ) {
-                            SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                            LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                             Spacer(Modifier.height(12.dp))
                             TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
                         }
@@ -1486,7 +2241,7 @@ private fun PureLyricsLayout(
     ui: SolenneUiState,
     settings: SolenneSettings,
     isPlaying: Boolean,
-    livePosMs: Long,
+    livePosMsState: State<Long>,
     accentColor: Color,
     onTogglePoster: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1510,7 +2265,7 @@ private fun PureLyricsLayout(
         TrackMetadata(
             track = ui.track,
             large = false,
-            showSource = settings.showSourceLabel,
+            showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = if (isLandscape) 96.dp else 20.dp),
@@ -1524,12 +2279,13 @@ private fun PureLyricsLayout(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            if (settings.lyricsAnimMode == "typography" || settings.lyricsAnimMode == "links") {
+            if (false) {
                 SolenneKineticStageRouter(
                     lyrics = ui.lyrics,
                     isLoading = ui.lyricsLoading,
                     hasTrack = ui.track != null,
-                    livePosMs = livePosMs,
+                    livePosMs = 0L,
+                    livePosMsProvider = { livePosMsState.value },
                     settings = settings,
                     accentColor = accentColor,
                     overVideo = false,
@@ -1552,6 +2308,7 @@ private fun PureLyricsLayout(
                     accentColor = accentColor,
                     onTapPanel = onTogglePoster,
                     onSeekToLine = onSeek,
+                                sponsorBlockSegments = ui.sponsorBlockSegments,
                     bottomContentPadding = if (isLandscape) 128.dp else 148.dp,
                     bottomFadeHeight = if (isPosterMode) 40.dp else if (isLandscape) 156.dp else 172.dp,
                     modifier = Modifier
@@ -1576,7 +2333,7 @@ private fun PureLyricsLayout(
                         modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                        LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                         Spacer(Modifier.height(10.dp))
                         TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = isLandscape)
                     }
@@ -1597,7 +2354,7 @@ private fun StandByClockDockLayout(
     settings: SolenneSettings,
     isPlaying: Boolean,
     animatedFile: File?,
-    livePosMs: Long,
+    livePosMsState: State<Long>,
     accentColor: Color,
     slideDirection: Int,
     onTogglePoster: () -> Unit,
@@ -1627,7 +2384,149 @@ private fun StandByClockDockLayout(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         if (isLandscape) {
-            val artSize = minOf(maxHeight * 0.78f, maxWidth * 0.38f).coerceAtLeast(120.dp)
+            val useEdgeCanvas = settings.coverStyle == "canvas" &&
+                !settings.liteVisualsEnabled &&
+                (animatedFile != null || ui.displayArt != null)
+
+            if (useEdgeCanvas) {
+                val curOnTap by rememberUpdatedState(onTogglePoster)
+                val curOnDoubleTap by rememberUpdatedState(onPlayPause)
+                val curOnNext by rememberUpdatedState(onNext)
+                val curOnPrev by rememberUpdatedState(onPrev)
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Left-side edge-to-edge animated / static artwork (0..52%)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.52f)
+                            .pointerInput(settings.artworkGesturesEnabled, settings.posterModeEnabled) {
+                                detectTapGestures(
+                                    onTap = { if (settings.posterModeEnabled) curOnTap() },
+                                    onDoubleTap = { if (settings.artworkGesturesEnabled) curOnDoubleTap() },
+                                )
+                            }
+                            .pointerInput(settings.artworkGesturesEnabled) {
+                                if (settings.artworkGesturesEnabled) {
+                                    var totalDrag = 0f
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { totalDrag = 0f },
+                                        onHorizontalDrag = { _, amt -> totalDrag += amt },
+                                        onDragEnd = {
+                                            if (totalDrag < -72f) curOnNext()
+                                            else if (totalDrag > 72f) curOnPrev()
+                                        },
+                                    )
+                                }
+                            },
+                    ) {
+                        val coverBmp = if (animatedFile != null) (ui.animatedPosterFrame ?: ui.displayArt) else ui.displayArt
+                        if (coverBmp != null) {
+                            Image(
+                                bitmap = coverBmp.asImageBitmap(),
+                                contentDescription = "Album Art",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        if (animatedFile != null) {
+                            AnimatedArtworkVideo(
+                                file = animatedFile,
+                                isPlaying = isPlaying,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+
+                    // Smoothly crossfaded optical blur melt over the seam (28..100%):
+                    // Samples animated cover keyframes when animated art is active (and crossfades if
+                    // the animated scene shifts colors), or static art whenever it changes/upgrades.
+                    AnimatedSeamBackdrop(
+                        animatedFrames = if (animatedFile != null) ui.animatedBackdropFrames else emptyList(),
+                        loopDurationMs = ui.animatedLoopDurationMs,
+                        fallbackArt = ui.displayArt ?: ui.blurredBg,
+                        isPlaying = isPlaying && !settings.liteVisualsEnabled,
+                        dimAlpha = (settings.bgDimAlpha * 0.58f).coerceIn(0.26f, 0.54f),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.80f),
+                    )
+
+                    // Far-left cutout-safe vertical volume rail
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !isPosterMode,
+                        enter = fadeIn(tween(240, easing = AppleFluidEasing)),
+                        exit = fadeOut(tween(160, easing = AppleFluidEasing)),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .displayCutoutPadding()
+                            .padding(start = 14.dp, top = 28.dp, bottom = 28.dp),
+                    ) {
+                        VerticalVolumeRail(
+                            serverVolume = ui.volume,
+                            isMuted = ui.isMuted,
+                            accentColor = accentColor,
+                            onVolume = onVolume,
+                            onToggleMute = onToggleMute,
+                            modifier = Modifier.fillMaxHeight(0.76f),
+                        )
+                    }
+
+                    // Right side: big StandBy clock + date + metadata + controls (50..100%)
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .fillMaxWidth(0.50f)
+                            .padding(start = 12.dp, end = 28.dp, top = 16.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = clockStr,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            color = Color.White.copy(alpha = 0.94f),
+                            fontSize = if (isPosterMode) 76.sp else 58.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = (-2.0).sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = dateStr.uppercase(Locale.getDefault()),
+                            color = accentColor.copy(alpha = 0.78f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 1.6.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        TrackMetadata(
+                            ui.track,
+                            large = false,
+                            showSource = settings.showSourceLabel,
+                            showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled,
+                            isPlaying = isPlaying,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        AnimatedVisibility(
+                            visible = !isPosterMode,
+                            enter = fadeIn(tween(260, easing = AppleFluidEasing)) + expandVertically(),
+                            exit = fadeOut(tween(180, easing = AppleFluidEasing)) + shrinkVertically(),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
+                                Spacer(Modifier.height(10.dp))
+                                TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
+                            }
+                        }
+                    }
+                }
+            } else {
+            val baseArt = minOf(maxHeight * 0.78f, maxWidth * 0.38f)
+            val targetArtSize = (baseArt * settings.artSizeScale).coerceIn(110.dp, minOf(maxHeight * 0.94f, maxWidth * 0.54f))
+            val artSize by animateDpAsState(targetArtSize, tween(360, easing = AppleFluidEasing), label = "l1_clock_art")
             Row(
                 modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1647,6 +2546,7 @@ private fun StandByClockDockLayout(
                 ArtworkCard(
                     bitmap = ui.displayArt,
                     animatedFile = animatedFile,
+                    animatedPosterFrame = ui.animatedPosterFrame,
                     trackKey = ui.track?.id ?: "",
                     isPlaying = isPlaying,
                     cornerDp = settings.artCornerDp,
@@ -1690,7 +2590,7 @@ private fun StandByClockDockLayout(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(14.dp))
-                    TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, modifier = Modifier.fillMaxWidth())
+                    TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.fillMaxWidth())
 
                     AnimatedVisibility(
                         visible = !isPosterMode,
@@ -1698,12 +2598,13 @@ private fun StandByClockDockLayout(
                         exit = fadeOut(tween(180, easing = AppleFluidEasing)) + shrinkVertically(),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                            SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                            LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                             Spacer(Modifier.height(10.dp))
                             TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
                         }
                     }
                 }
+            }
             }
         } else {
             val artSize = minOf(maxWidth * 0.62f, maxHeight * 0.32f).coerceAtLeast(120.dp)
@@ -1732,6 +2633,7 @@ private fun StandByClockDockLayout(
                 ArtworkCard(
                     bitmap = ui.displayArt,
                     animatedFile = animatedFile,
+                    animatedPosterFrame = ui.animatedPosterFrame,
                     trackKey = ui.track?.id ?: "",
                     isPlaying = isPlaying,
                     cornerDp = settings.artCornerDp,
@@ -1749,14 +2651,14 @@ private fun StandByClockDockLayout(
                     onSwipePrev = onPrev,
                     modifier = Modifier.size(artSize),
                 )
-                TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, modifier = Modifier.fillMaxWidth())
+                TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.fillMaxWidth())
                 AnimatedVisibility(
                     visible = !isPosterMode,
                     enter = fadeIn(tween(260, easing = AppleFluidEasing)) + expandVertically(),
                     exit = fadeOut(tween(180, easing = AppleFluidEasing)) + shrinkVertically(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                        LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                         Spacer(Modifier.height(12.dp))
                         TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
                     }
@@ -1825,6 +2727,7 @@ private fun CenterShowcaseLayout(
                 ArtworkCard(
                     bitmap = ui.displayArt,
                     animatedFile = animatedFile,
+                    animatedPosterFrame = ui.animatedPosterFrame,
                     trackKey = ui.track?.id ?: "",
                     isPlaying = isPlaying,
                     cornerDp = settings.artCornerDp,
@@ -1843,7 +2746,7 @@ private fun CenterShowcaseLayout(
                     modifier = Modifier.size(artSize),
                 )
                 Spacer(Modifier.height(12.dp))
-                TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, modifier = Modifier.widthIn(max = 460.dp))
+                TrackMetadata(ui.track, large = false, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.widthIn(max = 460.dp))
 
                 AnimatedVisibility(
                     visible = !isPosterMode,
@@ -1865,8 +2768,103 @@ private fun CenterShowcaseLayout(
 }
 
 // =========================================================================
+// LAYOUT 4: PURE TYPOGRAPHY STAGE (Links, Editorial, Collage & Flight — Zero MV/Video!)
 // =========================================================================
-// LAYOUT 7: MUSIC VIDEO + LYRICFLOW TYPOGRAPHY STAGE
+@Composable
+private fun TypographyPosterLayout(
+    isLandscape: Boolean,
+    isPosterMode: Boolean,
+    ui: SolenneUiState,
+    settings: SolenneSettings,
+    isPlaying: Boolean,
+    livePosMsState: State<Long>,
+    accentColor: Color,
+    onTogglePoster: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onToggleRemaining: () -> Unit,
+) {
+    val trackTitle = ui.track?.title.orEmpty()
+    val trackArtist = ui.track?.artist.orEmpty()
+    val activeTypoMode = if (settings.cinemaAnimMode in listOf("links", "editorial", "collage", "flight")) {
+        settings.cinemaAnimMode
+    } else {
+        "editorial"
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        // Pure Full-Bleed Colorful Typography Stage (Links, Editorial, or Collage — zero video/blur/mesh overhead)
+        SolenneKineticStageRouter(
+            lyrics = ui.lyrics,
+            isLoading = ui.lyricsLoading,
+            hasTrack = ui.track != null,
+            livePosMs = 0L,
+            livePosMsProvider = { adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments) },
+            settings = settings,
+            accentColor = accentColor,
+            overVideo = false,
+            onTapStage = onTogglePoster,
+            artworkBitmap = ui.displayArt ?: ui.blurredBg,
+            trackArtist = trackArtist,
+            trackTitle = trackTitle,
+            isPlaying = isPlaying,
+            forcedMode = activeTypoMode,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        // Minimal Top HUD (Hidden in Poster Mode)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isPosterMode,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 128.dp, top = 12.dp),
+        ) {
+            Text(
+                text = if (trackTitle.isNotBlank()) "$trackTitle · $trackArtist" else "Typography",
+                color = Color.White.copy(alpha = 0.90f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // Compact Bottom Transport HUD (Hidden in Poster Mode)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isPosterMode,
+            enter = fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 3 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 3 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 10.dp),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
+                    Spacer(Modifier.height(6.dp))
+                    TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// LAYOUT 5: DEDICATED MUSIC VIDEO STAGE (MV + Flow / Links / Clean Video)
 // =========================================================================
 @Composable
 private fun MusicVideoLyricsLayout(
@@ -1876,7 +2874,7 @@ private fun MusicVideoLyricsLayout(
     settings: SolenneSettings,
     isPlaying: Boolean,
     animatedFile: File?,
-    livePosMs: Long,
+    livePosMsState: State<Long>,
     accentColor: Color,
     onTogglePoster: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1888,6 +2886,7 @@ private fun MusicVideoLyricsLayout(
     onToggleRemaining: () -> Unit,
     onCommitSettings: (SolenneSettings) -> Unit,
 ) {
+    val activeMvMode = if (settings.mvAnimMode in listOf("flow", "links", "off")) settings.mvAnimMode else "flow"
     val trackTitle = ui.track?.title.orEmpty()
     val trackArtist = ui.track?.artist.orEmpty()
     val trackKey = "$trackArtist|$trackTitle"
@@ -1963,7 +2962,7 @@ private fun MusicVideoLyricsLayout(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        // 1. BOTTOM LAYER: 100% On-Phone Native Hardware MP4 Player (Zero PC Load, Zero Stalls!)
+        // 1. BOTTOM LAYER: 100% On-Phone Native Hardware MP4 Player
         if (activeVideo != null) {
             val cachedMp4 = localVideoFile
             if (cachedMp4 != null) {
@@ -1971,7 +2970,7 @@ private fun MusicVideoLyricsLayout(
                     SolenneLocalFileVideoPlayer(
                         videoFile = cachedMp4,
                         isPlaying = isPlaying,
-                        livePosMs = livePosMs,
+                        livePosMs = adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments),
                         sponsorSegments = sponsorSegments,
                         onVideoReady = { videoReady = true },
                         onVideoError = {
@@ -1987,7 +2986,7 @@ private fun MusicVideoLyricsLayout(
                     YouTubeEmbedFallbackPlayer(
                         videoId = activeVideo.videoId,
                         isPlaying = isPlaying,
-                        livePosMs = livePosMs,
+                        livePosMs = adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments),
                         sponsorSegments = sponsorSegments,
                         onVideoReady = { videoReady = true },
                         onVideoPaused = { videoReady = false },
@@ -2015,7 +3014,7 @@ private fun MusicVideoLyricsLayout(
             }
         }
 
-        // 2. OPAQUE ALBUM-COVER CURTAIN (Sits ON TOP while loading/paused, or permanently when song has no MV!)
+        // 2. OPAQUE ALBUM-COVER CURTAIN (while MV loads or when unavailable)
         if (curtainAlpha > 0.005f) {
             Box(
                 modifier = Modifier
@@ -2029,7 +3028,15 @@ private fun MusicVideoLyricsLayout(
                     label = "mv_curtain_art",
                     modifier = Modifier.fillMaxSize(),
                 ) { bmp ->
-                    if (bmp != null) {
+                    if (settings.typographyBlurBgEnabled && !settings.liteVisualsEnabled) {
+                        SolenneAmbientMeshBackground(
+                            artworkBitmap = ui.blurredBg ?: bmp,
+                            accentColor = accentColor,
+                            dimAlpha = (settings.bgDimAlpha * 0.85f).coerceIn(0.32f, 0.78f),
+                            isPlaying = isPlaying,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else if (bmp != null) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = null,
@@ -2057,39 +3064,62 @@ private fun MusicVideoLyricsLayout(
             }
         }
 
-        // 3. Cinema contrast scrim for razor-sharp typography legibility
+        // 3. Cinema contrast scrim for razor-sharp typography legibility (lighter when overlay is Off)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.36f),
-                            Color.Black.copy(alpha = 0.20f),
-                            Color.Black.copy(alpha = 0.58f),
-                        )
+                        colors = if (activeMvMode == "off") {
+                            listOf(
+                                Color.Black.copy(alpha = 0.22f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.36f),
+                            )
+                        } else {
+                            listOf(
+                                Color.Black.copy(alpha = 0.36f),
+                                Color.Black.copy(alpha = 0.20f),
+                                Color.Black.copy(alpha = 0.58f),
+                            )
+                        }
                     )
                 )
         )
 
-        // 4. Kinetic Typography Overlay (supports both LyricFlow Typography & smooth Mograph!)
-        SolenneKineticStageRouter(
-            lyrics = ui.lyrics,
-            isLoading = ui.lyricsLoading,
-            hasTrack = ui.track != null,
-            livePosMs = livePosMs,
-            settings = settings,
-            accentColor = accentColor,
-            overVideo = true,
-            onTapStage = onTogglePoster,
-            artworkBitmap = ui.displayArt ?: ui.blurredBg,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    top = if (isPosterMode) 10.dp else 46.dp,
-                    bottom = if (isPosterMode) 12.dp else 90.dp,
-                ),
-        )
+        // 4. MV Kinetic Overlay (Flow, Links, or Off for pure unobstructed MV)
+        if (activeMvMode != "off") {
+            SolenneKineticStageRouter(
+                lyrics = ui.lyrics,
+                isLoading = ui.lyricsLoading,
+                hasTrack = ui.track != null,
+                livePosMs = adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments),
+                settings = settings,
+                accentColor = accentColor,
+                overVideo = true,
+                onTapStage = onTogglePoster,
+                artworkBitmap = ui.displayArt ?: ui.blurredBg,
+                trackArtist = trackArtist,
+                trackTitle = trackTitle,
+                isPlaying = isPlaying,
+                forcedMode = activeMvMode,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        top = if (isPosterMode) 10.dp else 46.dp,
+                        bottom = if (isPosterMode) 12.dp else 90.dp,
+                    ),
+            )
+        } else {
+            val curTogglePoster by rememberUpdatedState(onTogglePoster)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { curTogglePoster() })
+                    },
+            )
+        }
 
         // 5. Ultra-clean Minimal Top HUD (Hidden in Poster Mode)
         androidx.compose.animation.AnimatedVisibility(
@@ -2151,7 +3181,7 @@ private fun MusicVideoLyricsLayout(
                     modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    SeekBarSection(livePosMs, ui.track?.durationMs ?: 0L, accentColor, settings.showRemainingTime, onToggleRemaining, onSeek)
+                    LiveSeekBarSection(livePosMsState, ui.track?.durationMs ?: 0L, settings.showRemainingTime, onToggleRemaining, onSeek)
                     Spacer(Modifier.height(6.dp))
                     TransportRow(isPlaying, ui.playback.shuffle, ui.playback.repeat, settings.showShuffleRepeat, accentColor, onPrev, onPlayPause, onNext, onToggleShuffle, onCycleRepeat, compact = true)
                 }
@@ -2250,9 +3280,9 @@ private fun CinemaPosterLayout(
                 )
             },
     ) {
-        // Full-bleed edge-to-edge high-res static cover
+        // Full-bleed edge-to-edge cover (uses animated poster frame when motion cover is active so layout swipes never flash static art)
         Crossfade(
-            targetState = ui.displayArt,
+            targetState = if (animatedFile != null) (ui.animatedPosterFrame ?: ui.displayArt) else ui.displayArt,
             animationSpec = tween(durationMillis = 520, easing = AppleFluidEasing),
             label = "cinema_art",
             modifier = Modifier.fillMaxSize(),
@@ -2293,7 +3323,7 @@ private fun CinemaPosterLayout(
         )
 
         // Kinetic Typography overlay over Cinema Poster when Typography mode is selected
-        if (settings.lyricsAnimMode == "typography" || settings.lyricsAnimMode == "links") {
+        if (false) {
             SolenneKineticStageRouter(
                 lyrics = ui.lyrics,
                 isLoading = ui.lyricsLoading,
@@ -2360,7 +3390,7 @@ private fun CinemaPosterLayout(
                 }
             }
 
-            TrackMetadata(ui.track, large = true, showSource = settings.showSourceLabel, modifier = Modifier.fillMaxWidth())
+            TrackMetadata(ui.track, large = true, showSource = settings.showSourceLabel, showVisualizer = settings.audioVisualizerEnabled && !settings.liteVisualsEnabled, isPlaying = isPlaying, modifier = Modifier.fillMaxWidth())
 
             AnimatedVisibility(
                 visible = !isPosterMode,
@@ -2560,16 +3590,15 @@ private fun PosterLeftEdgeVolumeOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF141418).copy(alpha = 0.78f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(20.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
                     .padding(horizontal = 10.dp, vertical = 12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .width(8.dp)
-                        .height(126.dp)
+                        .width(9.dp)
+                        .height(128.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f)),
+                        .background(Color.White.copy(alpha = 0.22f)),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     Box(
@@ -2577,7 +3606,7 @@ private fun PosterLeftEdgeVolumeOverlay(
                             .fillMaxWidth()
                             .fillMaxHeight(fillFrac)
                             .clip(CircleShape)
-                            .background(accentColor),
+                            .background(Color.White.copy(alpha = 0.78f)),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -2663,16 +3692,15 @@ private fun PosterRightEdgeBrightnessOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xFF141418).copy(alpha = 0.78f))
-                    .border(0.7.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(20.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
                     .padding(horizontal = 10.dp, vertical = 12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .width(8.dp)
-                        .height(126.dp)
+                        .width(9.dp)
+                        .height(128.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f)),
+                        .background(Color.White.copy(alpha = 0.22f)),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     Box(
@@ -2680,7 +3708,7 @@ private fun PosterRightEdgeBrightnessOverlay(
                             .fillMaxWidth()
                             .fillMaxHeight(shownFrac.coerceIn(0.02f, 1f))
                             .clip(CircleShape)
-                            .background(Color(0xFFFFE7A8)),
+                            .background(Color.White.copy(alpha = 0.78f)),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -2697,202 +3725,72 @@ private fun PosterRightEdgeBrightnessOverlay(
 }
 
 @Composable
-private fun DeskNightClockOverlay(
-    isLandscape: Boolean,
-    isConnected: Boolean,
-    hasTrack: Boolean,
-    accentColor: Color,
-    use24Hour: Boolean = false,
-    showSeconds: Boolean = false,
-    syncedWeather: SyncedWeatherInfo? = null,
-    onDismiss: () -> Unit,
+internal fun LiveSeekBarSection(
+    livePosMsState: State<Long>,
+    durationMs: Long,
+    showRemaining: Boolean,
+    onToggleRemaining: () -> Unit,
+    onSeek: (Long) -> Unit,
 ) {
-    val context = LocalContext.current
-    var clockStr by remember { mutableStateOf("") }
-    var dateStr by remember { mutableStateOf("") }
-    var batteryPct by remember { mutableIntStateOf(-1) }
-    var isCharging by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val safeDur = durationMs.coerceAtLeast(1L)
 
-    LaunchedEffect(use24Hour, showSeconds) {
-        val pattern = when {
-            use24Hour && showSeconds -> "HH:mm:ss"
-            use24Hour -> "HH:mm"
-            showSeconds -> "h:mm:ss"
-            else -> "h:mm"
+    // Recompose timestamp text at most 1x/second (never 60x/second!)
+    val shownSec by remember(durationMs, isDragging, dragFraction) {
+        derivedStateOf {
+            val ms = if (isDragging) (dragFraction * safeDur).toLong() else livePosMsState.value
+            (ms / 1000L).coerceAtLeast(0L)
         }
-        val timeFmt = SimpleDateFormat(pattern, Locale.getDefault())
-        val dateFmt = SimpleDateFormat("EEE, MMM d", Locale.getDefault())
-        while (true) {
-            val now = Date()
-            clockStr = timeFmt.format(now)
-            dateStr = dateFmt.format(now)
-            val battIntent = runCatching {
-                context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            }.getOrNull()
-            if (battIntent != null) {
-                val level = battIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = battIntent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                if (level >= 0) {
-                    batteryPct = ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+    }
+    val shownMs = shownSec * 1000L
+    val rightText = if (showRemaining && durationMs > 0L) {
+        "-${formatMs((durationMs - shownMs).coerceAtLeast(0L))}"
+    } else formatMs(durationMs)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        LiveSolenneScrubber(
+            progressProvider = { (livePosMsState.value.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f) },
+            onDragChange = { f ->
+                if (durationMs > 0L) {
+                    isDragging = true
+                    dragFraction = f
                 }
-                val status = battIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL
-            }
-            delay(if (showSeconds) 1_000L else 15_000L)
-        }
-    }
-
-    // Gentle OLED/Desk burn-in pixel shift every 45s
-    var shiftStep by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(45_000L)
-            shiftStep = (shiftStep + 1) % 8
-        }
-    }
-    val shiftAngle = shiftStep * (Math.PI / 4.0)
-    val shiftX by animateDpAsState(
-        targetValue = (cos(shiftAngle) * 10.0).dp,
-        animationSpec = tween(durationMillis = 3000, easing = LinearEasing),
-        label = "night_shift_x",
-    )
-    val shiftY by animateDpAsState(
-        targetValue = (sin(shiftAngle) * 8.0).dp,
-        animationSpec = tween(durationMillis = 3000, easing = LinearEasing),
-        label = "night_shift_y",
-    )
-
-    val statusCaption = when {
-        !isConnected -> "PC Disconnected · Tap to wake"
-        hasTrack -> "Paused · Tap to wake"
-        else -> "Standby · Tap to wake"
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier
-                .graphicsLayer {
-                    translationX = shiftX.toPx()
-                    translationY = shiftY.toPx()
-                }
-                .padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            },
+            onDragFinished = { f ->
+                if (durationMs > 0L) onSeek((f * safeDur).toLong())
+                isDragging = false
+            },
+            activeColor = Color.White.copy(alpha = 0.62f),
+            trackColor = Color.White.copy(alpha = 0.22f),
+            idleHeight = 7.dp,
+            activeHeight = 11.dp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().offset(y = (-3).dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = clockStr,
+                formatMs(shownMs),
                 style = TextStyle(fontFeatureSettings = "tnum"),
-                color = Color.White.copy(alpha = 0.88f),
-                fontSize = if (isLandscape) 114.sp else 86.sp,
+                color = Color.White.copy(alpha = 0.50f),
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Normal,
-                letterSpacing = (-3.0).sp,
-                textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.height(4.dp))
             Text(
-                text = dateStr.uppercase(Locale.getDefault()),
-                color = Color.White.copy(alpha = 0.44f),
-                fontSize = if (isLandscape) 15.sp else 13.sp,
+                rightText,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                color = Color.White.copy(alpha = 0.50f),
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Normal,
-                letterSpacing = 2.4.sp,
-                textAlign = TextAlign.Center,
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onToggleRemaining,
+                ),
             )
-            if (syncedWeather != null && syncedWeather.hasWeather) {
-                val isF = syncedWeather.weatherUnit.equals("F", ignoreCase = true)
-                val fmtTemp: (Double) -> String = { c ->
-                    val v = if (isF) (c * 9.0 / 5.0 + 32.0) else c
-                    "${kotlin.math.round(v).toInt()}°${if (isF) "F" else "C"}"
-                }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "${fmtTemp(syncedWeather.tempC)} · ${syncedWeather.condition} · ${syncedWeather.city}",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = if (isLandscape) 16.sp else 14.sp,
-                    fontWeight = FontWeight.Normal,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "H ${fmtTemp(syncedWeather.highC)}  ·  L ${fmtTemp(syncedWeather.lowC)}  ·  ${syncedWeather.humidityPct}% humidity",
-                    color = Color.White.copy(alpha = 0.38f),
-                    fontSize = if (isLandscape) 12.sp else 11.sp,
-                    fontWeight = FontWeight.Normal,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            if (batteryPct >= 0) {
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Canvas(modifier = Modifier.width(19.dp).height(9.dp)) {
-                        val bodyW = size.width - 2.5.dp.toPx()
-                        val bodyH = size.height
-                        val strokePx = 0.9.dp.toPx()
-                        val cornerPx = 2.2.dp.toPx()
-                        val tint = if (batteryPct <= 20 && !isCharging) {
-                            Color(0xFFFF6961).copy(alpha = 0.72f)
-                        } else {
-                            Color.White.copy(alpha = 0.40f)
-                        }
-                        drawRoundRect(
-                            color = tint,
-                            topLeft = Offset(0f, 0f),
-                            size = androidx.compose.ui.geometry.Size(bodyW, bodyH),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
-                            style = Stroke(width = strokePx),
-                        )
-                        val pad = 1.8.dp.toPx()
-                        val innerW = ((bodyW - pad * 2f) * (batteryPct / 100f).coerceIn(0.06f, 1f)).coerceAtLeast(1f)
-                        val innerH = (bodyH - pad * 2f).coerceAtLeast(1f)
-                        drawRoundRect(
-                            color = tint,
-                            topLeft = Offset(pad, pad),
-                            size = androidx.compose.ui.geometry.Size(innerW, innerH),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx(), 1.dp.toPx()),
-                        )
-                        val nubH = bodyH * 0.42f
-                        drawRoundRect(
-                            color = tint,
-                            topLeft = Offset(bodyW + 0.9.dp.toPx(), (bodyH - nubH) / 2f),
-                            size = androidx.compose.ui.geometry.Size(1.5.dp.toPx(), nubH),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx(), 1.dp.toPx()),
-                        )
-                    }
-                    Text(
-                        text = if (isCharging) "$batteryPct%  ·  Charging" else "$batteryPct%",
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                        color = Color.White.copy(alpha = 0.36f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = 0.4.sp,
-                    )
-                }
-            }
         }
-
-        Text(
-            text = statusCaption,
-            color = Color.White.copy(alpha = 0.26f),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Normal,
-            letterSpacing = 0.4.sp,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = if (isLandscape) 18.dp else 28.dp),
-        )
     }
 }
 
@@ -2928,10 +3826,10 @@ internal fun SeekBarSection(
                 if (durationMs > 0L) onSeek((dragFraction * safeDur).toLong())
                 isDragging = false
             },
-            activeColor = accentColor.copy(alpha = 0.94f),
-            trackColor = Color.White.copy(alpha = 0.18f),
-            idleHeight = 5.dp,
-            activeHeight = 9.dp,
+            activeColor = Color.White.copy(alpha = 0.62f),
+            trackColor = Color.White.copy(alpha = 0.22f),
+            idleHeight = 7.dp,
+            activeHeight = 11.dp,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
@@ -3014,10 +3912,10 @@ private fun VerticalVolumeRail(
                 ignoreEchoUntil = SystemClock.uptimeMillis() + 350L
                 isDragging = false
             },
-            activeColor = if (isMuted) Color.White.copy(alpha = 0.35f) else accentColor.copy(alpha = 0.94f),
-            trackColor = Color.White.copy(alpha = 0.18f),
-            idleWidth = 5.dp,
-            activeWidth = 9.dp,
+            activeColor = if (isMuted) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.62f),
+            trackColor = Color.White.copy(alpha = 0.22f),
+            idleWidth = 7.dp,
+            activeWidth = 11.dp,
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.height(10.dp))
@@ -3047,6 +3945,63 @@ private fun VerticalVolumeRail(
 }
 
 @Composable
+private fun IosMusicButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    pressedScale: Float = 0.84f,
+    nudgeX: Dp = 0.dp,
+    activePill: Boolean = false,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+        label = "ios_btn_scale",
+    )
+    val pressHaloAlpha by animateFloatAsState(
+        targetValue = if (isPressed) 0.15f else 0f,
+        animationSpec = tween(durationMillis = if (isPressed) 80 else 220, easing = AppleFluidEasing),
+        label = "ios_btn_halo",
+    )
+    val tx by animateDpAsState(
+        targetValue = if (isPressed) nudgeX else 0.dp,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 540f),
+        label = "ios_btn_nudge",
+    )
+    val pillAlpha by animateFloatAsState(
+        targetValue = if (activePill) 0.16f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = AppleFluidEasing),
+        label = "ios_btn_pill",
+    )
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = tx.toPx()
+            }
+            .clip(if (activePill) RoundedCornerShape(10.dp) else CircleShape)
+            .background(
+                when {
+                    pressHaloAlpha > 0.005f -> Color.White.copy(alpha = maxOf(pressHaloAlpha, pillAlpha))
+                    pillAlpha > 0.005f -> Color.White.copy(alpha = pillAlpha)
+                    else -> Color.Transparent
+                },
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
+}
+
+@Composable
 internal fun TransportRow(
     isPlaying: Boolean,
     shuffle: Boolean,
@@ -3060,15 +4015,16 @@ internal fun TransportRow(
     onCycleRepeat: () -> Unit,
     compact: Boolean,
 ) {
-    val repeatActive = repeat == "list" || repeat == "track"
+    val repeatActive = repeat == "list" || repeat == "track" || repeat == "all" || repeat == "one"
+    val isRepeatOne = repeat == "track" || repeat == "one"
     val shuffleTint by animateColorAsState(
-        targetValue = if (shuffle) accentColor else Color.White.copy(alpha = 0.52f),
-        animationSpec = tween(220, easing = AppleFluidEasing),
+        targetValue = if (shuffle) Color.White else Color.White.copy(alpha = 0.44f),
+        animationSpec = tween(200, easing = AppleFluidEasing),
         label = "shuffle_tint",
     )
     val repeatTint by animateColorAsState(
-        targetValue = if (repeatActive) accentColor else Color.White.copy(alpha = 0.52f),
-        animationSpec = tween(220, easing = AppleFluidEasing),
+        targetValue = if (repeatActive) Color.White else Color.White.copy(alpha = 0.44f),
+        animationSpec = tween(200, easing = AppleFluidEasing),
         label = "repeat_tint",
     )
 
@@ -3078,48 +4034,46 @@ internal fun TransportRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showShuffleRepeat) {
-            FrostedGlassButton(
+            IosMusicButton(
                 onClick = onToggleShuffle,
-                topAlpha = if (shuffle) 0.18f else 0.09f,
-                bottomAlpha = if (shuffle) 0.08f else 0.03f,
-                tintColor = if (shuffle) accentColor else Color.White,
                 pressedScale = 0.86f,
-                modifier = Modifier.size(if (compact) 38.dp else 42.dp),
+                activePill = shuffle,
+                modifier = Modifier.size(if (compact) 42.dp else 46.dp),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(SolenneIcons.Shuffle, contentDescription = "Shuffle", tint = shuffleTint, modifier = Modifier.size(if (compact) 17.dp else 19.dp))
-                    if (shuffle) {
-                        Spacer(Modifier.height(2.dp))
-                        Box(modifier = Modifier.size(3.5.dp).clip(CircleShape).background(accentColor))
-                    }
-                }
+                Icon(
+                    imageVector = SolenneIcons.Shuffle,
+                    contentDescription = "Shuffle",
+                    tint = shuffleTint,
+                    modifier = Modifier.size(if (compact) 21.dp else 23.dp),
+                )
             }
         }
 
-        FrostedGlassButton(
+        IosMusicButton(
             onClick = onPrev,
-            topAlpha = 0.14f,
-            bottomAlpha = 0.05f,
-            pressedScale = 0.88f,
+            pressedScale = 0.84f,
             nudgeX = (-3).dp,
-            modifier = Modifier.size(if (compact) 46.dp else 50.dp),
+            modifier = Modifier.size(if (compact) 58.dp else 64.dp),
         ) {
-            Icon(SolenneIcons.SkipPrevious, contentDescription = "Previous", tint = Color.White.copy(alpha = 0.94f), modifier = Modifier.size(if (compact) 23.dp else 25.dp))
+            Icon(
+                imageVector = SolenneIcons.SkipPrevious,
+                contentDescription = "Previous",
+                tint = Color.White,
+                modifier = Modifier.size(if (compact) 35.dp else 40.dp),
+            )
         }
 
-        FrostedGlassButton(
+        IosMusicButton(
             onClick = onPlayPause,
-            topAlpha = 0.24f,
-            bottomAlpha = 0.10f,
-            pressedScale = 0.90f,
-            modifier = Modifier.size(if (compact) 58.dp else 64.dp),
+            pressedScale = 0.84f,
+            modifier = Modifier.size(if (compact) 68.dp else 76.dp),
         ) {
             AnimatedContent(
                 targetState = isPlaying,
                 transitionSpec = {
-                    (scaleIn(initialScale = 0.78f, animationSpec = tween(200, easing = AppleFluidEasing)) +
-                        fadeIn(tween(160, easing = AppleFluidEasing))) togetherWith
-                        (scaleOut(targetScale = 0.78f, animationSpec = tween(130)) + fadeOut(tween(130)))
+                    (scaleIn(initialScale = 0.78f, animationSpec = tween(180, easing = AppleFluidEasing)) +
+                        fadeIn(tween(150, easing = AppleFluidEasing))) togetherWith
+                        (scaleOut(targetScale = 0.78f, animationSpec = tween(120)) + fadeOut(tween(120)))
                 },
                 label = "play_pause_morph",
             ) { playing ->
@@ -3127,43 +4081,38 @@ internal fun TransportRow(
                     imageVector = if (playing) SolenneIcons.Pause else SolenneIcons.Play,
                     contentDescription = "Play/Pause",
                     tint = Color.White,
-                    modifier = Modifier.size(if (compact) 26.dp else 30.dp),
+                    modifier = Modifier.size(if (compact) 43.dp else 49.dp),
                 )
             }
         }
 
-        FrostedGlassButton(
+        IosMusicButton(
             onClick = onNext,
-            topAlpha = 0.14f,
-            bottomAlpha = 0.05f,
-            pressedScale = 0.88f,
+            pressedScale = 0.84f,
             nudgeX = 3.dp,
-            modifier = Modifier.size(if (compact) 46.dp else 50.dp),
+            modifier = Modifier.size(if (compact) 58.dp else 64.dp),
         ) {
-            Icon(SolenneIcons.SkipNext, contentDescription = "Next", tint = Color.White.copy(alpha = 0.94f), modifier = Modifier.size(if (compact) 23.dp else 25.dp))
+            Icon(
+                imageVector = SolenneIcons.SkipNext,
+                contentDescription = "Next",
+                tint = Color.White,
+                modifier = Modifier.size(if (compact) 35.dp else 40.dp),
+            )
         }
 
         if (showShuffleRepeat) {
-            FrostedGlassButton(
+            IosMusicButton(
                 onClick = onCycleRepeat,
-                topAlpha = if (repeatActive) 0.18f else 0.09f,
-                bottomAlpha = if (repeatActive) 0.08f else 0.03f,
-                tintColor = if (repeatActive) accentColor else Color.White,
                 pressedScale = 0.86f,
-                modifier = Modifier.size(if (compact) 38.dp else 42.dp),
+                activePill = repeatActive,
+                modifier = Modifier.size(if (compact) 42.dp else 46.dp),
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = if (repeat == "track") SolenneIcons.RepeatOne else SolenneIcons.Repeat,
-                        contentDescription = "Repeat",
-                        tint = repeatTint,
-                        modifier = Modifier.size(if (compact) 17.dp else 19.dp),
-                    )
-                    if (repeatActive) {
-                        Spacer(Modifier.height(2.dp))
-                        Box(modifier = Modifier.size(3.5.dp).clip(CircleShape).background(accentColor))
-                    }
-                }
+                Icon(
+                    imageVector = if (isRepeatOne) SolenneIcons.RepeatOne else SolenneIcons.Repeat,
+                    contentDescription = "Repeat",
+                    tint = repeatTint,
+                    modifier = Modifier.size(if (compact) 21.dp else 23.dp),
+                )
             }
         }
     }
@@ -3173,6 +4122,7 @@ internal fun TransportRow(
 private fun ArtworkCard(
     bitmap: Bitmap?,
     animatedFile: File?,
+    animatedPosterFrame: Bitmap? = null,
     trackKey: String,
     isPlaying: Boolean,
     cornerDp: Int,
@@ -3221,7 +4171,7 @@ private fun ArtworkCard(
 
     val vinylAngle = remember { Animatable(0f) }
     LaunchedEffect(coverStyle, isPlaying) {
-        if ((coverStyle == "vinyl" || coverStyle == "cassette" || coverStyle == "cd") && isPlaying) {
+        if ((coverStyle == "vinyl" || coverStyle == "cassette") && isPlaying) {
             while (true) {
                 val start = vinylAngle.value % 360f
                 vinylAngle.snapTo(start)
@@ -3247,7 +4197,7 @@ private fun ArtworkCard(
     val curIsPlaying by rememberUpdatedState(isPlaying)
 
     val isVinyl = coverStyle == "vinyl"
-    val isGlass = coverStyle == "glass"
+    val isGlass = false
     val outerShape = if (isVinyl) CircleShape else RoundedCornerShape(cornerDp.dp)
     val innerCornerDp = (cornerDp - 6).coerceAtLeast(4)
 
@@ -3426,7 +4376,7 @@ private fun ArtworkCard(
 
         Box(modifier = artInnerModifier, contentAlignment = Alignment.Center) {
             AnimatedContent(
-                targetState = Pair(trackKey, bitmap),
+                targetState = Pair(trackKey, if (animatedFile != null && !isVinyl) (animatedPosterFrame ?: bitmap) else bitmap),
                 contentAlignment = Alignment.Center,
                 transitionSpec = {
                     val trackChanged = initialState.first != targetState.first && initialState.first.isNotEmpty()
@@ -3535,39 +4485,110 @@ private fun formatSourceLabel(rawSource: String?): String? {
     if (s.isEmpty() || s.equals("Unknown", ignoreCase = true)) return null
     val low = s.lowercase()
     return when {
+        low.contains("youtube music") || low.contains("youtubemusic") || low.contains("ytmusic") || low.contains("youtube_music") || low.contains("ytmdesktop") -> "YouTube Music"
         low.contains("spotify") -> "Spotify"
-        low.contains("applemusic") || low.contains("itunes") -> "Apple Music"
+        low.contains("apple music") || low.contains("applemusic") || low.contains("itunes") -> "Apple Music"
         low.contains("cider") -> "Cider"
-        low.contains("youtubemusic") || low.contains("ytmusic") || low.contains("youtube_music") -> "YouTube Music"
         low.contains("tidal") -> "TIDAL"
-        low.contains("amazonmusic") || low.contains("amazon.music") -> "Amazon Music"
+        low.contains("amazon music") || low.contains("amazonmusic") || low.contains("amazon.music") -> "Amazon Music"
         low.contains("deezer") -> "Deezer"
         low.contains("qobuz") -> "Qobuz"
         low.contains("soundcloud") -> "SoundCloud"
+        low.contains("bandcamp") -> "Bandcamp"
+        low.contains("pandora") -> "Pandora"
+        low.contains("jiosaavn") || low.contains("saavn") -> "JioSaavn"
+        low.contains("gaana") -> "Gaana"
+        low.contains("wynk") -> "Wynk Music"
+        low.contains("hungama") -> "Hungama"
+        low.contains("anghami") -> "Anghami"
+        low.contains("qq music") || low.contains("qqmusic") -> "QQ Music"
+        low.contains("netease") || low.contains("cloudmusic") -> "NetEase Music"
+        low.contains("kugou") -> "KuGou"
+        low.contains("kuwo") -> "KuWo"
+        low.contains("melon") -> "Melon"
+        low.contains("genie") -> "Genie"
+        low.contains("line music") -> "LINE Music"
+        low.contains("yandex") -> "Yandex Music"
+        low.contains("vk music") || low.contains("vkmusic") -> "VK Music"
+        low.contains("zvuk") -> "Zvuk"
+        low.contains("plexamp") -> "Plexamp"
+        low.contains("plex") -> "Plex"
+        low.contains("jellyfin") -> "Jellyfin"
+        low.contains("navidrome") -> "Navidrome"
+        low.contains("mixcloud") -> "Mixcloud"
+        low.contains("audiomack") -> "Audiomack"
+        low.contains("boomplay") -> "Boomplay"
+        low.contains("iheart") -> "iHeartRadio"
+        low.contains("tunein") -> "TuneIn"
         low.contains("musicbee") -> "MusicBee"
-        low.contains("foobar2000") -> "foobar2000"
+        low.contains("foobar") -> "foobar2000"
         low.contains("aimp") -> "AIMP"
         low.contains("winamp") -> "Winamp"
         low.contains("dopamine") -> "Dopamine"
+        low.contains("harmonoid") -> "Harmonoid"
+        low.contains("nuclear") -> "Nuclear"
         low.contains("mediamonkey") -> "MediaMonkey"
-        low.contains("plexamp") -> "Plexamp"
-        low.contains("jellyfin") -> "Jellyfin"
         low.contains("roon") -> "Roon"
+        low.contains("audirvana") -> "Audirvana"
         low.contains("zunemusic") || low.contains("windowsmediaplayer") || low.contains("wmplayer") || low.contains("media.player") -> "Media Player"
         low.contains("vlc") -> "VLC"
         low.contains("mpv") -> "mpv"
         low.contains("potplayer") -> "PotPlayer"
         low.contains("mpc-hc") || low.contains("mpc-be") -> "MPC"
         low.contains("kodi") -> "Kodi"
+        low.contains("youtube") -> "YouTube"
+        low.contains("bilibili") -> "Bilibili"
+        low.contains("twitch") -> "Twitch"
         low.contains("brave") -> "Brave"
         low.contains("chrome") -> "Chrome"
-        low.contains("msedge") -> "Edge"
+        low.contains("msedge") || low.contains("edge") -> "Edge"
         low.contains("firefox") -> "Firefox"
         low.contains("opera") -> "Opera"
         low.contains("vivaldi") -> "Vivaldi"
         low.contains("arc") -> "Arc"
         low.contains("zen") -> "Zen"
-        else -> s.substringAfterLast('!').substringAfterLast('.').removeSuffix(".exe").trim().takeIf { it.length in 2..18 }
+        else -> s.substringAfterLast('!').substringAfterLast('.').removeSuffix(".exe").trim().takeIf { it.length in 2..20 }
+    }
+}
+
+@Composable
+internal fun MiniAudioWaveform(
+    isPlaying: Boolean,
+    color: Color = Color.White.copy(alpha = 0.72f),
+    modifier: Modifier = Modifier,
+) {
+    val phase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        while (true) {
+            withFrameMillis { ms ->
+                phase.floatValue = (ms % 60000L) / 1000f
+            }
+        }
+    }
+    Canvas(modifier = modifier.size(width = 16.dp, height = 10.dp)) {
+        val barCount = 5
+        val barW = size.width / (barCount * 2f - 1f)
+        val t = phase.floatValue
+        val freqs = floatArrayOf(4.2f, 5.9f, 4.9f, 6.4f, 3.8f)
+        val offsets = floatArrayOf(0.0f, 1.3f, 2.5f, 3.7f, 4.9f)
+        for (i in 0 until barCount) {
+            val hFrac = if (isPlaying) {
+                val wave = 0.5f + 0.5f * kotlin.math.sin(t * freqs[i] + offsets[i])
+                (0.24f + wave * 0.76f).coerceIn(0.22f, 1f)
+            } else {
+                0.24f
+            }
+            val barH = size.height * hFrac
+            val x = i * barW * 2f
+            val y = (size.height - barH) * 0.5f
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x, y),
+                size = androidx.compose.ui.geometry.Size(barW, barH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2f, barW / 2f),
+            )
+        }
     }
 }
 
@@ -3576,6 +4597,8 @@ private fun TrackMetadata(
     track: TrackInfo?,
     large: Boolean,
     showSource: Boolean = true,
+    showVisualizer: Boolean = false,
+    isPlaying: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val cleanTitle = track?.title
@@ -3642,19 +4665,31 @@ private fun TrackMetadata(
             )
             if (src != null) {
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    text = src.uppercase(Locale.getDefault()),
-                    color = Color.White.copy(alpha = 0.30f),
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp,
-                    fontWeight = FontWeight.Normal,
-                    letterSpacing = 1.6.sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
                     modifier = Modifier.fillMaxWidth(),
-                )
+                ) {
+                    Text(
+                        text = src.uppercase(Locale.getDefault()),
+                        color = Color.White.copy(alpha = 0.42f),
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 1.4.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (showVisualizer) {
+                        Spacer(Modifier.width(6.dp))
+                        MiniAudioWaveform(
+                            isPlaying = isPlaying,
+                            color = Color.White.copy(alpha = 0.62f),
+                        )
+                    }
+                }
             }
         }
     }
@@ -3663,4 +4698,218 @@ private fun TrackMetadata(
 private fun formatMs(ms: Long): String {
     val totalSec = (ms / 1000).coerceAtLeast(0)
     return "%02d:%02d".format(totalSec / 60, totalSec % 60)
+}
+
+/**
+ * Pre-bakes the horizontal left-feathered blurred backdrop + vertical readability scrim
+ * into a lightweight 180x100 ARGB_8888 bitmap ONCE per track so Split Canvas runs with
+ * ZERO per-frame Offscreen FBO / BlendMode.DstIn GPU passes over the hardware TextureView.
+ */
+@Composable
+private fun AnimatedSeamBackdrop(
+    animatedFrames: List<Bitmap>,
+    loopDurationMs: Long,
+    fallbackArt: Bitmap?,
+    isPlaying: Boolean,
+    dimAlpha: Float,
+    modifier: Modifier = Modifier,
+) {
+    val bakedFrames = remember(animatedFrames, fallbackArt, dimAlpha) {
+        if (animatedFrames.isNotEmpty()) {
+            animatedFrames.map { bakeFeatheredSeamBitmap(it, dimAlpha) }
+        } else {
+            listOf(bakeFeatheredSeamBitmap(fallbackArt, dimAlpha))
+        }
+    }
+
+    var activeIdx by remember(bakedFrames) { mutableIntStateOf(0) }
+    LaunchedEffect(bakedFrames, isPlaying, loopDurationMs) {
+        activeIdx = 0
+        if (bakedFrames.size > 1 && isPlaying) {
+            val stepMs = (loopDurationMs / bakedFrames.size).coerceIn(1800L, 4500L)
+            while (true) {
+                delay(stepMs)
+                activeIdx = (activeIdx + 1) % bakedFrames.size
+            }
+        }
+    }
+
+    val currentSeam = bakedFrames[activeIdx.coerceIn(0, bakedFrames.lastIndex)]
+    // True 100%-opaque dissolve: keep previous seam at alpha=1.0 underneath while incoming seam
+    // fades 0->1 on top. Standard Crossfade drops combined opacity to 75% mid-transition, which
+    // lets the 52% artwork edge bleed through as a vertical partition line!
+    var baseSeam by remember { mutableStateOf(currentSeam) }
+    var incomingSeam by remember { mutableStateOf<Bitmap?>(null) }
+    val fadeAnim = remember { Animatable(1f) }
+
+    LaunchedEffect(currentSeam) {
+        if (currentSeam !== baseSeam) {
+            incomingSeam = currentSeam
+            fadeAnim.snapTo(0f)
+            fadeAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (bakedFrames.size > 1) 1100 else 560,
+                    easing = AppleFluidEasing,
+                ),
+            )
+            baseSeam = currentSeam
+            incomingSeam = null
+        }
+    }
+
+    Box(modifier = modifier) {
+        Image(
+            bitmap = baseSeam.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize(),
+        )
+        val overlay = incomingSeam
+        if (overlay != null) {
+            Image(
+                bitmap = overlay.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = fadeAnim.value },
+            )
+        }
+    }
+}
+
+private fun bakeFeatheredSeamBitmap(sourceBmp: Bitmap?, dimAlpha: Float): Bitmap {
+    // High-quality 320x180 2-pass blurred backdrop + anti-banding dither + 12-stop smoothstep S-curve melt.
+    // The seam overlay spans x = 28%..100% (width = 72%), while the video spans x = 0%..52%.
+    // At seam u = 0.29 (x = 28% + 0.29*72% = 48.9%), alpha hits 100% OPAQUE — 3% BEFORE the video ends at 52%,
+    // making any hard vertical division mathematically impossible!
+    val w = 320
+    val h = 180
+    val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(out)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+
+    if (sourceBmp != null && !sourceBmp.isRecycled && sourceBmp.width > 0 && sourceBmp.height > 0) {
+        // Downsample + 2-pass fast box blur for creamy Apple Music optical blur with zero harsh banding
+        val bw = 80
+        val bh = 45
+        val small = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val sc = android.graphics.Canvas(small)
+        val srcRatio = sourceBmp.width.toFloat() / sourceBmp.height.toFloat()
+        val dstRatio = bw.toFloat() / bh.toFloat()
+        val srcRect = if (srcRatio > dstRatio) {
+            val cropW = (sourceBmp.height * dstRatio).toInt().coerceAtLeast(1)
+            val left = ((sourceBmp.width - cropW) / 2).coerceAtLeast(0)
+            android.graphics.Rect(left, 0, left + cropW, sourceBmp.height)
+        } else {
+            val cropH = (sourceBmp.width / dstRatio).toInt().coerceAtLeast(1)
+            val top = ((sourceBmp.height - cropH) / 2).coerceAtLeast(0)
+            android.graphics.Rect(0, top, sourceBmp.width, top + cropH)
+        }
+        sc.drawBitmap(sourceBmp, srcRect, android.graphics.Rect(0, 0, bw, bh), paint)
+        fastBoxBlurInPlace(small, radius = 9)
+        fastBoxBlurInPlace(small, radius = 6)
+        c.drawBitmap(small, null, android.graphics.Rect(0, 0, w, h), paint)
+        small.recycle()
+    } else {
+        c.drawColor(android.graphics.Color.rgb(10, 10, 14))
+    }
+
+    // Bake vertical dark readability scrim + subtle horizontal darkening toward right for lyrics pop
+    val topA = ((dimAlpha * 0.76f).coerceIn(0f, 1f) * 255f).toInt()
+    val midA = (dimAlpha.coerceIn(0f, 1f) * 255f).toInt()
+    val botA = ((dimAlpha + 0.14f).coerceAtMost(0.90f) * 255f).toInt()
+    val scrimPaint = android.graphics.Paint(android.graphics.Paint.DITHER_FLAG).apply {
+        shader = android.graphics.LinearGradient(
+            0f, 0f, 0f, h.toFloat(),
+            intArrayOf(
+                android.graphics.Color.argb(topA, 0, 0, 0),
+                android.graphics.Color.argb(midA, 0, 0, 0),
+                android.graphics.Color.argb(botA, 0, 0, 0),
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+    }
+    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), scrimPaint)
+
+    // Apply pixel-accurate smoothstep S-curve alpha melt (u = 0.0 -> 0%, u = 0.29 -> 100% solid)
+    // plus tiny 1-LSB triangular dither to eliminate 8-bit color banding completely.
+    val pixels = IntArray(w * h)
+    out.getPixels(pixels, 0, w, 0, 0, w, h)
+    // Seam spans x = 20%..100% (width 80%); hits 100% opaque at u = 0.375 (x = 50.0%, 2% before 52% art edge)
+    val fadeEndX = (w * 0.375f).toInt().coerceAtLeast(1)
+    for (y in 0 until h) {
+        val row = y * w
+        for (x in 0 until w) {
+            val idx = row + x
+            val p = pixels[idx]
+            // 2x2 ordered Bayer dither (-1..+1 LSB) eliminates dark-blue concentric banding
+            val bayer = (((x and 1) shl 1) or (y and 1)) - 1
+            val r = (((p ushr 16) and 0xFF) + bayer).coerceIn(0, 255)
+            val g = (((p ushr 8) and 0xFF) + bayer).coerceIn(0, 255)
+            val b = ((p and 0xFF) + bayer).coerceIn(0, 255)
+            val alpha = if (x >= fadeEndX) {
+                255
+            } else {
+                val t = x.toFloat() / fadeEndX.toFloat()
+                // Quintic smootherstep (6t^5 - 15t^4 + 10t^3): zero 1st & 2nd derivative at both edges -> invisible melt
+                val sCurve = t * t * t * (t * (t * 6f - 15f) + 10f)
+                (sCurve * 255f + 0.5f).toInt().coerceIn(0, 255)
+            }
+            pixels[idx] = (alpha shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+    out.setPixels(pixels, 0, w, 0, 0, w, h)
+    return out
+}
+
+private fun fastBoxBlurInPlace(bmp: Bitmap, radius: Int) {
+    val w = bmp.width
+    val h = bmp.height
+    if (w <= 2 || h <= 2 || radius < 1) return
+    val src = IntArray(w * h)
+    val tmp = IntArray(w * h)
+    bmp.getPixels(src, 0, w, 0, 0, w, h)
+    val div = radius * 2 + 1
+
+    // Horizontal pass
+    for (y in 0 until h) {
+        val row = y * w
+        var rSum = 0; var gSum = 0; var bSum = 0
+        for (i in -radius..radius) {
+            val p = src[row + i.coerceIn(0, w - 1)]
+            rSum += (p ushr 16) and 0xFF
+            gSum += (p ushr 8) and 0xFF
+            bSum += p and 0xFF
+        }
+        for (x in 0 until w) {
+            tmp[row + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+            val pOut = src[row + (x - radius).coerceIn(0, w - 1)]
+            val pIn = src[row + (x + radius + 1).coerceIn(0, w - 1)]
+            rSum += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
+            gSum += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
+            bSum += (pIn and 0xFF) - (pOut and 0xFF)
+        }
+    }
+    // Vertical pass
+    for (x in 0 until w) {
+        var rSum = 0; var gSum = 0; var bSum = 0
+        for (i in -radius..radius) {
+            val p = tmp[i.coerceIn(0, h - 1) * w + x]
+            rSum += (p ushr 16) and 0xFF
+            gSum += (p ushr 8) and 0xFF
+            bSum += p and 0xFF
+        }
+        for (y in 0 until h) {
+            src[y * w + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+            val pOut = tmp[(y - radius).coerceIn(0, h - 1) * w + x]
+            val pIn = tmp[(y + radius + 1).coerceIn(0, h - 1) * w + x]
+            rSum += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
+            gSum += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
+            bSum += (pIn and 0xFF) - (pOut and 0xFF)
+        }
+    }
+    bmp.setPixels(src, 0, w, 0, 0, w, h)
 }

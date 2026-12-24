@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.os.BatteryManager
+import android.os.SystemClock
 import android.graphics.BitmapFactory
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -47,6 +49,7 @@ data class PlaybackInfo(
     val updatedAtMs: Long = 0L,
     val shuffle: Boolean = false,
     val repeat: String = "none",
+    val receivedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
 )
 
 data class DeckButtonInfo(
@@ -215,10 +218,14 @@ data class SolenneUiState(
     val thumb: Bitmap? = null,
     val highResArt: Bitmap? = null,
     val animatedArtFile: File? = null,
+    val animatedPosterFrame: Bitmap? = null,
+    val animatedBackdropFrames: List<Bitmap> = emptyList(),
+    val animatedLoopDurationMs: Long = 0L,
     val blurredBg: Bitmap? = null,
     val accentColor: Int? = null,
     val lyrics: LyricsResult? = null,
     val lyricsLoading: Boolean = false,
+    val sponsorBlockSegments: List<SponsorBlockSegment> = emptyList(),
     val volume: Int = 50,
     val isMuted: Boolean = false,
     val micMuted: Boolean = false,
@@ -262,6 +269,7 @@ class SolenneClient(
     private val artworkProvider: ArtworkProvider = ItunesArtworkProvider(context),
     private val animatedArtworkProvider: AppleMusicArtworkProvider = AppleMusicArtworkProvider(context),
     private val lyricsProvider: LyricsProvider = LyricsProvider(context),
+    private val sponsorBlockProvider: SponsorBlockProvider = SponsorBlockProvider(),
 ) {
     private val store = AuthStore(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -288,9 +296,11 @@ class SolenneClient(
     private var fadeJob: Job? = null
     @Volatile private var fadeRestoreVolume: Int? = null
     private var pingJob: Job? = null
+    private var thumbJob: Job? = null
     private var artworkJob: Job? = null
     private var animatedJob: Job? = null
     private var lyricsJob: Job? = null
+    private var sponsorBlockJob: Job? = null
     @Volatile private var localLyricsTrackId: String? = null
     private var batteryReceiver: BroadcastReceiver? = null
     @Volatile private var lastSentBatteryPct: Int? = null
@@ -338,9 +348,29 @@ class SolenneClient(
         val t = _state.value.track ?: return
         if (animatedArtEnabled && _state.value.animatedArtFile == null) {
             fetchAnimatedForTrack(t)
-        } else if (!animatedArtEnabled && _state.value.animatedArtFile != null) {
+        } else if (!animatedArtEnabled && (_state.value.animatedArtFile != null || _state.value.animatedBackdropFrames.isNotEmpty())) {
             animatedJob?.cancel()
-            _state.update { it.copy(animatedArtFile = null) }
+            val fallbackArt = _state.value.displayArt
+            if (fallbackArt != null) {
+                scope.launch(Dispatchers.Default) {
+                    val blurred = createStaticBlurredBackground(fallbackArt)
+                    val accent = extractAccentColor(fallbackArt)
+                    _state.update {
+                        it.copy(
+                            animatedArtFile = null,
+                            animatedPosterFrame = null,
+                            animatedBackdropFrames = emptyList(),
+                            animatedLoopDurationMs = 0L,
+                            blurredBg = blurred,
+                            accentColor = accent,
+                        )
+                    }
+                }
+            } else {
+                _state.update {
+                    it.copy(animatedArtFile = null, animatedPosterFrame = null, animatedBackdropFrames = emptyList(), animatedLoopDurationMs = 0L)
+                }
+            }
         }
     }
 
@@ -359,9 +389,13 @@ class SolenneClient(
         scope.launch {
             reconnectJob?.cancel()
             pingJob?.cancel()
+            thumbJob?.cancel()
             artworkJob?.cancel()
+            artworkProvider.cancelInFlight()
             animatedJob?.cancel()
             lyricsJob?.cancel()
+            sponsorBlockJob?.cancel()
+            sponsorBlockProvider.cancelInFlight()
             val oldWs = ws
             ws = null
             isConnecting = false
@@ -722,19 +756,27 @@ class SolenneClient(
                 val id = obj.optString("id")
                 val title = obj.optString("title")
                 if (id.isEmpty() && title.isEmpty()) {
+                    thumbJob?.cancel()
                     artworkJob?.cancel()
+                    artworkProvider.cancelInFlight()
                     animatedJob?.cancel()
                     lyricsJob?.cancel()
+                    sponsorBlockJob?.cancel()
+                    sponsorBlockProvider.cancelInFlight()
                     _state.update {
                         it.copy(
                             track = null,
                             thumb = null,
                             highResArt = null,
                             animatedArtFile = null,
+                            animatedPosterFrame = null,
+                            animatedBackdropFrames = emptyList(),
+                            animatedLoopDurationMs = 0L,
                             blurredBg = null,
                             accentColor = null,
                             lyrics = null,
                             lyricsLoading = false,
+                            sponsorBlockSegments = emptyList(),
                             playback = PlaybackInfo(state = "stopped", positionMs = 0L, rate = 0.0),
                         )
                     }
@@ -748,15 +790,33 @@ class SolenneClient(
                     durationMs = obj.optLong("duration_ms", 0L),
                     source = obj.optString("source"),
                 )
-                val sameTrack = _state.value.track?.id == track.id
+                val prevTrack = _state.value.track
+                val sameTrack = prevTrack?.id == track.id
+                val durationUpdated = sameTrack &&
+                    track.durationMs >= 30_000L &&
+                    kotlin.math.abs(track.durationMs - (prevTrack?.durationMs ?: 0L)) >= 4000L
+                if (!sameTrack) {
+                    thumbJob?.cancel()
+                    artworkJob?.cancel()
+                    animatedJob?.cancel()
+                    lyricsJob?.cancel()
+                    sponsorBlockJob?.cancel()
+                    artworkProvider.cancelInFlight()
+                    sponsorBlockProvider.cancelInFlight()
+                }
                 _state.update {
                     if (sameTrack) it.copy(track = track)
                     else it.copy(
                         track = track,
+                        thumb = null,
                         highResArt = null,
                         animatedArtFile = null,
+                        animatedPosterFrame = null,
+                        animatedBackdropFrames = emptyList(),
+                        animatedLoopDurationMs = 0L,
                         lyrics = null,
                         lyricsLoading = true,
+                        sponsorBlockSegments = emptyList(),
                     )
                 }
                 if (!sameTrack) {
@@ -764,6 +824,14 @@ class SolenneClient(
                     if (highResEnabled) fetchHighResForTrack(track)
                     if (animatedArtEnabled) fetchAnimatedForTrack(track)
                     fetchLyricsForTrack(track)
+                    fetchSponsorBlockForTrack(track)
+                } else {
+                    if (highResEnabled && _state.value.highResArt == null && artworkJob?.isActive != true) {
+                        fetchHighResForTrack(track)
+                    }
+                    if (durationUpdated) {
+                        fetchSponsorBlockForTrack(track)
+                    }
                 }
             }
             "playback" -> {
@@ -774,6 +842,7 @@ class SolenneClient(
                     updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
                     shuffle = obj.optBoolean("shuffle", false),
                     repeat = obj.optString("repeat", "none"),
+                    receivedAtElapsedMs = SystemClock.elapsedRealtime(),
                 )
                 _state.update { it.copy(playback = pb) }
             }
@@ -1072,22 +1141,38 @@ class SolenneClient(
             "artwork_thumb" -> {
                 val trackId = obj.optString("track_id")
                 val b64 = obj.optString("data_b64")
-                if (b64.isNotEmpty()) {
-                    val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
-                    val bmp = bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                    if (bmp != null && !isLikelyBrowserAppIcon(bmp)) {
-                        scope.launch(Dispatchers.Default) {
-                            val blurred = createStaticBlurredBackground(bmp)
-                            val accent = extractAccentColor(bmp)
-                            _state.update { cur ->
-                                if (cur.track?.id == trackId || cur.track == null) {
-                                    cur.copy(
-                                        thumb = bmp,
-                                        blurredBg = cur.highResArt?.let { cur.blurredBg } ?: blurred,
-                                        accentColor = cur.highResArt?.let { cur.accentColor } ?: accent,
-                                    )
-                                } else cur
-                            }
+                if (b64.isNotEmpty() && (_state.value.track?.id == trackId || _state.value.track == null)) {
+                    thumbJob?.cancel()
+                    thumbJob = scope.launch(Dispatchers.Default) {
+                        val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return@launch
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        var sample = 1
+                        val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
+                        while (maxSrc / (sample * 2) >= 720) sample *= 2
+                        val bmp = BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.size,
+                            BitmapFactory.Options().apply { inSampleSize = sample },
+                        ) ?: return@launch
+                        if (isLikelyBrowserAppIcon(bmp)) {
+                            bmp.recycle()
+                            return@launch
+                        }
+                        if (_state.value.track?.id != trackId && _state.value.track != null) {
+                            bmp.recycle()
+                            return@launch
+                        }
+                        val blurred = createStaticBlurredBackground(bmp)
+                        val accent = extractAccentColor(bmp)
+                        _state.update { cur ->
+                            if (cur.track?.id == trackId || (cur.track == null && trackId.isEmpty())) {
+                                val keepBetterBackdrop = cur.highResArt != null || cur.animatedBackdropFrames.isNotEmpty()
+                                cur.copy(
+                                    thumb = bmp,
+                                    blurredBg = if (keepBetterBackdrop) cur.blurredBg else blurred,
+                                    accentColor = if (keepBetterBackdrop) cur.accentColor else accent,
+                                )
+                            } else cur
                         }
                     }
                 }
@@ -1223,9 +1308,9 @@ class SolenneClient(
     private fun parseFacesDeck(raw: String): List<FaceDeckItem> {
         val items = mutableListOf<FaceDeckItem>()
         if (raw.isBlank()) return items
-        val hydrated = hydrateFacesDeckAssets(raw)
+        // Keep asset_ref:<hash> tokens lazy in RAM; SolenneFacesPage hydrates only the active face on Dispatchers.IO.
         runCatching {
-            val arr = org.json.JSONArray(hydrated)
+            val arr = org.json.JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val f = arr.optJSONObject(i) ?: continue
                 f.remove("thumbnailDataUrl")
@@ -1294,7 +1379,12 @@ class SolenneClient(
             }
             _state.update { cur ->
                 if (cur.track?.id == track.id) {
-                    cur.copy(highResArt = highRes, blurredBg = blurred, accentColor = accent)
+                    val keepAnimBackdrop = cur.animatedArtFile != null && cur.animatedBackdropFrames.isNotEmpty()
+                    cur.copy(
+                        highResArt = highRes,
+                        blurredBg = if (keepAnimBackdrop) cur.blurredBg else blurred,
+                        accentColor = if (keepAnimBackdrop) cur.accentColor else accent,
+                    )
                 } else cur
             }
         }
@@ -1303,13 +1393,170 @@ class SolenneClient(
     private fun fetchAnimatedForTrack(track: TrackInfo) {
         animatedJob?.cancel()
         animatedJob = scope.launch {
-            val mp4 = animatedArtworkProvider.fetchAnimatedMp4(track) ?: return@launch
-            _state.update { cur ->
-                if (cur.track?.id == track.id && animatedArtEnabled) {
-                    cur.copy(animatedArtFile = mp4)
-                } else cur
+            val res = animatedArtworkProvider.fetchMotionAndStaticArt(track)
+            if (res.mp4File != null) {
+                _state.update { cur ->
+                    if (cur.track?.id == track.id && animatedArtEnabled) {
+                        cur.copy(animatedArtFile = res.mp4File)
+                    } else cur
+                }
+                // Extract 1..3 representative 160x160 keyframes ONCE off-main-thread so the
+                // blurred gradient & accent always match the actual animated cover (and smoothly
+                // crossfade if the animated cover shifts scenes/colors across its loop!).
+                val (posterFrame, animFrames, loopDurMs) = extractAnimatedBackdropKeyframes(res.mp4File)
+                if (animFrames.isNotEmpty()) {
+                    val primaryFrame = animFrames.first()
+                    val (blurred, accent) = withContext(Dispatchers.Default) {
+                        Pair(createStaticBlurredBackground(primaryFrame), extractAccentColor(primaryFrame))
+                    }
+                    _state.update { cur ->
+                        if (cur.track?.id == track.id && animatedArtEnabled) {
+                            cur.copy(
+                                animatedPosterFrame = posterFrame ?: primaryFrame,
+                                animatedBackdropFrames = animFrames,
+                                animatedLoopDurationMs = loopDurMs,
+                                blurredBg = blurred,
+                                accentColor = accent,
+                            )
+                        } else cur
+                    }
+                }
+            }
+            // Fallback upgrade: if iTunes/Deezer/YTM missed a track (e.g. indie/regional) or returned low-res,
+            // use Apple Music Catalog's official 1200x1200 static cover so artwork is ALWAYS razor-sharp!
+            val staticUrl = res.staticArtworkUrl
+            if (highResEnabled && !staticUrl.isNullOrBlank()) {
+                val existing = _state.value.highResArt
+                if (existing == null || existing.width < 500 || existing.height < 500) {
+                    val amBmp = artworkProvider.downloadHighResUrl(staticUrl, track.id)
+                    if (amBmp != null) {
+                        val (blurred, accent) = withContext(Dispatchers.Default) {
+                            Pair(createStaticBlurredBackground(amBmp), extractAccentColor(amBmp))
+                        }
+                        _state.update { cur ->
+                            if (cur.track?.id == track.id && (cur.highResArt == null || cur.highResArt.width < amBmp.width)) {
+                                val keepAnimBackdrop = cur.animatedArtFile != null && cur.animatedBackdropFrames.isNotEmpty()
+                                cur.copy(
+                                    highResArt = amBmp,
+                                    blurredBg = if (keepAnimBackdrop) cur.blurredBg else blurred,
+                                    accentColor = if (keepAnimBackdrop) cur.accentColor else accent,
+                                )
+                            } else cur
+                        }
+                    }
+                }
             }
         }
+    }
+
+    /**
+     * Extracts up to 3 tiny 160x160 keyframes (20%, 50%, 80%) from an animated cover MP4 once on IO.
+     * If the animation changes scenes/colors noticeably across the loop, returns all distinct frames
+     * so the UI smoothly crossfades the blurred gradient; otherwise returns 1 representative frame.
+     */
+    private fun extractAnimatedBackdropKeyframes(mp4: File): Triple<Bitmap?, List<Bitmap>, Long> {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(mp4.absolutePath)
+            val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?.coerceIn(2000L, 30_000L)
+                ?: 6000L
+            val sampleFracs = floatArrayOf(0.20f, 0.50f, 0.80f)
+            val rawFrames = ArrayList<Bitmap>(3)
+            val posterCandidates = ArrayList<Bitmap>(3)
+            for (frac in sampleFracs) {
+                val timeUs = (durMs * 1000L * frac).toLong()
+                val raw = runCatching {
+                    mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                }.getOrNull() ?: continue
+                val maxSide = maxOf(raw.width, raw.height).coerceAtLeast(1)
+                val posterScale = (512f / maxSide.toFloat()).coerceAtMost(1f)
+                val pw = (raw.width * posterScale).toInt().coerceAtLeast(1)
+                val ph = (raw.height * posterScale).toInt().coerceAtLeast(1)
+                val poster = if (posterScale < 0.99f) Bitmap.createScaledBitmap(raw, pw, ph, true) else raw
+                val small = Bitmap.createScaledBitmap(poster, 160, 160, true)
+                if (poster !== raw) raw.recycle()
+                posterCandidates.add(poster)
+                rawFrames.add(small)
+            }
+            if (rawFrames.isEmpty()) return Triple(null, emptyList(), durMs)
+
+            // Compute average RGB per frame to filter black fade-in frames and detect scene color shifts
+            fun avgRgb(bmp: Bitmap): IntArray {
+                val step = 16
+                var rSum = 0L; var gSum = 0L; var bSum = 0L; var cnt = 0L
+                var y = 8
+                while (y < bmp.height) {
+                    var x = 8
+                    while (x < bmp.width) {
+                        val px = bmp.getPixel(x, y)
+                        rSum += (px shr 16) and 0xFF
+                        gSum += (px shr 8) and 0xFF
+                        bSum += px and 0xFF
+                        cnt++
+                        x += step
+                    }
+                    y += step
+                }
+                if (cnt == 0L) return intArrayOf(0, 0, 0)
+                return intArrayOf((rSum / cnt).toInt(), (gSum / cnt).toInt(), (bSum / cnt).toInt())
+            }
+
+            val rgbs = rawFrames.map { avgRgb(it) }
+            val nonBlackIndices = rgbs.indices.filter { idx ->
+                val c = rgbs[idx]
+                (c[0] + c[1] + c[2]) / 3 >= 12
+            }
+            val keepIndices = if (nonBlackIndices.isNotEmpty()) nonBlackIndices else listOf(0)
+
+            // Deduplicate visually similar frames (keep multiple only if color shifts >= 38 RGB units)
+            val chosen = ArrayList<Bitmap>(keepIndices.size)
+            val chosenRgbs = ArrayList<IntArray>(keepIndices.size)
+            for (idx in keepIndices) {
+                val c = rgbs[idx]
+                val isDistinct = chosenRgbs.all { prev ->
+                    kotlin.math.abs(c[0] - prev[0]) +
+                        kotlin.math.abs(c[1] - prev[1]) +
+                        kotlin.math.abs(c[2] - prev[2]) >= 38
+                }
+                if (chosen.isEmpty() || isDistinct) {
+                    chosen.add(rawFrames[idx])
+                    chosenRgbs.add(c)
+                }
+            }
+            val posterIdx = keepIndices.firstOrNull() ?: 0
+            val chosenPoster = posterCandidates.getOrNull(posterIdx)
+            for (i in posterCandidates.indices) {
+                if (i != posterIdx) posterCandidates[i].recycle()
+            }
+            for (bmp in rawFrames) {
+                if (bmp !in chosen) bmp.recycle()
+            }
+            Triple(chosenPoster, chosen, durMs)
+        } catch (_: Throwable) {
+            Triple(null, emptyList(), 6000L)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    /**
+     * Imports a user-selected local .lrc or .ttml file for the currently active track,
+     * persists it to the offline lyrics cache, and updates the live UI immediately.
+     */
+    fun importLocalLyricsFile(rawContent: String, fileName: String): LyricsResult? {
+        val track = _state.value.track ?: return null
+        val parsed = lyricsProvider.importLocalFileForTrack(track, rawContent, fileName) ?: return null
+        localLyricsTrackId = track.id
+        lyricsJob?.cancel()
+        _state.update { cur ->
+            if (cur.track?.id == track.id) {
+                cur.copy(lyrics = parsed, lyricsLoading = false)
+            } else cur
+        }
+        return parsed
     }
 
     private fun fetchLyricsForTrack(track: TrackInfo) {
@@ -1331,6 +1578,30 @@ class SolenneClient(
             _state.update { cur ->
                 if (cur.track?.id == track.id && localLyricsTrackId != track.id) {
                     cur.copy(lyrics = fetched, lyricsLoading = false)
+                } else cur
+            }
+        }
+    }
+
+    private fun fetchSponsorBlockForTrack(track: TrackInfo) {
+        sponsorBlockJob?.cancel()
+        sponsorBlockJob = scope.launch {
+            val segments = sponsorBlockProvider.fetchOfftopicSegments(track)
+            if (segments.isEmpty()) return@launch
+            _state.update { cur ->
+                if (cur.track?.id == track.id) {
+                    // Extra safety check: if synced lyrics are already loaded, verify subtracting
+                    // non-music segments doesn't make the adjusted duration much shorter than the lyrics.
+                    val totalOffMs = segments.sumOf { it.endMs - it.startMs }
+                    val lastLyricMs = cur.lyrics?.synced?.lastOrNull()?.let {
+                        if (it.endMs > it.timeMs) it.endMs else it.timeMs
+                    } ?: 0L
+                    val adjustedDurMs = track.durationMs - totalOffMs
+                    if (lastLyricMs > 0L && adjustedDurMs < lastLyricMs - 18_000L) {
+                        cur
+                    } else {
+                        cur.copy(sponsorBlockSegments = segments)
+                    }
                 } else cur
             }
         }

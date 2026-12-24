@@ -46,8 +46,6 @@ SFM.Widgets = (() => {
     // In strict mode (phone), never fall back to sample data if a provider has no value.
     const needsKey = {
       weather: "weather",
-      music: "music",
-      now_playing_art: "music",
       calendar: "calendar",
       battery: "battery",
       pc_telemetry: "pcTelemetry",
@@ -111,29 +109,6 @@ SFM.Widgets = (() => {
           return `<div class="w-col w-center"><span class="w-caps">${city ? `${city} · ` : ""}${cond}</span><span class="w-weather-temp">${temp} <span class="w-sub">(${hi}/${lo})</span></span></div>`;
         }
         return `<div class="w-row w-gap"><span class="w-icon">${w.icon || "◐"}</span><span class="w-big">${temp}</span><span class="w-sep" style="height:1.2em"></span><span class="w-sub">${cond}</span></div>`;
-      }
-
-      case "music": {
-        const m = d.music;
-        if (v === "vinyl") {
-          return `<div class="w-row w-between">
-            <div class="w-row w-gap"><span class="w-vinyl"></span><div class="w-col"><b class="w-title">${m.title}</b><span class="w-sub">${m.artist}</span></div></div>
-            <span class="w-play">❚❚</span>
-          </div>`;
-        }
-        if (v === "lyrics") {
-          return `<div class="w-col w-full"><span class="w-sub w-caps">${m.title} · ${m.artist}</span><span class="w-italic">“${m.lyric}”</span></div>`;
-        }
-        if (v === "waveform") {
-          return `<div class="w-row w-between">
-            <div class="w-col"><b class="w-title">${m.title}</b><span class="w-sub">${m.artist}</span></div>
-            <div class="w-wave">${[35, 78, 52, 94, 62, 84, 42, 70].map((h) => `<i style="height:${h}%"></i>`).join("")}</div>
-          </div>`;
-        }
-        return `<div class="w-col w-full">
-          <div class="w-row w-between"><b class="w-title">${m.title} <span class="w-sub">· ${m.artist}</span></b><span class="w-mono">${m.elapsed}</span></div>
-          <div class="w-bar"><i style="width:${m.pct}%"></i></div>
-        </div>`;
       }
 
       case "calendar": {
@@ -322,32 +297,6 @@ SFM.Widgets = (() => {
           return `<div class="w-row w-between">${moonSvg}<div class="w-col w-right"><b class="w-mono">${mn.illum}%</b><span class="w-sub">${mn.nextFull}</span></div></div>`;
         }
         return `<div class="w-row w-gap" style="width:100%">${moonSvg}<div class="w-col"><b class="w-title">${mn.phase}</b><span class="w-sub">${mn.illum}% · ${mn.nextFull}</span></div></div>`;
-      }
-
-      case "now_playing_art": {
-        const m = d.music;
-        if (v === "ring") {
-          const r = 17, circ = 2 * Math.PI * r, dash = (m.pct / 100) * circ;
-          return `<div class="w-row w-gap" style="width:100%">
-            <div class="w-gauge-wrap">
-              <svg viewBox="0 0 42 42" class="w-gauge-svg">
-                <circle cx="21" cy="21" r="${r}" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="3"/>
-                <circle cx="21" cy="21" r="${r}" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"
-                  stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 21 21)"/>
-              </svg>
-              <span class="w-art-dot"></span>
-            </div>
-            <div class="w-col" style="min-width:0;flex:1"><b class="w-title">${m.title}</b><span class="w-sub">${m.artist}</span></div>
-          </div>`;
-        }
-        return `<div class="w-row w-gap" style="width:100%">
-          <div class="w-art-sq">♪</div>
-          <div class="w-col" style="min-width:0;flex:1;gap:0.12em">
-            <b class="w-title">${m.title}</b>
-            <span class="w-sub">${m.artist}</span>
-            <div class="w-bar" style="margin-top:0.18em"><i style="width:${m.pct}%"></i></div>
-          </div>
-        </div>`;
       }
 
       case "focus": {
@@ -558,8 +507,8 @@ SFM.Widgets = (() => {
     const wt = layer.widgetType;
     const vr = layer.variant;
     const isRings = (wt === "battery" || wt === "pc_telemetry") && vr === "rings";
-    const isMultiLine = wt === "now_playing_art" || wt === "calendar" || wt === "notifications" || wt === "todo" ||
-      (wt === "music" && vr !== "vinyl") || (wt === "battery" && vr === "bar");
+    const isMultiLine = wt === "calendar" || wt === "notifications" || wt === "todo" ||
+      (wt === "battery" && vr === "bar");
     const isTelemetry = (wt === "weather" && (vr === "telemetry" || vr === "hourly")) || wt === "world_clock" || wt === "quote";
     const divisor = isRings ? 4.35 : isMultiLine ? 3.15 : isTelemetry ? 2.85 : 1.95;
     const maxFitFs = Math.max(7.5, innerH / divisor);

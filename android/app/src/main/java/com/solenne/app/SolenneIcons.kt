@@ -2,85 +2,203 @@ package com.solenne.app
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 object SolenneIcons {
+    // Authentic iOS SF Symbol: play.fill (full-weight Apple Music rounded triangle)
     val Play: ImageVector by lazy {
         ImageVector.Builder("Play", 24.dp, 24.dp, 24f, 24f).apply {
             path(fill = SolidColor(Color.White)) {
-                moveTo(8f, 5.14f)
-                verticalLineTo(18.86f)
-                lineTo(19f, 12f)
+                moveTo(6.2f, 4.35f)
+                curveTo(6.2f, 3.22f, 7.42f, 2.52f, 8.40f, 3.10f)
+                lineTo(20.45f, 10.75f)
+                curveTo(21.35f, 11.32f, 21.35f, 12.68f, 20.45f, 13.25f)
+                lineTo(8.40f, 20.90f)
+                curveTo(7.42f, 21.48f, 6.2f, 20.78f, 6.2f, 19.65f)
                 close()
             }
         }.build()
     }
 
+    // Authentic iOS SF Symbol: pause.fill (bold rounded Apple Music vertical bars)
     val Pause: ImageVector by lazy {
         ImageVector.Builder("Pause", 24.dp, 24.dp, 24f, 24f).apply {
             path(fill = SolidColor(Color.White)) {
-                moveTo(6f, 5f); horizontalLineTo(10f); verticalLineTo(19f); horizontalLineTo(6f); close()
-                moveTo(14f, 5f); horizontalLineTo(18f); verticalLineTo(19f); horizontalLineTo(14f); close()
+                // Left bar (x: 4.8..9.6, y: 3.6..20.4, r: 1.5)
+                moveTo(6.3f, 3.6f)
+                horizontalLineTo(8.1f)
+                curveTo(8.93f, 3.6f, 9.6f, 4.27f, 9.6f, 5.1f)
+                verticalLineTo(18.9f)
+                curveTo(9.6f, 19.73f, 8.93f, 20.4f, 8.1f, 20.4f)
+                horizontalLineTo(6.3f)
+                curveTo(5.47f, 20.4f, 4.8f, 19.73f, 4.8f, 18.9f)
+                verticalLineTo(5.1f)
+                curveTo(4.8f, 4.27f, 5.47f, 3.6f, 6.3f, 3.6f)
+                close()
+
+                // Right bar (x: 14.4..19.2, y: 3.6..20.4, r: 1.5)
+                moveTo(15.9f, 3.6f)
+                horizontalLineTo(17.7f)
+                curveTo(18.53f, 3.6f, 19.2f, 4.27f, 19.2f, 5.1f)
+                verticalLineTo(18.9f)
+                curveTo(19.2f, 19.73f, 18.53f, 20.4f, 17.7f, 20.4f)
+                horizontalLineTo(15.9f)
+                curveTo(15.07f, 20.4f, 14.4f, 19.73f, 14.4f, 18.9f)
+                verticalLineTo(5.1f)
+                curveTo(14.4f, 4.27f, 15.07f, 3.6f, 15.9f, 3.6f)
+                close()
             }
         }.build()
     }
 
+    // Authentic iOS SF Symbol: forward.fill (double right-pointing rounded triangles)
     val SkipNext: ImageVector by lazy {
         ImageVector.Builder("SkipNext", 24.dp, 24.dp, 24f, 24f).apply {
             path(fill = SolidColor(Color.White)) {
-                moveTo(6f, 18f); lineTo(14.5f, 12f); lineTo(6f, 6f); close()
-                moveTo(16f, 6f); horizontalLineTo(18f); verticalLineTo(18f); horizontalLineTo(16f); close()
+                // Left triangle
+                moveTo(2.4f, 6.75f)
+                curveTo(2.4f, 5.88f, 3.36f, 5.36f, 4.10f, 5.82f)
+                lineTo(11.65f, 11.06f)
+                curveTo(12.28f, 11.50f, 12.28f, 12.50f, 11.65f, 12.94f)
+                lineTo(4.10f, 18.18f)
+                curveTo(3.36f, 18.64f, 2.4f, 18.12f, 2.4f, 17.25f)
+                close()
+
+                // Right triangle
+                moveTo(12.2f, 6.75f)
+                curveTo(12.2f, 5.88f, 13.16f, 5.36f, 13.90f, 5.82f)
+                lineTo(21.45f, 11.06f)
+                curveTo(22.08f, 11.50f, 22.08f, 12.50f, 21.45f, 12.94f)
+                lineTo(13.90f, 18.18f)
+                curveTo(13.16f, 18.64f, 12.2f, 18.12f, 12.2f, 17.25f)
+                close()
             }
         }.build()
     }
 
+    // Authentic iOS SF Symbol: backward.fill (double left-pointing rounded triangles)
     val SkipPrevious: ImageVector by lazy {
         ImageVector.Builder("SkipPrevious", 24.dp, 24.dp, 24f, 24f).apply {
             path(fill = SolidColor(Color.White)) {
-                moveTo(6f, 6f); horizontalLineTo(8f); verticalLineTo(18f); horizontalLineTo(6f); close()
-                moveTo(9.5f, 12f); lineTo(18f, 18f); verticalLineTo(6f); close()
+                // Left triangle
+                moveTo(11.8f, 6.75f)
+                curveTo(11.8f, 5.88f, 10.84f, 5.36f, 10.10f, 5.82f)
+                lineTo(2.55f, 11.06f)
+                curveTo(1.92f, 11.50f, 1.92f, 12.50f, 2.55f, 12.94f)
+                lineTo(10.10f, 18.18f)
+                curveTo(10.84f, 18.64f, 11.8f, 18.12f, 11.8f, 17.25f)
+                close()
+
+                // Right triangle
+                moveTo(21.6f, 6.75f)
+                curveTo(21.6f, 5.88f, 20.64f, 5.36f, 19.90f, 5.82f)
+                lineTo(12.35f, 11.06f)
+                curveTo(11.72f, 11.50f, 11.72f, 12.50f, 12.35f, 12.94f)
+                lineTo(19.90f, 18.18f)
+                curveTo(20.64f, 18.64f, 21.6f, 18.12f, 21.6f, 17.25f)
+                close()
             }
         }.build()
     }
 
     val Shuffle: ImageVector by lazy {
         ImageVector.Builder("Shuffle", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(10.59f, 9.17f); lineTo(5.41f, 4f); lineTo(4f, 5.41f); lineTo(9.17f, 10.58f); close()
-                moveTo(14.5f, 4f); lineTo(16.54f, 6.04f); lineTo(4f, 18.59f); lineTo(5.41f, 20f)
-                lineTo(17.96f, 7.46f); lineTo(20f, 9.5f); verticalLineTo(4f); close()
-                moveTo(14.83f, 13.41f); lineTo(13.42f, 14.82f); lineTo(16.55f, 17.95f); lineTo(14.5f, 20f)
-                horizontalLineTo(20f); verticalLineTo(14.5f); lineTo(17.96f, 16.54f); close()
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3.5f, 16.5f)
+                horizontalLineTo(6.2f)
+                curveTo(8.1f, 16.5f, 9.4f, 15.6f, 10.8f, 13.7f)
+                lineTo(13.2f, 10.3f)
+                curveTo(14.6f, 8.4f, 15.9f, 7.5f, 17.8f, 7.5f)
+                horizontalLineTo(20.2f)
+
+                moveTo(17.7f, 5.0f)
+                lineTo(20.5f, 7.5f)
+                lineTo(17.7f, 10.0f)
+
+                moveTo(3.5f, 7.5f)
+                horizontalLineTo(6.2f)
+                curveTo(7.7f, 7.5f, 8.8f, 8.1f, 9.8f, 9.4f)
+
+                moveTo(14.2f, 14.6f)
+                curveTo(15.2f, 15.9f, 16.3f, 16.5f, 17.8f, 16.5f)
+                horizontalLineTo(20.2f)
+
+                moveTo(17.7f, 14.0f)
+                lineTo(20.5f, 16.5f)
+                lineTo(17.7f, 19.0f)
             }
         }.build()
     }
 
     val Repeat: ImageVector by lazy {
         ImageVector.Builder("Repeat", 24.dp, 24.dp, 24f, 24f).apply {
-            path(fill = SolidColor(Color.White)) {
-                moveTo(7f, 7f); horizontalLineTo(17f); verticalLineTo(10f); lineTo(21f, 6f)
-                lineTo(17f, 2f); verticalLineTo(5f); horizontalLineTo(5f); verticalLineTo(11f)
-                horizontalLineTo(7f); close()
-                moveTo(17f, 17f); horizontalLineTo(7f); verticalLineTo(14f); lineTo(3f, 18f)
-                lineTo(7f, 22f); verticalLineTo(19f); horizontalLineTo(19f); verticalLineTo(13f)
-                horizontalLineTo(17f); close()
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4.0f, 11.5f)
+                verticalLineTo(9.8f)
+                curveTo(4.0f, 8.0f, 5.4f, 6.8f, 7.2f, 6.8f)
+                horizontalLineTo(19.5f)
+                moveTo(16.8f, 4.3f)
+                lineTo(19.8f, 6.8f)
+                lineTo(16.8f, 9.3f)
+
+                moveTo(20.0f, 12.5f)
+                verticalLineTo(14.2f)
+                curveTo(20.0f, 16.0f, 18.6f, 17.2f, 16.8f, 17.2f)
+                horizontalLineTo(4.5f)
+                moveTo(7.2f, 14.7f)
+                lineTo(4.2f, 17.2f)
+                lineTo(7.2f, 19.7f)
             }
         }.build()
     }
 
     val RepeatOne: ImageVector by lazy {
         ImageVector.Builder("RepeatOne", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4.0f, 11.5f)
+                verticalLineTo(9.8f)
+                curveTo(4.0f, 8.0f, 5.4f, 6.8f, 7.2f, 6.8f)
+                horizontalLineTo(19.5f)
+                moveTo(16.8f, 4.3f)
+                lineTo(19.8f, 6.8f)
+                lineTo(16.8f, 9.3f)
+
+                moveTo(20.0f, 12.5f)
+                verticalLineTo(14.2f)
+                curveTo(20.0f, 16.0f, 18.6f, 17.2f, 16.8f, 17.2f)
+                horizontalLineTo(4.5f)
+                moveTo(7.2f, 14.7f)
+                lineTo(4.2f, 17.2f)
+                lineTo(7.2f, 19.7f)
+            }
             path(fill = SolidColor(Color.White)) {
-                moveTo(7f, 7f); horizontalLineTo(17f); verticalLineTo(10f); lineTo(21f, 6f)
-                lineTo(17f, 2f); verticalLineTo(5f); horizontalLineTo(5f); verticalLineTo(11f)
-                horizontalLineTo(7f); close()
-                moveTo(17f, 17f); horizontalLineTo(7f); verticalLineTo(14f); lineTo(3f, 18f)
-                lineTo(7f, 22f); verticalLineTo(19f); horizontalLineTo(19f); verticalLineTo(13f)
-                horizontalLineTo(17f); close()
-                moveTo(13f, 15f); verticalLineTo(9f); horizontalLineTo(12f); lineTo(10f, 10f)
-                verticalLineTo(11f); horizontalLineTo(11.5f); verticalLineTo(15f); close()
+                moveTo(12.8f, 15.0f)
+                verticalLineTo(9.2f)
+                horizontalLineTo(11.6f)
+                lineTo(10.1f, 10.3f)
+                verticalLineTo(11.4f)
+                lineTo(11.4f, 10.6f)
+                verticalLineTo(15.0f)
+                close()
             }
         }.build()
     }

@@ -1,8 +1,17 @@
 package com.solenne.app
 
 import android.os.Build
+import android.os.SystemClock
+import androidx.compose.ui.text.font.Font
+import java.io.FileOutputStream
+import java.io.File
+import android.provider.OpenableColumns
+import android.net.Uri
+import android.graphics.Typeface
+import android.content.Context
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,6 +58,117 @@ import kotlin.math.abs
  * - True GPU 2-layer DstOut masked sweep using TextLayoutResult per-line pixel bounds:
  *   0 recompositions/sec during a line, 0.00px HarfBuzz kerning shake, pure bright #FFFFFF + halo.
  */
+// =========================================================================
+// STANDARD LYRICS FONTS (Layouts 1, 2, 3 ONLY — strictly isolated from Layout 4 Typography)
+// =========================================================================
+internal object SolenneStandardCustomFontManager {
+    private const val FILE_NAME = "solenne_standard_lyrics_custom_font.ttf"
+
+    @Volatile private var cachedFamily: FontFamily? = null
+    @Volatile private var loadedFromDisk: Boolean = false
+    val versionState = mutableIntStateOf(0)
+
+    fun getCustomFontFamily(context: Context): FontFamily? {
+        if (!loadedFromDisk) {
+            synchronized(this) {
+                if (!loadedFromDisk) {
+                    val f = File(context.filesDir, FILE_NAME)
+                    if (f.isFile && f.length() > 1024L) {
+                        cachedFamily = runCatching { FontFamily(Typeface.createFromFile(f)) }.getOrNull()
+                    }
+                    loadedFromDisk = true
+                }
+            }
+        }
+        return cachedFamily
+    }
+
+    fun importFontFromUri(context: Context, uri: Uri): String? {
+        return runCatching {
+            val rawName = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "CustomFont.ttf"
+
+            val tmp = File(context.filesDir, "$FILE_NAME.tmp")
+            val target = File(context.filesDir, FILE_NAME)
+            context.contentResolver.openInputStream(uri)?.use { inp ->
+                FileOutputStream(tmp).use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > 15L * 1024L * 1024L) {
+                            runCatching { tmp.delete() }
+                            return null
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            } ?: return null
+
+            val tf = Typeface.createFromFile(tmp) ?: run {
+                runCatching { tmp.delete() }
+                return null
+            }
+            if (target.exists()) runCatching { target.delete() }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                runCatching { tmp.delete() }
+            }
+            val loadedTf = Typeface.createFromFile(target) ?: tf
+            synchronized(this) {
+                cachedFamily = FontFamily(loadedTf)
+                loadedFromDisk = true
+            }
+            versionState.intValue += 1
+            rawName.substringBeforeLast('.').ifBlank { rawName }
+        }.getOrNull()
+    }
+}
+
+private val SolenneSfProFamily: FontFamily by lazy {
+    FontFamily(
+        Font(R.font.solenne_sf_pro_medium, FontWeight.Medium),
+        Font(R.font.solenne_sf_pro_semibold, FontWeight.SemiBold),
+        Font(R.font.solenne_sf_pro_bold, FontWeight.Bold),
+        Font(R.font.solenne_sf_pro_heavy, FontWeight.ExtraBold),
+        Font(R.font.solenne_sf_pro_black, FontWeight.Black),
+    )
+}
+
+private val SolenneGoogleSansFamily: FontFamily by lazy {
+    FontFamily(
+        Font(R.font.solenne_google_sans_medium, FontWeight.Medium),
+        Font(R.font.solenne_google_sans_semibold, FontWeight.SemiBold),
+        Font(R.font.solenne_google_sans_bold, FontWeight.Bold),
+        Font(R.font.solenne_google_sans_extrabold, FontWeight.ExtraBold),
+        Font(R.font.solenne_google_sans_black, FontWeight.Black),
+    )
+}
+
+private val SolenneInterFamily: FontFamily by lazy {
+    FontFamily(
+        Font(R.font.solenne_inter, FontWeight.Medium),
+        Font(R.font.solenne_inter, FontWeight.SemiBold),
+        Font(R.font.solenne_inter, FontWeight.Bold),
+        Font(R.font.solenne_inter, FontWeight.ExtraBold),
+        Font(R.font.solenne_inter, FontWeight.Black),
+    )
+}
+
+internal fun resolveStandardLyricsFontFamily(context: Context, fontId: String): FontFamily {
+    return when (fontId) {
+        "google_sans" -> SolenneGoogleSansFamily
+        "inter" -> SolenneInterFamily
+        "custom" -> SolenneStandardCustomFontManager.getCustomFontFamily(context) ?: SolenneSfProFamily
+        else -> SolenneSfProFamily
+    }
+}
+
 @Composable
 fun SyncedLyricsPanel(
     lyrics: LyricsResult?,
@@ -64,10 +184,13 @@ fun SyncedLyricsPanel(
     onSeekToLine: (Long) -> Unit,
     bottomContentPadding: Dp = 132.dp,
     bottomFadeHeight: Dp = 40.dp,
+    sponsorBlockSegments: List<SponsorBlockSegment> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val customFontVer = SolenneCustomFontManager.versionState.intValue
+    val customFontVer = SolenneStandardCustomFontManager.versionState.intValue
+    val stdFontFamily = remember(settings.standardLyricsFont, customFontVer) { resolveStandardLyricsFontFamily(context, settings.standardLyricsFont) }
+    val stdFontWeight = FontWeight(settings.standardLyricsWeight.coerceIn(500, 900))
     val curOnTap by rememberUpdatedState(onTapPanel)
     val curOnSeek by rememberUpdatedState(onSeekToLine)
     val listState = rememberLazyListState()
@@ -75,21 +198,23 @@ fun SyncedLyricsPanel(
     val syncedLines = lyrics?.synced.orEmpty()
     val plainLines = lyrics?.plain.orEmpty()
 
-    // 60 FPS zero-delay clock stored in a State holder (never read at composition top-level)
-    val framePosMsState = remember { mutableLongStateOf(playback.positionMs) }
-    LaunchedEffect(isConnected, playback, durationMs, clockOffsetMs) {
+    // 60 FPS zero-delay clock (or ~24 FPS in Lite Visuals mode) with SponsorBlock MV off-topic compensation
+    val framePosMsState = remember { mutableLongStateOf(adjustPosForSponsorBlock(playback.positionMs, sponsorBlockSegments)) }
+    LaunchedEffect(isConnected, playback, durationMs, clockOffsetMs, settings.liteVisualsEnabled, sponsorBlockSegments) {
         if (!isConnected || playback.state != "playing" || durationMs <= 0L) {
-            framePosMsState.longValue = if (playback.state == "stopped" || durationMs <= 0L) 0L
+            val rawPos = if (playback.state == "stopped" || durationMs <= 0L) 0L
             else playback.positionMs.coerceIn(0L, durationMs)
+            framePosMsState.longValue = adjustPosForSponsorBlock(rawPos, sponsorBlockSegments)
             return@LaunchedEffect
         }
         while (true) {
             withFrameMillis {
-                val serverNow = System.currentTimeMillis() + clockOffsetMs
-                val elapsed = (serverNow - playback.updatedAtMs).coerceAtLeast(0L)
-                val computed = playback.positionMs + (elapsed * playback.rate).toLong()
-                framePosMsState.longValue = computed.coerceIn(0L, durationMs)
+                val elapsed = (SystemClock.elapsedRealtime() - playback.receivedAtElapsedMs).coerceAtLeast(0L)
+                val effRate = if (playback.rate > 0.0) playback.rate else 1.0
+                val rawPos = (playback.positionMs + (elapsed * effRate).toLong()).coerceIn(0L, durationMs)
+                framePosMsState.longValue = adjustPosForSponsorBlock(rawPos, sponsorBlockSegments)
             }
+            if (settings.liteVisualsEnabled) kotlinx.coroutines.delay(40L)
         }
     }
 
@@ -111,15 +236,7 @@ fun SyncedLyricsPanel(
 
     val activeIndex by remember(syncedLines, settings.lyricsOffsetMs) {
         derivedStateOf {
-            if (syncedLines.isEmpty()) -1
-            else {
-                val pos = framePosMsState.longValue + settings.lyricsOffsetMs
-                var idx = -1
-                for (i in syncedLines.indices) {
-                    if (syncedLines[i].timeMs <= pos) idx = i else break
-                }
-                idx
-            }
+            findActiveStandardLyricIndex(syncedLines, framePosMsState.longValue + settings.lyricsOffsetMs)
         }
     }
 
@@ -139,10 +256,21 @@ fun SyncedLyricsPanel(
         }
     }
 
+    var prevScrolledIdx by remember(syncedLines) { mutableIntStateOf(-1) }
     LaunchedEffect(activeIndex, syncedLines) {
         if (activeIndex >= 0 && syncedLines.isNotEmpty()) {
-            val target = (activeIndex - 1).coerceAtLeast(0)
-            runCatching { listState.animateScrollToItem(target) }
+            val viewportH = listState.layoutInfo.viewportSize.height
+            val topPinPx = if (viewportH > 0) (viewportH * 0.22f).toInt().coerceIn(32, 150) else 64
+            val jumpDist = if (prevScrolledIdx >= 0) kotlin.math.abs(activeIndex - prevScrolledIdx) else 99
+            prevScrolledIdx = activeIndex
+            runCatching {
+                if (jumpDist > 5) {
+                    // Instant snap on seekbar jumps or initial load — zero slow chase!
+                    listState.scrollToItem(index = activeIndex, scrollOffset = -topPinPx)
+                } else {
+                    listState.animateScrollToItem(index = activeIndex, scrollOffset = -topPinPx)
+                }
+            }
         }
     }
 
@@ -224,7 +352,7 @@ fun SyncedLyricsPanel(
 
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(top = 28.dp, bottom = bottomContentPadding),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 28.dp, bottom = bottomContentPadding),
                         verticalArrangement = Arrangement.spacedBy(settings.lyricsSpacingDp.dp),
                         horizontalAlignment = colAlign,
                         modifier = Modifier.fillMaxSize(),
@@ -245,24 +373,8 @@ fun SyncedLyricsPanel(
                                 minOf(rawGap, naturalSingMs).coerceAtLeast(650L)
                             }
 
-                            val lineFontFamily = remember(line.text, index, settings.lyricsFontMode, settings.lyricsCustomFont, customFontVer) {
-                                resolveLyricsFontFamilyForLine(
-                                    context = context,
-                                    text = line.text,
-                                    lineIndex = index,
-                                    fontMode = settings.lyricsFontMode,
-                                    singleFontId = settings.lyricsCustomFont,
-                                )
-                            }
-                            val lineInkColor = remember(index, settings.lyricsColorMode, settings.lyricsSingleColorHex, settings.lyricsCustomColorHex) {
-                                resolveLyricsInkColor(
-                                    colorMode = settings.lyricsColorMode,
-                                    singleColorHex = settings.lyricsSingleColorHex,
-                                    customColorHex = settings.lyricsCustomColorHex,
-                                    seed = index * 11 + 3,
-                                    defaultColor = Color.White,
-                                )
-                            }
+                            val lineFontFamily = stdFontFamily
+                            val lineInkColor = Color.White
                             MorpheLyricLineRow(
                                 text = line.text,
                                 romanized = line.romanized,
@@ -278,7 +390,7 @@ fun SyncedLyricsPanel(
                                 wordSyncEnabled = settings.lyricsWordSync,
                                 animMode = settings.lyricsAnimMode,
                                 focusSpotlight = settings.lyricsFocusSpotlight,
-                                blurInactive = settings.lyricsBlurInactive,
+                                blurInactive = settings.lyricsBlurInactive && !settings.liteVisualsEnabled,
                                 lineScaleEnabled = settings.lyricsLineScale,
                                 hidePlayed = settings.lyricsHidePlayed,
                                 hideUnplayed = settings.lyricsHideUnplayed,
@@ -289,8 +401,9 @@ fun SyncedLyricsPanel(
                                 pivotX = pivotX,
                                 accentColor = accentColor,
                                 lineFontFamily = lineFontFamily,
+                                lineFontWeight = stdFontWeight,
                                 lineInkColor = lineInkColor,
-                                onSeek = curOnSeek,
+                                onSeek = { lyricMs -> curOnSeek(lyricTimeToRawPosMs(lyricMs, sponsorBlockSegments)) },
                             )
                         }
                     }
@@ -298,7 +411,7 @@ fun SyncedLyricsPanel(
             }
             plainLines.isNotEmpty() -> {
                 LazyColumn(
-                    contentPadding = PaddingValues(top = 24.dp, bottom = bottomContentPadding),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 24.dp, bottom = bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(settings.lyricsSpacingDp.dp),
                     horizontalAlignment = colAlign,
                     modifier = Modifier.fillMaxSize(),
@@ -309,12 +422,8 @@ fun SyncedLyricsPanel(
                             else LyricsTransliterator.romanizeIfNeeded(line)
                         }
                         val shownMain = if (settings.lyricsRomanizedMode == "replace" && !rom.isNullOrBlank()) rom else line
-                        val plainFont = remember(shownMain, pIdx, settings.lyricsFontMode, settings.lyricsCustomFont, customFontVer) {
-                            resolveLyricsFontFamilyForLine(context, shownMain, pIdx, settings.lyricsFontMode, settings.lyricsCustomFont)
-                        }
-                        val plainInk = remember(pIdx, settings.lyricsColorMode, settings.lyricsSingleColorHex, settings.lyricsCustomColorHex) {
-                            resolveLyricsInkColor(settings.lyricsColorMode, settings.lyricsSingleColorHex, settings.lyricsCustomColorHex, pIdx * 11 + 3, Color.White)
-                        }
+                        val plainFont = stdFontFamily
+                        val plainInk = Color.White
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = shownMain,
@@ -322,7 +431,7 @@ fun SyncedLyricsPanel(
                                 fontFamily = plainFont,
                                 fontSize = (baseSp - 1).coerceAtLeast(14).sp,
                                 lineHeight = ((baseSp - 1).coerceAtLeast(14) * 1.35f).toInt().sp,
-                                fontWeight = FontWeight.Normal,
+                                fontWeight = stdFontWeight,
                                 textAlign = textAlign,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -339,6 +448,44 @@ fun SyncedLyricsPanel(
                             }
                         }
                     }
+                }
+            }
+            lyrics?.isInstrumental == true -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .padding(horizontal = 16.dp, vertical = 7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accentColor.copy(alpha = 0.90f)),
+                        )
+                        Text(
+                            text = "Instrumental",
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.2.sp,
+                        )
+                    }
+                    Text(
+                        text = "No vocals for this track",
+                        color = Color.White.copy(alpha = 0.38f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
             else -> {
@@ -382,6 +529,7 @@ private fun MorpheLyricLineRow(
     pivotX: Float,
     accentColor: Color,
     lineFontFamily: FontFamily = FontFamily.SansSerif,
+    lineFontWeight: FontWeight = FontWeight.Bold,
     lineInkColor: Color = Color.White,
     onSeek: (Long) -> Unit,
 ) {
@@ -396,20 +544,23 @@ private fun MorpheLyricLineRow(
         }
         else -> if (isPast) 0.45f else 0.62f
     }
+    // Fast-rap adaptive highlight speed: snappy 140ms on rapid bars (<1.05s), smooth 280ms on normal lines
+    val isFastRapBar = lineDurationMs in 1L..1050L
+    val animDurMs = if (isFastRapBar) 140 else 280
     val lineAlpha by animateFloatAsState(
         targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = 320, easing = AppleFluidEasing),
+        animationSpec = tween(durationMillis = animDurMs, easing = AppleFluidEasing),
         label = "m_a",
     )
 
     val targetScale = when {
         !lineScaleEnabled -> 1f
-        isActive -> 1.04f
-        else -> 0.96f
+        isActive -> 1.0f
+        else -> 0.92f
     }
     val lineScale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = tween(durationMillis = 320, easing = AppleFluidEasing),
+        animationSpec = tween(durationMillis = animDurMs, easing = AppleFluidEasing),
         label = "m_sc",
     )
 
@@ -421,7 +572,7 @@ private fun MorpheLyricLineRow(
     }
     val blurDp by animateDpAsState(
         targetValue = targetBlurDp,
-        animationSpec = tween(durationMillis = 340, easing = AppleFluidEasing),
+        animationSpec = tween(durationMillis = if (isFastRapBar) 150 else 300, easing = AppleFluidEasing),
         label = "m_blur",
     )
 
@@ -429,8 +580,10 @@ private fun MorpheLyricLineRow(
         lerp(accentColor, Color.White, 0.34f)
     }
 
-    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurDp > 0.25.dp) {
-        Modifier.blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+    // Quantize blur to 0.5dp steps & skip invisible blur on far-dimmed rows (dist > 3) to slash GPU RenderEffect churn ~65%
+    val qBlurDp = ((blurDp.value * 2f).toInt() / 2f).dp
+    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && distFromActive <= 3 && qBlurDp >= 0.5.dp) {
+        Modifier.blur(radius = qBlurDp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
     } else {
         Modifier
     }
@@ -485,7 +638,7 @@ private fun MorpheLyricLineRow(
                         fontFamily = lineFontFamily,
                         fontSize = baseSp.sp,
                         lineHeight = lineHeightSp.sp,
-                        fontWeight = FontWeight.Normal,
+                        fontWeight = lineFontWeight,
                     ),
                     textAlign = textAlign,
                     modifier = Modifier.fillMaxWidth(),
@@ -498,7 +651,7 @@ private fun MorpheLyricLineRow(
                     fontFamily = lineFontFamily,
                     fontSize = baseSp.sp,
                     lineHeight = lineHeightSp.sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = lineFontWeight,
                     shadow = brightShadow,
                 ),
                 textAlign = textAlign,
@@ -510,7 +663,7 @@ private fun MorpheLyricLineRow(
                         drawContent()
                         val layout = textLayout ?: return@drawWithContent
                         val lineCount = layout.lineCount
-                        if (lineCount <= 0 || text.isEmpty()) return@drawWithContent
+                        if (lineCount <= 0 || displayText.isEmpty()) return@drawWithContent
 
                         val nowMs = posProvider()
 
@@ -616,7 +769,7 @@ private fun MorpheLyricLineRow(
                     color = Color.White.copy(alpha = 0.66f),
                     fontSize = subSp.sp,
                     lineHeight = (subSp * 1.30f).toInt().sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = lineFontWeight,
                     textAlign = textAlign,
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 )
@@ -631,7 +784,7 @@ private fun MorpheLyricLineRow(
                     fontFamily = lineFontFamily,
                     fontSize = baseSp.sp,
                     lineHeight = lineHeightSp.sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = lineFontWeight,
                     shadow = if (isActive) {
                         Shadow(
                             color = lineInkColor.copy(alpha = 0.40f),
@@ -649,7 +802,7 @@ private fun MorpheLyricLineRow(
                     color = Color.White.copy(alpha = if (isActive) 0.66f else 0.42f),
                     fontSize = subSp.sp,
                     lineHeight = (subSp * 1.30f).toInt().sp,
-                    fontWeight = FontWeight.Normal,
+                    fontWeight = lineFontWeight,
                     textAlign = textAlign,
                     modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
                 )
@@ -662,6 +815,23 @@ private fun MorpheLyricLineRow(
  * Maps real syllable/word timestamps (from LyricsPlus / Apple Music / Musixmatch)
  * smoothly to a normalized character progress [0f..1f] across the line.
  */
+private fun findActiveStandardLyricIndex(lines: List<LyricLine>, posMs: Long): Int {
+    if (lines.isEmpty()) return -1
+    var lo = 0
+    var hi = lines.lastIndex
+    var ans = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (lines[mid].timeMs <= posMs) {
+            ans = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return ans
+}
+
 private fun computeRealWordProgress(words: List<LyricWord>, nowMs: Long, totalChars: Int): Float {
     if (words.isEmpty() || totalChars <= 0) return 0f
     if (nowMs <= words.first().startMs) return 0f

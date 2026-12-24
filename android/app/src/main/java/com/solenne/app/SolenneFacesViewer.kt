@@ -2,18 +2,24 @@ package com.solenne.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -41,18 +47,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Solenne Faces — Minimal Live Vertical Swipe Deck (Android)
@@ -66,6 +85,8 @@ import kotlin.math.abs
 @Composable
 fun SolenneFacesPage(
     isLandscape: Boolean,
+    isActivePage: Boolean = true,
+    isNearViewport: Boolean = isActivePage,
     ui: SolenneUiState,
     settings: SolenneSettings,
     onPreviewSettings: (SolenneSettings) -> Unit,
@@ -73,6 +94,7 @@ fun SolenneFacesPage(
     onPlayPause: () -> Unit,
     onSetNightDimmed: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMusic: () -> Unit = {},
     onEditModeChanged: (Boolean) -> Unit = {},
 ) {
     LaunchedEffect(Unit) {
@@ -85,10 +107,13 @@ fun SolenneFacesPage(
     val prefs = remember(context) {
         context.getSharedPreferences("solenne_faces_prefs", Context.MODE_PRIVATE)
     }
-    var currentIndex by remember(deck.size) {
+    val deckIds = remember(deck) { deck.map { it.id } }
+    var currentIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(deckIds) {
+        if (deck.isEmpty()) return@LaunchedEffect
         val savedId = prefs.getString("selected_face_id", null)
         val idx = if (savedId != null) deck.indexOfFirst { it.id == savedId } else -1
-        mutableIntStateOf(if (idx >= 0) idx else 0)
+        currentIndex = if (idx >= 0) idx else currentIndex.coerceIn(0, deck.lastIndex)
     }
     val safeIndex = if (deck.isEmpty()) 0 else currentIndex.coerceIn(0, deck.lastIndex)
     val currentItem = deck.getOrNull(safeIndex)
@@ -101,12 +126,6 @@ fun SolenneFacesPage(
     // Auto-fading minimal HUD (only visible briefly after swipe or tap)
     var showHud by remember { mutableStateOf(false) }
     var hudTrigger by remember { mutableIntStateOf(0) }
-    var alignOffsetX by remember {
-        mutableStateOf(prefs.getFloat("align_offset_x", 0f))
-    }
-    LaunchedEffect(alignOffsetX) {
-        prefs.edit().putFloat("align_offset_x", alignOffsetX).apply()
-    }
     LaunchedEffect(hudTrigger) {
         if (hudTrigger > 0) {
             showHud = true
@@ -169,63 +188,133 @@ fun SolenneFacesPage(
                     )
                 }
 
-                Box(
+                MinimalSettingsIcon(
+                    onClick = onOpenSettings,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 18.dp, end = 18.dp)
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                        .clickable(onClick = onOpenSettings),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("⚙", color = Color.White.copy(alpha = 0.82f), fontSize = 16.sp)
-                }
+                        .padding(top = 14.dp, end = 14.dp),
+                )
             }
         } else {
             var webViewRef by remember { mutableStateOf<WebView?>(null) }
             var viewerReady by remember { mutableStateOf(false) }
             var lastSwipeMs by remember { mutableLongStateOf(0L) }
+            var lastPushedPresetKey by remember { mutableStateOf("") }
+            var lastPushedLiveData by remember { mutableStateOf("") }
 
-            // Push active face preset JSON into the live WebView (debounced so rapid swiping never ANRs)
-            LaunchedEffect(viewerReady, currentItem?.id, currentItem?.presetJson) {
+
+
+            // GPU-composited obsidian veil for silky fade-out -> swap -> fade-in between Faces
+            val faceSwapVeil = remember { Animatable(0f) }
+
+            val faceHasWidgets = remember(currentItem?.id, currentItem?.presetJson) {
+                val raw = currentItem?.presetJson.orEmpty()
+                raw.contains("\"type\":\"widget\"") || raw.contains("\"type\": \"widget\"")
+            }
+
+            // Auto-Cycle Faces on user-selected schedule (quietly cross-fades to the next face)
+            LaunchedEffect(isActivePage, settings.faceAutoCycleMin, deck.size, safeIndex) {
+                if (!isActivePage || settings.faceAutoCycleMin <= 0 || deck.size <= 1) return@LaunchedEffect
+                delay(settings.faceAutoCycleMin.toLong() * 60_000L)
+                currentIndex = (safeIndex + 1) % deck.size
+            }
+
+            // Push active face preset JSON into the live WebView (pre-rendered on first load;
+            // silky fade-out -> swap -> fade-in on subsequent face switches; strips legacy music widgets)
+            LaunchedEffect(viewerReady, currentItem?.id, currentItem?.presetJson, settings.clock24Hour) {
                 val wv = webViewRef ?: return@LaunchedEffect
                 val json = currentItem?.presetJson ?: return@LaunchedEffect
                 if (!viewerReady || json.isBlank()) return@LaunchedEffect
-                delay(140L)
-                val slimJson = runCatching {
-                    JSONObject(json).apply {
-                        remove("thumbnailDataUrl")
-                        remove("thumbnailLandscapeDataUrl")
-                    }.toString()
-                }.getOrDefault(json)
-                val quoted = JSONObject.quote(slimJson)
-                wv.evaluateJavascript("window.renderFacePreset && window.renderFacePreset($quoted);", null)
+                val key = "${currentItem?.id}:${json.hashCode()}:${settings.clock24Hour}"
+                if (key == lastPushedPresetKey) return@LaunchedEffect
+                val isSwap = lastPushedPresetKey.isNotEmpty()
+                try {
+                    if (isSwap) {
+                        faceSwapVeil.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 175, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)),
+                        )
+                    }
+                    val quoted = withContext(Dispatchers.IO) {
+                        val hydrated = hydrateSingleFaceAssets(context, json)
+                        val slimJson = runCatching {
+                            JSONObject(hydrated).apply {
+                                remove("thumbnailDataUrl")
+                                remove("thumbnailLandscapeDataUrl")
+                                // Strip legacy music widgets and sync Android 12h/24h setting into clock layers
+                                fun sanitizeLayers(container: JSONObject) {
+                                    container.optJSONArray("layers")?.let { arr ->
+                                        val kept = org.json.JSONArray()
+                                        for (i in 0 until arr.length()) {
+                                            val layer = arr.optJSONObject(i) ?: continue
+                                            val lType = layer.optString("type", "")
+                                            val wType = layer.optString("widgetType", layer.optString("widget", "")).lowercase()
+                                            val isMusicWidget = lType == "widget" && (
+                                                wType == "music" ||
+                                                wType == "now_playing_art" ||
+                                                wType.startsWith("music:") ||
+                                                wType.startsWith("now_playing")
+                                            )
+                                            if (!isMusicWidget) {
+                                                if (lType == "clock") {
+                                                    layer.put("hour24", settings.clock24Hour)
+                                                }
+                                                kept.put(layer)
+                                            }
+                                        }
+                                        container.put("layers", kept)
+                                    }
+                                }
+                                sanitizeLayers(this)
+                                optJSONObject("landscape")?.let { sanitizeLayers(it) }
+                                optJSONObject("portrait")?.let { sanitizeLayers(it) }
+                            }.toString()
+                        }.getOrDefault(hydrated)
+                        JSONObject.quote(slimJson)
+                    }
+                    lastPushedPresetKey = key
+                    wv.evaluateJavascript("window.renderFacePreset && window.renderFacePreset($quoted);", null)
+                    if (isSwap) {
+                        delay(45L)
+                        faceSwapVeil.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                        )
+                    }
+                } finally {
+                    if (faceSwapVeil.value > 0.001f && !isSwap) {
+                        faceSwapVeil.snapTo(0f)
+                    }
+                }
+            }
+            // Safety guard: ensure cross-fade veil always clears if a rapid swipe cancels mid-fade
+            LaunchedEffect(lastPushedPresetKey) {
+                if (faceSwapVeil.value > 0.001f) {
+                    faceSwapVeil.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                    )
+                }
             }
 
-            // Push real live telemetry/weather/music/battery data into viewer (zero sample data)
-            val liveDataJson = remember(
+            // Push real live telemetry/weather/battery data ONLY when Faces is active AND the face has widgets
+            LaunchedEffect(
+                viewerReady,
+                isActivePage,
+                faceHasWidgets,
                 ui.syncedWeather,
-                ui.track,
-                ui.playback,
                 ui.systemStats,
                 ui.notifications,
             ) {
-                buildSolenneLiveDataJson(context, ui)
-            }
-            LaunchedEffect(viewerReady, liveDataJson) {
                 val wv = webViewRef ?: return@LaunchedEffect
-                if (!viewerReady) return@LaunchedEffect
-                val quoted = JSONObject.quote(liveDataJson)
+                if (!viewerReady || !isActivePage || !faceHasWidgets) return@LaunchedEffect
+                val payload = withContext(Dispatchers.Default) {
+                    buildSolenneLiveDataJson(context, ui)
+                }
+                if (payload == lastPushedLiveData) return@LaunchedEffect
+                lastPushedLiveData = payload
+                val quoted = JSONObject.quote(payload)
                 wv.evaluateJavascript("window.setSolenneData && window.setSolenneData($quoted);", null)
-            }
-
-            // Apply saved per-device horizontal optical alignment offset
-            LaunchedEffect(viewerReady, alignOffsetX) {
-                val wv = webViewRef ?: return@LaunchedEffect
-                if (!viewerReady) return@LaunchedEffect
-                wv.evaluateJavascript("window.setFaceOffset && window.setFaceOffset($alignOffsetX, 0);", null)
             }
 
             DisposableEffect(Unit) {
@@ -267,29 +356,6 @@ fun SolenneFacesPage(
                         webViewClient = object : WebViewClient() {
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 viewerReady = true
-                                val json = currentItem?.presetJson.orEmpty()
-                                if (json.isNotBlank()) {
-                                    val slimJson = runCatching {
-                                        JSONObject(json).apply {
-                                            remove("thumbnailDataUrl")
-                                            remove("thumbnailLandscapeDataUrl")
-                                        }.toString()
-                                    }.getOrDefault(json)
-                                    val quoted = JSONObject.quote(slimJson)
-                                    view?.evaluateJavascript(
-                                        "window.renderFacePreset && window.renderFacePreset($quoted);",
-                                        null,
-                                    )
-                                }
-                                val quotedData = JSONObject.quote(liveDataJson)
-                                view?.evaluateJavascript(
-                                    "window.setSolenneData && window.setSolenneData($quotedData);",
-                                    null,
-                                )
-                                view?.evaluateJavascript(
-                                    "window.setFaceOffset && window.setFaceOffset($alignOffsetX, 0);",
-                                    null,
-                                )
                             }
                         }
                         loadUrl("file:///android_asset/face-viewer/viewer.html")
@@ -304,8 +370,8 @@ fun SolenneFacesPage(
             var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
             val latestPcLocked by rememberUpdatedState(ui.pcLocked)
 
-            LaunchedEffect(settings.dockModeEnabled, settings.dockIdleTimeoutSec, ui.pcLocked) {
-                if (!settings.dockModeEnabled) return@LaunchedEffect
+            LaunchedEffect(isActivePage, settings.dockModeEnabled, settings.dockIdleTimeoutSec, ui.pcLocked) {
+                if (!isActivePage || !settings.dockModeEnabled) return@LaunchedEffect
                 while (true) {
                     nowMs = System.currentTimeMillis()
                     delay(1000L)
@@ -329,18 +395,40 @@ fun SolenneFacesPage(
                 (!ui.isConnected || ui.pcIdleSec >= settings.dockIdleTimeoutSec)
             val isDockDimmed = settings.dockModeEnabled && (lockedTrigger || idleTrigger)
 
-            val dockDimAlpha by animateFloatAsState(
-                targetValue = if (isDockDimmed) 0.44f else 0f,
-                animationSpec = tween(durationMillis = 700),
-                label = "dockModeDim",
-            )
+            // OLED burn-in protection: nudge bright clock/layer container +-4px every 60s while in standby
+            var standbyShiftStep by remember { mutableIntStateOf(0) }
+            LaunchedEffect(isDockDimmed) {
+                if (!isDockDimmed) {
+                    standbyShiftStep = 0
+                    return@LaunchedEffect
+                }
+                while (true) {
+                    delay(60_000L)
+                    standbyShiftStep = (standbyShiftStep + 1) % 8
+                }
+            }
+            val standbyBrightness = (settings.dockBgDimPct.coerceIn(10, 60) / 100f)
 
-            if (dockDimAlpha > 0.005f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = dockDimAlpha)),
-                )
+            // Dim ONLY the background stage in Standby/Dock Mode — clock, date & widgets stay 100% bright
+            LaunchedEffect(viewerReady, isDockDimmed, standbyBrightness, standbyShiftStep, currentItem?.id) {
+                val wv = webViewRef ?: return@LaunchedEffect
+                if (!viewerReady) return@LaunchedEffect
+                val dimFlag = if (isDockDimmed) "true" else "false"
+                val shiftCoords = listOf(0 to 0, 4 to 0, 4 to 4, 0 to 4, -4 to 4, -4 to 0, -4 to -4, 0 to -4)
+                val (sx, sy) = if (isDockDimmed) shiftCoords[standbyShiftStep % shiftCoords.size] else (0 to 0)
+                val bStr = String.format(java.util.Locale.US, "%.2f", standbyBrightness)
+                val js = "(function(dim,br,sx,sy){" +
+                    "var s=document.getElementById('solenne-standby-bg-dim-style');" +
+                    "if(!s){s=document.createElement('style');s.id='solenne-standby-bg-dim-style';" +
+                    "s.textContent='#bgStage,.bg-stage,#wzBgStage{transition:filter 700ms ease !important;}" +
+                    "#layers,#wzLayers,.layers{transition:transform 1200ms ease !important;}';" +
+                    "document.head.appendChild(s);}" +
+                    "var bg=document.getElementById('bgStage')||document.querySelector('.bg-stage')||document.getElementById('wzBgStage');" +
+                    "if(bg){bg.style.filter=dim?('brightness('+br+')'):'';}" +
+                    "var ly=document.getElementById('layers')||document.getElementById('wzLayers')||document.querySelector('.layers');" +
+                    "if(ly){ly.style.transform=(dim&&(sx||sy))?('translate('+sx+'px,'+sy+'px)'):'';}" +
+                    "})(" + dimFlag + "," + bStr + "," + sx + "," + sy + ");"
+                wv.evaluateJavascript(js, null)
             }
 
             // Fast, glitch-free vertical swipe layer (triggers immediately past threshold,
@@ -402,132 +490,145 @@ fun SolenneFacesPage(
                     },
             )
 
-            // Minimal auto-fading HUD (hidden during normal display so face stays pure)
+            // Ultra-minimal auto-fading face name (bare floating typography, zero pill/card)
             AnimatedVisibility(
                 visible = showHud,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(260)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp),
+                    .padding(bottom = 22.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.52f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = currentItem?.name.orEmpty(),
-                        color = Color.White.copy(alpha = 0.92f),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+                val baseName = currentItem?.name.orEmpty().uppercase()
+                val label = if (deck.size > 1) "$baseName  ·  ${safeIndex + 1}/${deck.size}" else baseName
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.6.sp,
+                    style = TextStyle(
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            offset = Offset(0f, 1f),
+                            blurRadius = 6f,
+                        ),
+                    ),
+                )
             }
 
-            AnimatedVisibility(
-                visible = showHud,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = 18.dp, start = 18.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.Black.copy(alpha = 0.52f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = "◀",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                alignOffsetX = ((alignOffsetX - 0.5f).coerceIn(-12f, 12f))
-                                hudTrigger++
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                    val offsetLabel = if (alignOffsetX == 0f) "0%" else String.format("%+.1f%%", alignOffsetX)
-                    Text(
-                        text = offsetLabel,
-                        color = Color.White.copy(alpha = 0.9f),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                alignOffsetX = 0f
-                                hudTrigger++
-                            }
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        text = "▶",
-                        color = Color.White.copy(alpha = 0.85f),
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                alignOffsetX = ((alignOffsetX + 0.5f).coerceIn(-12f, 12f))
-                                hudTrigger++
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            AnimatedVisibility(
-                visible = showHud,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 18.dp, end = 18.dp),
-            ) {
+            // Obsidian cross-fade veil over WebView when switching between Faces
+            if (faceSwapVeil.value > 0.002f) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .clickable(onClick = onOpenSettings),
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = faceSwapVeil.value }
+                        .background(Color(0xFF060607)),
+                )
+            }
+
+            // Minimal bare single-line Now Playing caption (no card/pill; only when music is actively playing)
+            val npTitle = ui.track?.title?.trim().orEmpty()
+            val npArtist = ui.track?.artist?.trim().orEmpty()
+            val showNowPlayingLine = settings.faceNowPlayingLineEnabled &&
+                ui.isConnected &&
+                ui.playback.state == "playing" &&
+                npTitle.isNotBlank()
+            AnimatedVisibility(
+                visible = showNowPlayingLine,
+                enter = fadeIn(tween(340)),
+                exit = fadeOut(tween(280)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp, start = 58.dp, end = 58.dp),
+            ) {
+                val npCaption = if (npArtist.isNotBlank()) "$npTitle  ·  $npArtist" else npTitle
+                Box(
+                    modifier = Modifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onOpenMusic,
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("⚙", color = Color.White.copy(alpha = 0.88f), fontSize = 16.sp)
+                    Text(
+                        text = npCaption,
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.3.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        style = TextStyle(
+                            shadow = Shadow(
+                                color = Color.Black.copy(alpha = 0.65f),
+                                offset = Offset(0f, 1f),
+                                blurRadius = 6f,
+                            ),
+                        ),
+                    )
                 }
+            }
+
+            // Minimal bare vector settings gear (no card, circle, or button chrome)
+            AnimatedVisibility(
+                visible = showHud,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(260)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 14.dp, end = 14.dp),
+            ) {
+                MinimalSettingsIcon(onClick = onOpenSettings)
             }
         }
     }
 }
 
+private val ASSET_REF_REGEX = Regex("asset_ref:([a-f0-9]{16,64})")
+
+private fun hydrateSingleFaceAssets(context: Context, raw: String): String {
+    if (!raw.contains("asset_ref:")) return raw
+    val dir = File(context.filesDir, "faces_assets")
+    return ASSET_REF_REGEX.replace(raw) { m ->
+        val hash = m.groupValues[1]
+        val f = File(dir, "$hash.txt")
+        if (f.exists()) runCatching { f.readText() }.getOrDefault(m.value) else m.value
+    }
+}
+
+@Volatile private var cachedBatteryMs: Long = 0L
+@Volatile private var cachedBatteryPct: Int = -1
+@Volatile private var cachedBatteryCharging: Boolean = false
+
 private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): String {
     val root = JSONObject()
 
-    // Real Android phone battery
-    val batteryIntent = runCatching {
-        context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
-    }.getOrNull()
-    if (batteryIntent != null) {
-        val level = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
-        val scale = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-        val status = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
-        val pct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else 0
-        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == android.os.BatteryManager.BATTERY_STATUS_FULL
+    // Real Android phone battery (cached for 30s to avoid synchronous Binder IPC every second)
+    val now = System.currentTimeMillis()
+    if (cachedBatteryPct < 0 || now - cachedBatteryMs > 30_000L) {
+        val batteryIntent = runCatching {
+            context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        if (batteryIntent != null) {
+            val level = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val scale = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val status = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+            cachedBatteryPct = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else 0
+            cachedBatteryCharging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+            cachedBatteryMs = now
+        }
+    }
+    if (cachedBatteryPct >= 0) {
         root.put(
             "battery",
             JSONObject()
-                .put("phone", pct)
-                .put("charging", charging),
+                .put("phone", cachedBatteryPct)
+                .put("charging", cachedBatteryCharging),
         )
     }
 
@@ -567,29 +668,6 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
                     .put("progress", if (w.isDay) 0.5 else 0.0),
             )
         }
-    }
-
-    // Real music track & playback
-    val tr = ui.track
-    if (tr != null && tr.title.isNotBlank()) {
-        val pb = ui.playback
-        val dur = tr.durationMs.coerceAtLeast(1L)
-        val pos = pb.positionMs.coerceIn(0L, dur)
-        val pct = ((pos * 100L) / dur).toInt().coerceIn(0, 100)
-        fun fmtMs(ms: Long): String {
-            val totalSec = (ms / 1000L).coerceAtLeast(0L)
-            return "${totalSec / 60}:${(totalSec % 60).toString().padStart(2, '0')}"
-        }
-        root.put(
-            "music",
-            JSONObject()
-                .put("title", tr.title)
-                .put("artist", tr.artist)
-                .put("elapsed", fmtMs(pos))
-                .put("total", fmtMs(dur))
-                .put("pct", pct)
-                .put("lyric", ""),
-        )
     }
 
     // Real PC telemetry & network
@@ -635,4 +713,66 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
     }
 
     return root.toString()
+}
+
+@Composable
+private fun MinimalSettingsIcon(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(40.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(19.dp)) {
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            val sw = 1.6.dp.toPx()
+            val stroke = Stroke(width = sw, cap = StrokeCap.Round)
+            val tint = Color.White.copy(alpha = 0.78f)
+            val ringR = size.minDimension * 0.30f
+            val innerR = size.minDimension * 0.13f
+            val toothStart = size.minDimension * 0.36f
+            val toothEnd = size.minDimension * 0.48f
+
+            // Subtle dark shadow pass for legibility on bright wallpapers
+            val shadowTint = Color.Black.copy(alpha = 0.35f)
+            val shadowStroke = Stroke(width = sw * 1.9f, cap = StrokeCap.Round)
+            drawCircle(color = shadowTint, radius = ringR, center = Offset(cx, cy), style = shadowStroke)
+            for (i in 0 until 8) {
+                val a = (i * 45.0) * PI / 180.0
+                val ca = cos(a).toFloat()
+                val sa = sin(a).toFloat()
+                drawLine(
+                    color = shadowTint,
+                    start = Offset(cx + ca * toothStart, cy + sa * toothStart),
+                    end = Offset(cx + ca * toothEnd, cy + sa * toothEnd),
+                    strokeWidth = sw * 1.9f,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // Crisp monochrome gear stroke
+            drawCircle(color = tint, radius = ringR, center = Offset(cx, cy), style = stroke)
+            drawCircle(color = tint, radius = innerR, center = Offset(cx, cy), style = stroke)
+            for (i in 0 until 8) {
+                val a = (i * 45.0) * PI / 180.0
+                val ca = cos(a).toFloat()
+                val sa = sin(a).toFloat()
+                drawLine(
+                    color = tint,
+                    start = Offset(cx + ca * toothStart, cy + sa * toothStart),
+                    end = Offset(cx + ca * toothEnd, cy + sa * toothEnd),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
 }

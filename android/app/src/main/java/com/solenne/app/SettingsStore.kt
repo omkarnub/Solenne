@@ -10,20 +10,33 @@ import kotlinx.coroutines.flow.map
 private val Context.settingsDataStore by preferencesDataStore(name = "solenne_settings")
 
 data class SolenneSettings(
-    // Look & Layout
-    val layoutMode: Int = 1,                      // 1=Classic, 2=Split, 3=Lyrics, 4=StandBy, 5=Center, 6=Cinema, 7=Video
-    val retroDeckStyle: String = "vinyl",         // "vinyl", "cassette", "cd"
-    val autoFallbackNoLyrics: Boolean = true,     // Auto-switch to Classic/StandBy when track/local media has no lyrics
-    val noLyricsFallbackLayout: Int = 1,          // 1=Classic, 4=StandBy
-    val coverStyle: String = "minimal",           // "minimal", "glass", "vinyl", "cassette", "cd"
+    // Look & Layout (v60: 5 clean layouts — 1=Dock, 2=Split, 3=Lyrics, 4=Typography, 5=MV)
+    val layoutMode: Int = 1,                      // 1=Dock, 2=Split Lyrics, 3=Pure Lyrics, 4=Typography, 5=MV
+    val dockShowClock: Boolean = false,           // Layout 1: toggle big StandBy clock + date
+    val cinemaMusicVideoEnabled: Boolean = true,  // Legacy compat; Layout 5 is dedicated MV
+    val cinemaAnimMode: String = "editorial",     // Layout 4 (Typography) ONLY: "links", "editorial", "collage", "flight"
+    val mvAnimMode: String = "flow",              // Layout 5 (MV) ONLY: "flow", "links", "off"
+    val typographyBlurBgEnabled: Boolean = true,  // Blurred album gradient behind Links / MV fallback
+    val retroDeckStyle: String = "vinyl",         // "vinyl", "cassette"
+    val autoFallbackNoLyrics: Boolean = true,     // Always on: auto-switch to Dock + Clock when track has no lyrics
+    val noLyricsFallbackLayout: Int = 1,          // Always Layout 1 (Dock with Clock)
+    val coverStyle: String = "canvas",            // ONLY "canvas", "minimal", "vinyl", "cassette"
+    val artSizeScale: Float = 1.0f,               // 0.75..1.45x album art size scale
     val animatedArtEnabled: Boolean = true,       // Apple Music animated album covers
     val highResArtEnabled: Boolean = true,
     val artCornerDp: Int = 22,
     val useBlurredBg: Boolean = true,
-    val bgStyle: String = "mesh",                 // "mesh", "blur", "black"
+    val bgStyle: String = "mesh",                 // Automatic album-art adaptive gradient
     val bgDimAlpha: Float = 0.72f,
     val dynamicAccentEnabled: Boolean = true,
     val showSourceLabel: Boolean = true,
+    val audioVisualizerEnabled: Boolean = true,   // Minimal 5-bar iOS waveform next to source label
+    val liteVisualsEnabled: Boolean = false,      // Battery/low-end saver: disables blur, ambient drift & motion covers
+    val lyricsCanvasBgEnabled: Boolean = true,    // Full-bleed Apple Music animated cover behind Lyrics views
+    // Standard Lyrics Font (Layouts 1, 2, 3 ONLY — strictly isolated from Layout 4 Typography)
+    val standardLyricsFont: String = "sf_pro",    // "sf_pro", "google_sans", "inter", "custom"
+    val standardLyricsCustomFontName: String = "",
+    val standardLyricsWeight: Int = 700,          // 500..900 (Medium..Black, no Regular)
 
     // Morphe Lyrics Studio (1-to-1 with Morphe Settings.java)
     val lyricsSizeSp: Int = 22,                   // 14..36sp
@@ -41,9 +54,9 @@ data class SolenneSettings(
     val lyricsGapDots: Boolean = true,            // LYRICS_GAP_DOTS
     val lyricsTapToSeek: Boolean = true,          // LYRICS_TAP_TO_SEEK
     val lyricsFontMode: String = "random",        // "single" (1 of 12), "random", "custom" (.ttf/.otf)
-    val lyricsCustomFont: String = "audex",       // chosen single font id from SOLENNE_KINETIC_FONTS
+    val lyricsCustomFont: String = "poppins",       // chosen single font id from SOLENNE_KINETIC_FONTS
     val lyricsCustomFontName: String = "",        // display name of imported .ttf/.otf file
-    val lyricsColorMode: String = "single",       // "single" (swatch), "random", "custom" (HSL picker)
+    val lyricsColorMode: String = "dynamic",      // "dynamic" (album art) or "static" (chosen swatch)
     val lyricsSingleColorHex: Long = 0xFFFFFFFFL, // chosen single swatch hex
     val lyricsCustomColorHex: Long = 0xFF5EEAD4L, // chosen custom HSL hex
 
@@ -71,6 +84,10 @@ data class SolenneSettings(
     val dockModeEnabled: Boolean = true,          // Gently dim clock + background when PC locks or idle
     val dockDimOnPcLock: Boolean = true,          // Dim immediately on Windows Lock (Win+L)
     val dockIdleTimeoutSec: Int = 60,             // 0=Off, 30, 60, 120, 300s
+    val dockBgDimPct: Int = 30,                   // 10..60% background brightness during standby
+    val faceAutoCycleMin: Int = 0,                // 0=Off, 15, 30, 60, 1440 (Daily)
+    val faceNowPlayingLineEnabled: Boolean = true, // Bare Track · Artist caption on Clock Faces
+    val autoSwitchToMusicOnPlay: Boolean = true,  // Smoothly fade to Music whenever playback starts or is detected
 
     // Swipeable Screens & Scratchpad (v6.0)
     val enabledPages: String = SolennePage.DEFAULT_CSV,
@@ -105,6 +122,16 @@ data class SolenneSettings(
 class SettingsStore(private val context: Context) {
     private object Keys {
         val LAYOUT_MODE = intPreferencesKey("ui_layout_mode")
+        val DOCK_SHOW_CLOCK = booleanPreferencesKey("ui_dock_show_clock")
+        val CINEMA_MUSIC_VIDEO = booleanPreferencesKey("ui_cinema_music_video")
+        val CINEMA_ANIM_MODE = stringPreferencesKey("ui_cinema_anim_mode")
+        val MV_ANIM_MODE = stringPreferencesKey("ui_mv_anim_mode")
+        val TYPOGRAPHY_BLUR_BG = booleanPreferencesKey("ui_typography_blur_bg")
+        val ART_SIZE_SCALE = floatPreferencesKey("ui_art_size_scale")
+        val AUDIO_VISUALIZER = booleanPreferencesKey("ui_audio_visualizer")
+        val STD_LYRICS_FONT = stringPreferencesKey("ui_std_lyrics_font")
+        val STD_LYRICS_CUSTOM_FONT_NAME = stringPreferencesKey("ui_std_lyrics_custom_font_name")
+        val STD_LYRICS_WEIGHT = intPreferencesKey("ui_std_lyrics_weight")
         val RETRO_DECK_STYLE = stringPreferencesKey("ui_retro_deck_style")
         val AUTO_FALLBACK_NO_LYRICS = booleanPreferencesKey("ui_auto_fallback_no_lyrics")
         val NO_LYRICS_FALLBACK_LAYOUT = intPreferencesKey("ui_no_lyrics_fallback_layout")
@@ -117,6 +144,8 @@ class SettingsStore(private val context: Context) {
         val BG_DIM = floatPreferencesKey("ui_bg_dim_alpha")
         val DYNAMIC_ACCENT = booleanPreferencesKey("ui_dynamic_accent")
         val SHOW_SOURCE_LABEL = booleanPreferencesKey("ui_show_source_label")
+        val LITE_VISUALS = booleanPreferencesKey("ui_lite_visuals")
+        val LYRICS_CANVAS_BG = booleanPreferencesKey("ui_lyrics_canvas_bg")
 
         val LYRICS_SIZE = intPreferencesKey("ui_lyrics_size_sp")
         val LYRICS_SPACING = intPreferencesKey("ui_lyrics_spacing_dp")
@@ -161,6 +190,10 @@ class SettingsStore(private val context: Context) {
         val DOCK_MODE_ENABLED = booleanPreferencesKey("ui_dock_mode_enabled")
         val DOCK_DIM_ON_PC_LOCK = booleanPreferencesKey("ui_dock_dim_on_pc_lock")
         val DOCK_IDLE_TIMEOUT_SEC = intPreferencesKey("ui_dock_idle_timeout_sec")
+        val DOCK_BG_DIM_PCT = intPreferencesKey("ui_dock_bg_dim_pct")
+        val FACE_AUTO_CYCLE_MIN = intPreferencesKey("ui_face_auto_cycle_min")
+        val FACE_NOW_PLAYING_LINE = booleanPreferencesKey("ui_face_now_playing_line")
+        val AUTO_SWITCH_TO_MUSIC_ON_PLAY = booleanPreferencesKey("ui_auto_switch_to_music_on_play")
         val ENABLED_PAGES = stringPreferencesKey("ui_enabled_pages")
         val SCRATCHPAD_NOTE = stringPreferencesKey("ui_scratchpad_note")
         val CW_FACE = stringPreferencesKey("cw_face_local")
@@ -190,34 +223,64 @@ class SettingsStore(private val context: Context) {
 
     val flow: Flow<SolenneSettings> = context.settingsDataStore.data.map { p ->
         val rawAnim = p[Keys.LYRICS_ANIM] ?: "smooth"
-        val normalizedAnim = when (rawAnim) {
-            "smooth", "karaoke", "character", "sharp", "typography", "links" -> rawAnim
-            "mograph", "kinetic_test" -> "links"
-            "sweep", "aurora" -> "smooth"
+        val normalizedStdAnim = when (rawAnim) {
+            "smooth", "karaoke", "character", "sharp" -> rawAnim
             "type" -> "sharp"
             else -> "smooth"
         }
+        val rawCinemaAnim = p[Keys.CINEMA_ANIM_MODE] ?: "editorial"
+        val normalizedCinemaAnim = if (rawCinemaAnim in listOf("links", "editorial", "collage", "flight")) rawCinemaAnim else "editorial"
+        val rawMvAnim = p[Keys.MV_ANIM_MODE] ?: "flow"
+        val normalizedMvAnim = if (rawMvAnim in listOf("flow", "links", "off")) rawMvAnim else "flow"
+        val rawLayout = p[Keys.LAYOUT_MODE] ?: 1
+        val migratedLayout = when (rawLayout) {
+            1, 2, 3, 4, 5 -> rawLayout
+            6 -> 4
+            7 -> 5
+            else -> 1
+        }
+        val migratedDockClock = p[Keys.DOCK_SHOW_CLOCK] ?: (rawLayout == 4)
+        val migratedCinemaVideo = p[Keys.CINEMA_MUSIC_VIDEO] ?: (rawLayout == 7)
+        val rawCover = p[Keys.COVER_STYLE] ?: "canvas"
+        val normalizedCover = when (rawCover) {
+            "canvas", "minimal", "vinyl", "cassette" -> rawCover
+            else -> "canvas"
+        }
+        val rawStdFont = p[Keys.STD_LYRICS_FONT] ?: "sf_pro"
+        val normalizedStdFont = if (rawStdFont in listOf("sf_pro", "google_sans", "inter", "custom")) rawStdFont else "sf_pro"
         SolenneSettings(
-            layoutMode = (p[Keys.LAYOUT_MODE] ?: 1).let { if (it in 1..7) it else 1 },
-            retroDeckStyle = (p[Keys.RETRO_DECK_STYLE] ?: "vinyl").let { if (it in listOf("vinyl", "cassette", "cd")) it else "vinyl" },
-            autoFallbackNoLyrics = p[Keys.AUTO_FALLBACK_NO_LYRICS] ?: true,
-            noLyricsFallbackLayout = if ((p[Keys.NO_LYRICS_FALLBACK_LAYOUT] ?: 1) == 4) 4 else 1,
-            coverStyle = p[Keys.COVER_STYLE] ?: "minimal",
+            layoutMode = migratedLayout,
+            dockShowClock = migratedDockClock,
+            cinemaMusicVideoEnabled = migratedCinemaVideo,
+            cinemaAnimMode = normalizedCinemaAnim,
+            mvAnimMode = normalizedMvAnim,
+            typographyBlurBgEnabled = p[Keys.TYPOGRAPHY_BLUR_BG] ?: true,
+            retroDeckStyle = (p[Keys.RETRO_DECK_STYLE] ?: "vinyl").let { if (it in listOf("vinyl", "cassette")) it else "vinyl" },
+            autoFallbackNoLyrics = true,
+            noLyricsFallbackLayout = 1,
+            coverStyle = normalizedCover,
+            artSizeScale = (p[Keys.ART_SIZE_SCALE] ?: 1.0f).coerceIn(0.75f, 1.45f),
             animatedArtEnabled = p[Keys.ANIMATED_ART] ?: true,
             highResArtEnabled = p[Keys.HIGH_RES_ART] ?: true,
             artCornerDp = (p[Keys.ART_CORNER] ?: 22).coerceIn(0, 36),
-            useBlurredBg = p[Keys.BLUR_BG] ?: true,
-            bgStyle = (p[Keys.BG_STYLE] ?: if (p[Keys.BLUR_BG] == false) "black" else "mesh").let { if (it in listOf("mesh", "blur", "black")) it else "mesh" },
+            useBlurredBg = true,
+            bgStyle = "mesh",
             bgDimAlpha = (p[Keys.BG_DIM] ?: 0.72f).coerceIn(0.35f, 0.92f),
             dynamicAccentEnabled = p[Keys.DYNAMIC_ACCENT] ?: true,
             showSourceLabel = p[Keys.SHOW_SOURCE_LABEL] ?: true,
+            audioVisualizerEnabled = p[Keys.AUDIO_VISUALIZER] ?: true,
+            liteVisualsEnabled = p[Keys.LITE_VISUALS] ?: false,
+            lyricsCanvasBgEnabled = normalizedCover == "canvas",
+            standardLyricsFont = normalizedStdFont,
+            standardLyricsCustomFontName = p[Keys.STD_LYRICS_CUSTOM_FONT_NAME] ?: "",
+            standardLyricsWeight = ((p[Keys.STD_LYRICS_WEIGHT] ?: 700).coerceIn(500, 900) / 100) * 100,
 
             lyricsSizeSp = (p[Keys.LYRICS_SIZE] ?: 22).coerceIn(14, 36),
             lyricsSpacingDp = (p[Keys.LYRICS_SPACING] ?: 16).coerceIn(8, 32),
             lyricsAlignment = p[Keys.LYRICS_ALIGN] ?: "center",
             lyricsRomanizedMode = (p[Keys.LYRICS_ROMANIZED] ?: "off").let { if (it in listOf("off", "below", "replace")) it else "off" },
             lyricsWordSync = p[Keys.LYRICS_WORD_SYNC] ?: true,
-            lyricsAnimMode = normalizedAnim,
+            lyricsAnimMode = normalizedStdAnim,
             lyricsOffsetMs = (p[Keys.LYRICS_OFFSET] ?: 0).coerceIn(-2000, 2000),
             lyricsFocusSpotlight = p[Keys.LYRICS_SPOTLIGHT] ?: true,
             lyricsBlurInactive = p[Keys.LYRICS_BLUR_INACTIVE] ?: true,
@@ -227,9 +290,9 @@ class SettingsStore(private val context: Context) {
             lyricsGapDots = p[Keys.LYRICS_GAP_DOTS] ?: true,
             lyricsTapToSeek = p[Keys.LYRICS_TAP_SEEK] ?: true,
             lyricsFontMode = (p[Keys.LYRICS_FONT_MODE] ?: "random").let { if (it in listOf("single", "random", "custom")) it else "random" },
-            lyricsCustomFont = p[Keys.LYRICS_CUSTOM_FONT]?.takeIf { it.isNotBlank() } ?: "audex",
+            lyricsCustomFont = p[Keys.LYRICS_CUSTOM_FONT]?.takeIf { it.isNotBlank() } ?: "poppins",
             lyricsCustomFontName = p[Keys.LYRICS_CUSTOM_FONT_NAME] ?: "",
-            lyricsColorMode = (p[Keys.LYRICS_COLOR_MODE] ?: "single").let { if (it in listOf("single", "random", "custom")) it else "single" },
+            lyricsColorMode = "dynamic",
             lyricsSingleColorHex = p[Keys.LYRICS_SINGLE_COLOR] ?: 0xFFFFFFFFL,
             lyricsCustomColorHex = p[Keys.LYRICS_CUSTOM_COLOR] ?: 0xFF5EEAD4L,
 
@@ -255,6 +318,10 @@ class SettingsStore(private val context: Context) {
             dockModeEnabled = p[Keys.DOCK_MODE_ENABLED] ?: true,
             dockDimOnPcLock = p[Keys.DOCK_DIM_ON_PC_LOCK] ?: true,
             dockIdleTimeoutSec = (p[Keys.DOCK_IDLE_TIMEOUT_SEC] ?: 60).let { if (it in listOf(0, 30, 60, 120, 300)) it else 60 },
+            dockBgDimPct = (p[Keys.DOCK_BG_DIM_PCT] ?: 30).coerceIn(10, 60),
+            faceAutoCycleMin = (p[Keys.FACE_AUTO_CYCLE_MIN] ?: 0).let { if (it in listOf(0, 15, 30, 60, 1440)) it else 0 },
+            faceNowPlayingLineEnabled = p[Keys.FACE_NOW_PLAYING_LINE] ?: true,
+            autoSwitchToMusicOnPlay = p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] ?: true,
             enabledPages = p[Keys.ENABLED_PAGES]?.takeIf { it.isNotBlank() } ?: SolennePage.DEFAULT_CSV,
             scratchpadNote = p[Keys.SCRATCHPAD_NOTE] ?: "",
             clockFaceLocal = p[Keys.CW_FACE] ?: "",
@@ -286,19 +353,31 @@ class SettingsStore(private val context: Context) {
         val current = flow.first()
         val s = transform(current)
         context.settingsDataStore.edit { p ->
-            p[Keys.LAYOUT_MODE] = s.layoutMode.coerceIn(1, 8)
-            p[Keys.RETRO_DECK_STYLE] = s.retroDeckStyle
-            p[Keys.AUTO_FALLBACK_NO_LYRICS] = s.autoFallbackNoLyrics
-            p[Keys.NO_LYRICS_FALLBACK_LAYOUT] = if (s.noLyricsFallbackLayout == 4) 4 else 1
-            p[Keys.COVER_STYLE] = s.coverStyle
+            p[Keys.LAYOUT_MODE] = s.layoutMode.coerceIn(1, 5)
+            p[Keys.DOCK_SHOW_CLOCK] = s.dockShowClock
+            p[Keys.CINEMA_MUSIC_VIDEO] = s.cinemaMusicVideoEnabled
+            p[Keys.CINEMA_ANIM_MODE] = if (s.cinemaAnimMode in listOf("links", "editorial", "collage", "flight")) s.cinemaAnimMode else "editorial"
+            p[Keys.MV_ANIM_MODE] = if (s.mvAnimMode in listOf("flow", "links", "off")) s.mvAnimMode else "flow"
+            p[Keys.TYPOGRAPHY_BLUR_BG] = s.typographyBlurBgEnabled
+            p[Keys.RETRO_DECK_STYLE] = if (s.retroDeckStyle == "cassette") "cassette" else "vinyl"
+            p[Keys.AUTO_FALLBACK_NO_LYRICS] = true
+            p[Keys.NO_LYRICS_FALLBACK_LAYOUT] = 1
+            p[Keys.COVER_STYLE] = if (s.coverStyle in listOf("canvas", "minimal", "vinyl", "cassette")) s.coverStyle else "canvas"
+            p[Keys.ART_SIZE_SCALE] = s.artSizeScale.coerceIn(0.75f, 1.45f)
             p[Keys.ANIMATED_ART] = s.animatedArtEnabled
             p[Keys.HIGH_RES_ART] = s.highResArtEnabled
             p[Keys.ART_CORNER] = s.artCornerDp
-            p[Keys.BLUR_BG] = s.bgStyle != "black"
-            p[Keys.BG_STYLE] = s.bgStyle
+            p[Keys.BLUR_BG] = true
+            p[Keys.BG_STYLE] = "mesh"
             p[Keys.BG_DIM] = s.bgDimAlpha
             p[Keys.DYNAMIC_ACCENT] = s.dynamicAccentEnabled
             p[Keys.SHOW_SOURCE_LABEL] = s.showSourceLabel
+            p[Keys.AUDIO_VISUALIZER] = s.audioVisualizerEnabled
+            p[Keys.LITE_VISUALS] = s.liteVisualsEnabled
+            p[Keys.LYRICS_CANVAS_BG] = s.coverStyle == "canvas"
+            p[Keys.STD_LYRICS_FONT] = if (s.standardLyricsFont in listOf("sf_pro", "google_sans", "inter", "custom")) s.standardLyricsFont else "sf_pro"
+            p[Keys.STD_LYRICS_CUSTOM_FONT_NAME] = s.standardLyricsCustomFontName
+            p[Keys.STD_LYRICS_WEIGHT] = ((s.standardLyricsWeight.coerceIn(500, 900)) / 100) * 100
 
             p[Keys.LYRICS_SIZE] = s.lyricsSizeSp
             p[Keys.LYRICS_SPACING] = s.lyricsSpacingDp
@@ -317,7 +396,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.LYRICS_FONT_MODE] = s.lyricsFontMode
             p[Keys.LYRICS_CUSTOM_FONT] = s.lyricsCustomFont
             p[Keys.LYRICS_CUSTOM_FONT_NAME] = s.lyricsCustomFontName
-            p[Keys.LYRICS_COLOR_MODE] = s.lyricsColorMode
+            p[Keys.LYRICS_COLOR_MODE] = "dynamic"
             p[Keys.LYRICS_SINGLE_COLOR] = s.lyricsSingleColorHex
             p[Keys.LYRICS_CUSTOM_COLOR] = s.lyricsCustomColorHex
 
@@ -343,6 +422,10 @@ class SettingsStore(private val context: Context) {
             p[Keys.DOCK_MODE_ENABLED] = s.dockModeEnabled
             p[Keys.DOCK_DIM_ON_PC_LOCK] = s.dockDimOnPcLock
             p[Keys.DOCK_IDLE_TIMEOUT_SEC] = s.dockIdleTimeoutSec
+            p[Keys.DOCK_BG_DIM_PCT] = s.dockBgDimPct.coerceIn(10, 60)
+            p[Keys.FACE_AUTO_CYCLE_MIN] = s.faceAutoCycleMin
+            p[Keys.FACE_NOW_PLAYING_LINE] = s.faceNowPlayingLineEnabled
+            p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] = s.autoSwitchToMusicOnPlay
             p[Keys.ENABLED_PAGES] = s.enabledPages.ifBlank { SolennePage.DEFAULT_CSV }
             p[Keys.SCRATCHPAD_NOTE] = s.scratchpadNote
             p[Keys.CW_FACE] = s.clockFaceLocal

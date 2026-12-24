@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,6 +20,8 @@ import java.util.concurrent.TimeUnit
 
 interface ArtworkProvider {
     suspend fun fetchHighRes(track: TrackInfo): Bitmap?
+    suspend fun downloadHighResUrl(url: String, trackId: String): Bitmap? = null
+    fun cancelInFlight() {}
 }
 
 class ItunesArtworkProvider(context: Context) : ArtworkProvider {
@@ -37,10 +40,14 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
 
     override suspend fun fetchHighRes(track: TrackInfo): Bitmap? = withContext(Dispatchers.IO) {
         if (track.title.isBlank()) return@withContext null
-        val cacheFile = File(cacheDir, "v2_${track.id}.jpg")
-        if (cacheFile.exists() && cacheFile.length() > 1024) {
-            cacheFile.setLastModified(System.currentTimeMillis())
-            return@withContext BitmapFactory.decodeFile(cacheFile.absolutePath)
+        val cacheFile = File(cacheDir, "v3_${track.id}.jpg")
+        if (cacheFile.exists() && cacheFile.length() > 4096) {
+            val cached = BitmapFactory.decodeFile(cacheFile.absolutePath)
+            if (cached != null && cached.width >= 400 && cached.height >= 400) {
+                cacheFile.setLastModified(System.currentTimeMillis())
+                return@withContext cached
+            }
+            cacheFile.delete()
         }
 
         val cleanTitle = cleanTrackTitle(track.title)
@@ -49,29 +56,79 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
         val artistIsLabel = normalize(primaryArtist) in labelChannels
         val searchArtist = if (artistIsLabel) "" else primaryArtist
 
-        val url: String =
+        // Download-verified waterfall: never stop on a broken URL or tiny (<400px) image!
+        val providerLookups: List<() -> String?> = listOf(
             // 1. iTunes India (Title + Artist)
-            searchItunes(cleanTitle, searchArtist, cleanAlbum, "IN", "song")
-                // 2. iTunes US (Title + Artist)
-                ?: searchItunes(cleanTitle, searchArtist, cleanAlbum, "US", "song")
-                // 3. iTunes India (Title only — handles YouTube channel/label mismatches)
-                ?: (if (searchArtist.isNotBlank()) searchItunes(cleanTitle, "", cleanAlbum, "IN", "song") else null)
-                // 4. Deezer Public API (1000x1000 cover_xl)
-                ?: searchDeezer(cleanTitle, searchArtist)
-                ?: (if (searchArtist.isNotBlank()) searchDeezer(cleanTitle, "") else null)
-                // 5. YouTube Music InnerTube WEB_REMIX search -> upgrades lh3.googleusercontent.com to 1200x1200
-                //    Guarantees crisp high-res art even for YT-only remixes, slowed+reverb, indie & regional tracks!
-                ?: searchYouTubeMusic(track.title, primaryArtist)
-                ?: return@withContext null
+            { searchItunes(cleanTitle, searchArtist, cleanAlbum, "IN", "song") },
+            // 2. iTunes US (Title + Artist)
+            { searchItunes(cleanTitle, searchArtist, cleanAlbum, "US", "song") },
+            // 3. Deezer Public API (1000x1000 cover_xl, Title + Artist)
+            { searchDeezer(cleanTitle, searchArtist) },
+            // 4. YouTube Music InnerTube WEB_REMIX -> upgrades lh3.googleusercontent.com to 1200x1200
+            //    Covers indie, Punjabi/Hindi regional, remixes, slowed+reverb & YT-only uploads!
+            { searchYouTubeMusic(track.title, primaryArtist) },
+            // 5. Title-only fallbacks only when artist is blank/label or album matches
+            { if (searchArtist.isBlank() || cleanAlbum.isNotBlank()) searchItunes(cleanTitle, "", cleanAlbum, "IN", "song") else null },
+            { if (searchArtist.isBlank()) searchDeezer(cleanTitle, "") else null },
+        )
 
-        val bytes = downloadBytes(url) ?: return@withContext null
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+        val triedUrls = HashSet<String>()
+        for (lookup in providerLookups) {
+            if (!isActive) return@withContext null
+            val candidateUrl = runCatching { lookup() }.getOrNull() ?: continue
+            if (!isActive) return@withContext null
+            if (!triedUrls.add(candidateUrl)) continue
+            val decoded = tryDownloadAndCache(candidateUrl, cacheFile)
+            if (decoded != null) return@withContext decoded
+            // If iTunes 1200x1200bb failed, retry 600x600bb before moving on
+            if (candidateUrl.contains("1200x1200bb")) {
+                val fallback600 = candidateUrl.replace("1200x1200bb", "600x600bb")
+                if (triedUrls.add(fallback600)) {
+                    val decoded600 = tryDownloadAndCache(fallback600, cacheFile)
+                    if (decoded600 != null) return@withContext decoded600
+                }
+            }
+        }
+        null
+    }
 
+    override fun cancelInFlight() {
+        runCatching { http.dispatcher.cancelAll() }
+    }
+
+    override suspend fun downloadHighResUrl(url: String, trackId: String): Bitmap? = withContext(Dispatchers.IO) {
+        if (url.isBlank() || trackId.isBlank()) return@withContext null
+        val cacheFile = File(cacheDir, "v3_$trackId.jpg")
+        tryDownloadAndCache(url, cacheFile)
+    }
+
+    private fun decodeBoundedBitmap(bytes: ByteArray, maxDim: Int = 720): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxSrc / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun tryDownloadAndCache(url: String, cacheFile: File): Bitmap? {
+        val bytes = downloadBytes(url) ?: return null
+        val bmp = decodeBoundedBitmap(bytes, maxDim = 720) ?: return null
+        if (bmp.width < 400 || bmp.height < 400) {
+            bmp.recycle()
+            return null
+        }
         runCatching {
             cacheFile.writeBytes(bytes)
-            trimCacheIfNeeded(maxFiles = 100)
+            trimCacheIfNeeded(maxFiles = 120)
         }
-        bmp
+        return bmp
     }
 
     private fun searchItunes(
@@ -224,14 +281,18 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
                     "client",
                     JSONObject()
                         .put("clientName", "WEB_REMIX")
-                        .put("clientVersion", "1.20260914.01.00"),
+                        .put("clientVersion", "1.20241014.01.00")
+                        .put("hl", "en")
+                        .put("gl", "IN"),
                 ),
             )
             .toString()
 
         val req = Request.Builder()
             .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+            .header("X-YouTube-Client-Name", "67")
+            .header("X-YouTube-Client-Version", "1.20241014.01.00")
             .header("Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -261,7 +322,7 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
                         val url = t.optString("url")
                         val w = t.optInt("width", 0)
                         val h = t.optInt("height", 0)
-                        if (url.contains("lh3.googleusercontent.com") && w > 0 && w == h && w >= bestW) {
+                        if ((url.contains("lh3.googleusercontent.com") || url.contains("yt3.ggpht.com")) && w > 0 && w == h && w >= bestW) {
                             bestW = w
                             best = url
                         }
@@ -285,8 +346,11 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
     }
 
     private fun upgradeYtmThumbUrl(url: String): String {
-        val upgraded = url.replace(Regex("=w\\d+-h\\d+[^&\\s]*"), "=w1200-h1200-l90-rj")
-        return if (upgraded != url) upgraded else "$url=w1200-h1200-l90-rj"
+        val byWH = url.replace(Regex("=w\\d+-h\\d+[^&\\s]*"), "=w1200-h1200-l90-rj")
+        if (byWH != url) return byWH
+        val byS = url.replace(Regex("=s\\d+[^&\\s]*"), "=s1200-c-k-c0x00ffffff-no-rj")
+        if (byS != url) return byS
+        return if (url.contains("=")) url else "$url=w1200-h1200-l90-rj"
     }
 
     private fun downloadBytes(url: String): ByteArray? {
@@ -395,16 +459,31 @@ fun extractAccentColor(source: Bitmap): Int? {
  * Downscales to 56x56 and runs a 2-pass box blur so zero GPU blur runs per frame.
  */
 fun createStaticBlurredBackground(source: Bitmap): Bitmap {
-    val w = 56
-    val h = 56
+    val w = 160
+    val h = 160
     val small = Bitmap.createScaledBitmap(source, w, h, true)
     val pixels = IntArray(w * h)
     small.getPixels(pixels, 0, w, 0, 0, w, h)
     val temp = IntArray(w * h)
 
-    repeat(2) {
-        boxBlurHorizontal(pixels, temp, w, h, radius = 5)
-        boxBlurVertical(temp, pixels, w, h, radius = 5)
+    boxBlurHorizontal(pixels, temp, w, h, radius = 10)
+    boxBlurVertical(temp, pixels, w, h, radius = 10)
+    boxBlurHorizontal(pixels, temp, w, h, radius = 7)
+    boxBlurVertical(temp, pixels, w, h, radius = 7)
+
+    // 2x2 ordered Bayer dither eliminates dark-tone concentric color banding
+    val bayer = intArrayOf(-1, 1, 1, -1)
+    for (y in 0 until h) {
+        val row = y * w
+        val by = (y and 1) shl 1
+        for (x in 0 until w) {
+            val d = bayer[by or (x and 1)]
+            val px = pixels[row + x]
+            val r = (((px shr 16) and 0xFF) + d).coerceIn(0, 255)
+            val g = (((px shr 8) and 0xFF) + d).coerceIn(0, 255)
+            val b = ((px and 0xFF) + d).coerceIn(0, 255)
+            pixels[row + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
     }
 
     val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

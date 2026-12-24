@@ -12,10 +12,13 @@
   ];
   const SWATCHES = ["#ffffff", "#f5f0e6", "#93c5fd", "#fde68a", "#fca5a5", "#1a1a1a"];
   const STORAGE_KEY = "solenne_wz_library_v1";
+  const PC_BRIDGE = "http://127.0.0.1:9444";
 
   let step = 0;
   let orient = "landscape";
   let lastBgKey = "";
+  let editingId = null;
+  let previewRaf = 0;
 
   const state = createDefaultState();
 
@@ -158,6 +161,7 @@
     for (const layer of layers) {
       const node = document.createElement("div");
       node.className = "canvas-layer";
+      node.dataset.layerId = layer.id;
       node.style.left = layer.x + "%";
       node.style.top = layer.y + "%";
       node.style.width = layer.w + "%";
@@ -174,7 +178,195 @@
     }
   }
 
-  function exportPresetObject() {
+  function scheduleRenderPreview() {
+    if (previewRaf) return;
+    previewRaf = requestAnimationFrame(() => {
+      previewRaf = 0;
+      renderPreview();
+    });
+  }
+
+  function applyBgAdjustFast() {
+    const u = computeU();
+    const adj = Object.assign(SFM.defaultBgAdjust(), { dim: state.bg.dim, blur: state.bg.blur });
+    SFM.Background.applyTransformAndAdjust(SFM.defaultBgTransform(), adj, SFM.defaultBgOverlays(), u);
+  }
+
+  function applyLayerPosFast(layerId, x, y, w) {
+    const node = layersEl.querySelector(`.canvas-layer[data-layer-id="${layerId}"]`);
+    if (!node) {
+      scheduleRenderPreview();
+      return;
+    }
+    if (typeof x === "number") node.style.left = x + "%";
+    if (typeof y === "number") node.style.top = y + "%";
+    if (typeof w === "number") node.style.width = (orient === "portrait" ? Math.max(76, w) : w) + "%";
+  }
+
+  function compressImageDataUrl(rawDataUrl, maxEdge = 1600, quality = 0.88) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width || 0;
+          const h = img.naturalHeight || img.height || 0;
+          if (!w || !h) return resolve(rawDataUrl);
+          const scale = Math.min(1, maxEdge / Math.max(w, h));
+          const tw = Math.max(1, Math.round(w * scale));
+          const th = Math.max(1, Math.round(h * scale));
+          const cv = document.createElement("canvas");
+          cv.width = tw;
+          cv.height = th;
+          const ctx = cv.getContext("2d");
+          if (!ctx) return resolve(rawDataUrl);
+          ctx.drawImage(img, 0, 0, tw, th);
+          resolve(cv.toDataURL("image/jpeg", quality));
+        } catch (_) {
+          resolve(rawDataUrl);
+        }
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    });
+  }
+
+  function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    return fetch(url, Object.assign({}, options, { signal: ctrl.signal }))
+      .finally(() => clearTimeout(timer));
+  }
+
+  function generateLightThumbnail() {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => { if (!settled) { settled = true; resolve(val); } };
+      setTimeout(() => done(null), 1500);
+
+      try {
+        const W = 360, H = 180;
+        const cv = document.createElement("canvas");
+        cv.width = W;
+        cv.height = H;
+        const ctx = cv.getContext("2d");
+        if (!ctx) return done(null);
+
+        const drawForeground = () => {
+          try {
+            const dimAlpha = Math.max(0, Math.min(0.85, (state.bg.dim || 0) / 100));
+            if (dimAlpha > 0) {
+              ctx.fillStyle = `rgba(0,0,0,${dimAlpha.toFixed(2)})`;
+              ctx.fillRect(0, 0, W, H);
+            }
+
+            const now = new Date();
+            const hh = state.clock.hour24 ? now.getHours() : ((now.getHours() % 12) || 12);
+            const mm = String(now.getMinutes()).padStart(2, "0");
+            const timeStr = `${String(hh).padStart(2, "0")}:${mm}`;
+
+            ctx.save();
+            ctx.textAlign = state.clock.layout === "left" ? "left" : state.clock.layout === "right" ? "right" : "center";
+            ctx.textBaseline = "middle";
+            ctx.shadowColor = "rgba(0,0,0,0.45)";
+            ctx.shadowBlur = 8;
+            ctx.shadowOffsetY = 2;
+
+            if (state.date.enabled) {
+              const days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+              const mons = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+              const dateStr = `${days[now.getDay()]} ${mons[now.getMonth()]} ${now.getDate()}`;
+              ctx.fillStyle = state.date.color || "#ffffff";
+              ctx.globalAlpha = 0.85;
+              ctx.font = `600 11px "Google Sans Flex", system-ui, sans-serif`;
+              ctx.fillText(dateStr, (state.date.x / 100) * W, (state.date.y / 100) * H);
+              ctx.globalAlpha = 1;
+            }
+
+            const fontObj = (SFM.BUILTIN_FONTS || []).find((f) => f.id === state.clock.fontId);
+            const fontFamily = (fontObj && fontObj.family) || "system-ui, sans-serif";
+            const pxSize = Math.max(24, Math.min(68, Math.round((state.clock.fontSize || 52) * 0.92)));
+            ctx.fillStyle = state.clock.color || "#ffffff";
+            ctx.font = `600 ${pxSize}px ${fontFamily}`;
+            const cx = (state.clock.x / 100) * W;
+            const cy = (state.clock.y / 100) * H;
+            if (state.clock.layout === "stacked_center") {
+              ctx.fillText(String(hh).padStart(2, "0"), cx, cy - pxSize * 0.44);
+              ctx.fillText(mm, cx, cy + pxSize * 0.44);
+            } else {
+              ctx.fillText(timeStr, cx, cy);
+            }
+            ctx.restore();
+
+            if (state.widget.key && state.widget.key !== "none") {
+              const wx = (state.widget.x / 100) * W;
+              const wy = (state.widget.y / 100) * H;
+              const ww = Math.min(W * 0.72, Math.max(88, (state.widget.w / 100) * W));
+              const wh = 22;
+              const rx = wx - ww / 2, ry = wy - wh / 2, r = wh / 2;
+              ctx.save();
+              ctx.fillStyle = "rgba(14,16,22,0.52)";
+              ctx.strokeStyle = "rgba(255,255,255,0.18)";
+              ctx.lineWidth = 1;
+              ctx.beginPath();
+              ctx.moveTo(rx + r, ry);
+              ctx.arcTo(rx + ww, ry, rx + ww, ry + wh, r);
+              ctx.arcTo(rx + ww, ry + wh, rx, ry + wh, r);
+              ctx.arcTo(rx, ry + wh, rx, ry, r);
+              ctx.arcTo(rx, ry, rx + ww, ry, r);
+              ctx.closePath();
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = "rgba(255,255,255,0.88)";
+              ctx.font = `500 9.5px system-ui, sans-serif`;
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.fillText(state.widget.key.split(":")[0].toUpperCase(), wx, wy);
+              ctx.restore();
+            }
+
+            done(cv.toDataURL("image/jpeg", 0.78));
+          } catch (_) {
+            done(null);
+          }
+        };
+
+        if (state.bg.sourceType === "media" && state.bg.dataUrl && state.bg.mediaKind !== "video") {
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const iw = img.naturalWidth || img.width || W;
+              const ih = img.naturalHeight || img.height || H;
+              const scale = Math.max(W / iw, H / ih);
+              const dw = iw * scale;
+              const dh = ih * scale;
+              if (state.bg.blur > 0) ctx.filter = `blur(${Math.min(10, state.bg.blur * 0.45).toFixed(1)}px)`;
+              ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+              ctx.filter = "none";
+            } catch (_) {}
+            drawForeground();
+          };
+          img.onerror = () => {
+            ctx.fillStyle = "#111216";
+            ctx.fillRect(0, 0, W, H);
+            drawForeground();
+          };
+          img.src = state.bg.dataUrl;
+        } else {
+          const g = ctx.createLinearGradient(0, 0, W, H);
+          g.addColorStop(0, "#191c26");
+          g.addColorStop(0.55, "#101218");
+          g.addColorStop(1, "#090a0e");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, W, H);
+          drawForeground();
+        }
+      } catch (_) {
+        done(null);
+      }
+    });
+  }
+
+  async function exportPresetObject() {
     const mkLayout = (targetOrient) => {
       const prev = orient;
       orient = targetOrient;
@@ -182,16 +374,23 @@
       orient = prev;
       return { bgTransform: SFM.defaultBgTransform(), layers };
     };
+    const thumbnailDataUrl = await generateLightThumbnail();
+    const faceId = editingId || ("wz_" + Date.now().toString(36));
+    editingId = faceId;
     return {
       schemaVersion: "1.0.0",
-      id: "wz_" + Date.now().toString(36),
+      id: faceId,
       name: (state.name || "My Custom Face").trim(),
+      custom: true,
       createdAt: new Date().toISOString(),
+      thumbnailDataUrl,
       background: {
         sourceType: state.bg.sourceType,
+        mediaKind: state.bg.mediaKind || "image",
         entryPath: state.bg.entryPath || "",
         displayName: state.bg.displayName || "Custom Background",
         dataUrl: state.bg.dataUrl || null,
+        files: state.bg.files || null,
         adjust: Object.assign(SFM.defaultBgAdjust(), { dim: state.bg.dim, blur: state.bg.blur }),
         overlays: SFM.defaultBgOverlays(),
         playback: { paused: false, speed: 1 },
@@ -246,14 +445,69 @@
     $("wzFaceName").value = state.name;
   }
 
-  function loadLibrary() {
+  function loadLocalLibrary() {
     try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { return []; }
   }
-  function saveLibrary(list) {
+  function saveLocalLibrary(list) {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); } catch {}
   }
-  function renderSavedList() {
-    const list = loadLibrary();
+
+  async function fetchSharedLibrary() {
+    if (window.__TAURI__?.core?.invoke) {
+      try {
+        const raw = await window.__TAURI__.core.invoke("list_custom_faces");
+        const parsed = JSON.parse(raw || "[]");
+        if (Array.isArray(parsed)) return parsed;
+      } catch (_) {}
+    }
+    try {
+      const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces`, {}, 3500);
+      if (res.ok) {
+        const parsed = await res.json();
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (_) {}
+    return loadLocalLibrary();
+  }
+
+  async function persistFaceToSolenne(obj) {
+    if (window.__TAURI__?.core?.invoke) {
+      try {
+        await window.__TAURI__.core.invoke("save_custom_face", { faceJson: JSON.stringify(obj) });
+        return true;
+      } catch (_) {}
+    }
+    try {
+      const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=UTF-8" },
+        body: JSON.stringify(obj)
+      }, 8000);
+      if (res.ok) return true;
+    } catch (_) {}
+    const list = loadLocalLibrary();
+    list.unshift(obj);
+    saveLocalLibrary(list);
+    return false;
+  }
+
+  async function deleteFaceFromSolenne(id) {
+    if (window.__TAURI__?.core?.invoke) {
+      try {
+        await window.__TAURI__.core.invoke("delete_custom_face", { id });
+        return;
+      } catch (_) {}
+    }
+    try {
+      const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces/${encodeURIComponent(id)}`, { method: "DELETE" }, 4000);
+      if (res.ok) return;
+    } catch (_) {}
+    const list = loadLocalLibrary().filter((x) => x.id !== id);
+    saveLocalLibrary(list);
+  }
+
+  async function renderSavedList() {
+    const list = await fetchSharedLibrary();
     const box = $("wzSavedList");
     box.innerHTML = "";
     if (!list.length) {
@@ -263,46 +517,152 @@
       box.appendChild(empty);
       return;
     }
-    list.forEach((item, idx) => {
+    function loadSavedFaceIntoState(item) {
+      if (!item) return;
+      editingId = item.id || null;
+      state.name = item.name || "My Custom Face";
+      if (item.background) {
+        const b = item.background;
+        const adj = b.adjust || b.adjustments || {};
+        state.bg = Object.assign({}, state.bg, {
+          sourceType: b.sourceType || "sample",
+          mediaKind: b.mediaKind || "image",
+          entryPath: b.entryPath || "",
+          displayName: b.displayName || "",
+          dataUrl: b.dataUrl || null,
+          files: b.files || null,
+          dim: typeof adj.dim === "number" ? adj.dim : (typeof b.dim === "number" ? b.dim : 15),
+          blur: typeof adj.blur === "number" ? adj.blur : (typeof b.blur === "number" ? b.blur : 0)
+        });
+      }
+      const layers = (item.layouts?.landscape?.layers || item.layouts?.portrait?.layers || []);
+      const clk = layers.find((l) => l.type === "clock");
+      if (clk) {
+        state.clock = Object.assign({}, state.clock, {
+          layout: clk.layout || "center",
+          fontId: clk.fontId || "instrument_serif",
+          fontSize: Number(clk.fontSize) || 52,
+          x: Number(clk.x) || 50,
+          y: Number(clk.y) || 44,
+          color: clk.effects?.fillColor || "#ffffff",
+          hour24: !!clk.hour24,
+          showSeconds: !!clk.showSeconds,
+          colonBlink: !!clk.colonBlink
+        });
+      }
+      const dt = layers.find((l) => l.type === "date");
+      if (dt) {
+        state.date = Object.assign({}, state.date, {
+          enabled: true,
+          format: dt.dateFormat || "EEE_MMM_d",
+          fontId: dt.fontId || "google_sans",
+          fontSize: Number(dt.fontSize) || 3.6,
+          x: Number(dt.x) || 50,
+          y: Number(dt.y) || 15,
+          color: dt.effects?.fillColor || "#ffffff",
+          uppercase: dt.uppercase !== false
+        });
+      } else {
+        state.date.enabled = false;
+      }
+      const wg = layers.find((l) => l.type === "widget");
+      if (wg && wg.widgetType) {
+        state.widget = Object.assign({}, state.widget, {
+          key: `${wg.widgetType}:${wg.variant || "minimal"}`,
+          x: Number(wg.x) || 50,
+          y: Number(wg.y) || 80,
+          w: Number(wg.w) || 62,
+          h: Number(wg.h) || 18
+        });
+      } else {
+        state.widget.key = "none";
+      }
+      lastBgKey = "";
+      syncControlsFromState();
+      renderSceneGrid();
+      renderPreview();
+      $("wzStatus").textContent = `Editing "${state.name}"`;
+    }
+
+    list.forEach((item) => {
       const row = document.createElement("div");
-      row.className = "wz-saved-item";
+      row.className = "wz-saved-item" + (editingId === item.id ? " is-editing" : "");
       const nm = document.createElement("span");
+      nm.className = "wz-saved-name";
       nm.textContent = item.name || "Untitled";
+      nm.title = "Click to edit this face";
+      nm.onclick = () => {
+        loadSavedFaceIntoState(item);
+        setStep(0);
+      };
+      const actions = document.createElement("div");
+      actions.className = "wz-saved-actions";
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.textContent = "Edit";
+      editBtn.onclick = () => {
+        loadSavedFaceIntoState(item);
+        setStep(0);
+      };
       const del = document.createElement("button");
       del.type = "button";
       del.textContent = "Delete";
-      del.onclick = () => {
-        list.splice(idx, 1);
-        saveLibrary(list);
+      del.onclick = async () => {
+        if (editingId === item.id) editingId = null;
+        await deleteFaceFromSolenne(item.id);
         renderSavedList();
       };
-      row.append(nm, del);
+      actions.append(editBtn, del);
+      row.append(nm, actions);
       box.appendChild(row);
     });
   }
 
-  function saveCurrentFace(statusMsg) {
-    const list = loadLibrary();
-    const obj = exportPresetObject();
-    list.unshift(obj);
-    saveLibrary(list);
-    renderSavedList();
-    $("wzStatus").textContent = statusMsg || "Saved!";
-    return obj;
+  async function saveCurrentFace(statusMsg) {
+    $("wzStatus").textContent = statusMsg || "Saving face…";
+    const obj = await exportPresetObject();
+    const synced = await persistFaceToSolenne(obj);
+    await renderSavedList();
+    $("wzStatus").textContent = statusMsg || (synced ? "Saved to Solenne Faces list!" : "Saved locally (open Solenne PC to sync).");
+    return { obj, synced };
   }
 
-  function pushToPhone() {
-    const obj = saveCurrentFace("Saving & preparing for phone…");
-    if (window.__TAURI__?.core?.invoke) {
-      window.__TAURI__.core.invoke("push_faces_to_phone", { facesJson: JSON.stringify([obj]) })
-        .then((n) => {
-          $("wzStatus").textContent = n > 0 ? `Pushed to ${n} phone(s)!` : "Saved for phone — connects automatically.";
-        })
-        .catch(() => {
-          $("wzStatus").textContent = "Saved locally — open Solenne PC app to push to phone.";
-        });
-    } else {
-      $("wzStatus").textContent = "Saved locally — open Solenne PC app to push to phone.";
+  async function pushToPhone() {
+    const btn = $("wzBtnPush");
+    if (btn) { btn.disabled = true; btn.textContent = "Pushing…"; }
+    $("wzStatus").textContent = "Building preview & pushing to phone…";
+    try {
+      const obj = await exportPresetObject();
+      if (window.__TAURI__?.core?.invoke) {
+        await window.__TAURI__.core.invoke("save_custom_face", { faceJson: JSON.stringify(obj) });
+        const n = await window.__TAURI__.core.invoke("push_faces_to_phone", { facesJson: JSON.stringify([obj]) });
+        await renderSavedList();
+        $("wzStatus").textContent = n > 0
+          ? `Pushed to ${n} phone(s) & added to Faces list!`
+          : "Added to Faces list — will sync when phone connects.";
+      } else {
+        const res = await fetchWithTimeout(`${PC_BRIDGE}/api/push-face`, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=UTF-8" },
+          body: JSON.stringify(obj)
+        }, 10000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const n = Number(data.receivers || 0);
+        await renderSavedList();
+        $("wzStatus").textContent = n > 0
+          ? `Pushed to ${n} phone(s) & added to Faces list!`
+          : "Added to Faces list — will sync when phone connects.";
+      }
+    } catch (err) {
+      const obj = await exportPresetObject();
+      const list = loadLocalLibrary();
+      list.unshift(obj);
+      saveLocalLibrary(list);
+      await renderSavedList();
+      $("wzStatus").textContent = `Bridge unreachable (${err?.message || "timeout"}) — restart Solenne PC app and retry.`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Push to Phone"; }
     }
   }
 
@@ -321,7 +681,7 @@
 
   document.querySelectorAll(".wz-step").forEach((b) => b.onclick = () => setStep(Number(b.dataset.step)));
   $("wzBtnBack").onclick = () => setStep(step - 1);
-  $("wzBtnNext").onclick = () => { if (step === 4) saveCurrentFace("Saved!"); else setStep(step + 1); };
+  $("wzBtnNext").onclick = () => { if (step === 4) saveCurrentFace(); else setStep(step + 1); };
 
   $("wzOrientLand").onclick = () => {
     orient = "landscape";
@@ -338,18 +698,44 @@
     setTimeout(renderPreview, 210);
   };
 
-  $("wzDim").oninput = (e) => { state.bg.dim = Number(e.target.value); $("wzDimVal").textContent = state.bg.dim + "%"; renderPreview(); };
-  $("wzBlur").oninput = (e) => { state.bg.blur = Number(e.target.value); $("wzBlurVal").textContent = state.bg.blur + "px"; renderPreview(); };
+  $("wzDim").oninput = (e) => { state.bg.dim = Number(e.target.value); $("wzDimVal").textContent = state.bg.dim + "%"; applyBgAdjustFast(); };
+  $("wzBlur").oninput = (e) => { state.bg.blur = Number(e.target.value); $("wzBlurVal").textContent = state.bg.blur + "px"; applyBgAdjustFast(); };
 
   $("wzBgUpload").onchange = (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
+    const uploadLabel = e.target.parentElement;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (/\.html?$/i.test(file.name)) {
-        state.bg = Object.assign({}, state.bg, { sourceType: "uploaded", entryPath: file.name, displayName: file.name, files: { [file.name]: reader.result } });
+        state.bg = Object.assign({}, state.bg, {
+          sourceType: "uploaded",
+          entryPath: file.name,
+          displayName: file.name,
+          dataUrl: null,
+          files: { [file.name]: reader.result }
+        });
       } else {
-        state.bg = Object.assign({}, state.bg, { sourceType: "media", mediaKind: file.type.startsWith("video/") ? "video" : "image", displayName: file.name, dataUrl: reader.result });
+        const isVideo = file.type.startsWith("video/");
+        const isGif = file.type === "image/gif" || /\.gif$/i.test(file.name);
+        const finalUrl = (!isVideo && !isGif)
+          ? await compressImageDataUrl(reader.result, 1600, 0.88)
+          : reader.result;
+        state.bg = Object.assign({}, state.bg, {
+          sourceType: "media",
+          mediaKind: isVideo ? "video" : "image",
+          entryPath: "",
+          displayName: file.name,
+          dataUrl: finalUrl,
+          files: null
+        });
+      }
+      document.querySelectorAll("#wzSceneGrid .wz-scene-btn").forEach((b) => b.classList.remove("active"));
+      if (uploadLabel) {
+        const inputEl = $("wzBgUpload");
+        uploadLabel.textContent = "";
+        uploadLabel.appendChild(inputEl);
+        uploadLabel.appendChild(document.createTextNode(`✓ ${file.name}`));
       }
       lastBgKey = "";
       renderPreview();
@@ -367,9 +753,9 @@
     };
   });
   $("wzClockFont").onchange = (e) => { state.clock.fontId = e.target.value; renderPreview(); };
-  $("wzClockSize").oninput = (e) => { state.clock.fontSize = Number(e.target.value); $("wzClockSizeVal").textContent = state.clock.fontSize; renderPreview(); };
-  $("wzClockX").oninput = (e) => { state.clock.x = Number(e.target.value); $("wzClockXVal").textContent = state.clock.x + "%"; renderPreview(); };
-  $("wzClockY").oninput = (e) => { state.clock.y = Number(e.target.value); $("wzClockYVal").textContent = state.clock.y + "%"; renderPreview(); };
+  $("wzClockSize").oninput = (e) => { state.clock.fontSize = Number(e.target.value); $("wzClockSizeVal").textContent = state.clock.fontSize; scheduleRenderPreview(); };
+  $("wzClockX").oninput = (e) => { state.clock.x = Number(e.target.value); $("wzClockXVal").textContent = state.clock.x + "%"; applyLayerPosFast("layer_clock", state.clock.x, state.clock.y); };
+  $("wzClockY").oninput = (e) => { state.clock.y = Number(e.target.value); $("wzClockYVal").textContent = state.clock.y + "%"; applyLayerPosFast("layer_clock", state.clock.x, state.clock.y); };
   $("wzClockColor").oninput = (e) => { state.clock.color = e.target.value; renderPreview(); };
   $("wzHour24").onchange = (e) => { state.clock.hour24 = e.target.checked; renderPreview(); };
   $("wzSeconds").onchange = (e) => { state.clock.showSeconds = e.target.checked; renderPreview(); };
@@ -378,9 +764,9 @@
   $("wzDateEnabled").onchange = (e) => { state.date.enabled = e.target.checked; syncControlsFromState(); renderPreview(); };
   $("wzDateFormat").onchange = (e) => { state.date.format = e.target.value; renderPreview(); };
   $("wzDateFont").onchange = (e) => { state.date.fontId = e.target.value; renderPreview(); };
-  $("wzDateSize").oninput = (e) => { state.date.fontSize = Number(e.target.value); $("wzDateSizeVal").textContent = state.date.fontSize; renderPreview(); };
-  $("wzDateX").oninput = (e) => { state.date.x = Number(e.target.value); $("wzDateXVal").textContent = state.date.x + "%"; renderPreview(); };
-  $("wzDateY").oninput = (e) => { state.date.y = Number(e.target.value); $("wzDateYVal").textContent = state.date.y + "%"; renderPreview(); };
+  $("wzDateSize").oninput = (e) => { state.date.fontSize = Number(e.target.value); $("wzDateSizeVal").textContent = state.date.fontSize; scheduleRenderPreview(); };
+  $("wzDateX").oninput = (e) => { state.date.x = Number(e.target.value); $("wzDateXVal").textContent = state.date.x + "%"; applyLayerPosFast("layer_date", state.date.x, state.date.y); };
+  $("wzDateY").oninput = (e) => { state.date.y = Number(e.target.value); $("wzDateYVal").textContent = state.date.y + "%"; applyLayerPosFast("layer_date", state.date.x, state.date.y); };
   $("wzDateColor").oninput = (e) => { state.date.color = e.target.value; renderPreview(); };
   $("wzDateUpper").onchange = (e) => { state.date.uppercase = e.target.checked; renderPreview(); };
 
@@ -393,13 +779,13 @@
       renderPreview();
     };
   });
-  $("wzWidgetX").oninput = (e) => { state.widget.x = Number(e.target.value); $("wzWidgetXVal").textContent = state.widget.x + "%"; renderPreview(); };
-  $("wzWidgetY").oninput = (e) => { state.widget.y = Number(e.target.value); $("wzWidgetYVal").textContent = state.widget.y + "%"; renderPreview(); };
-  $("wzWidgetW").oninput = (e) => { state.widget.w = Number(e.target.value); $("wzWidgetWVal").textContent = state.widget.w + "%"; renderPreview(); };
+  $("wzWidgetX").oninput = (e) => { state.widget.x = Number(e.target.value); $("wzWidgetXVal").textContent = state.widget.x + "%"; applyLayerPosFast("layer_widget", state.widget.x, state.widget.y, state.widget.w); };
+  $("wzWidgetY").oninput = (e) => { state.widget.y = Number(e.target.value); $("wzWidgetYVal").textContent = state.widget.y + "%"; applyLayerPosFast("layer_widget", state.widget.x, state.widget.y, state.widget.w); };
+  $("wzWidgetW").oninput = (e) => { state.widget.w = Number(e.target.value); $("wzWidgetWVal").textContent = state.widget.w + "%"; applyLayerPosFast("layer_widget", state.widget.x, state.widget.y, state.widget.w); };
 
   $("wzFaceName").oninput = (e) => { state.name = e.target.value; };
   $("wzBtnPush").onclick = pushToPhone;
-  $("wzBtnSaveLocal").onclick = () => saveCurrentFace("Saved!");
+  $("wzBtnSaveLocal").onclick = () => saveCurrentFace();
 
   window.addEventListener("resize", () => renderPreview());
   setInterval(() => {

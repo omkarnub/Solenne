@@ -2,9 +2,17 @@ package com.solenne.app
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
@@ -12,9 +20,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -128,10 +136,21 @@ fun SolenneHybridDeckScreen(
     var showDisplayPopup by remember { mutableStateOf(false) }
     var showWindowsPopup by remember { mutableStateOf(false) }
     var showClipboardPopup by remember { mutableStateOf(false) }
+    var showMixerPopup by remember { mutableStateOf(false) }
+    var showBrightPopup by remember { mutableStateOf(false) }
 
-    val primaryBright = ui.systemStats?.monitors?.firstOrNull()?.brightness ?: 75
+    // Multi-display brightness state (1 monitor = single M1, 2+ monitors = swipe between M1 / M2 / Both)
+    val activeMonitors = ui.systemStats?.monitors.orEmpty()
+    val hasDualMonitors = activeMonitors.size >= 2
+    val m1Info = activeMonitors.getOrNull(0)
+    val m2Info = activeMonitors.getOrNull(1)
+    var brightTargetIdx by remember { mutableIntStateOf(0) } // 0 = M1, 1 = M2, 2 = Both
+    LaunchedEffect(hasDualMonitors) {
+        if (!hasDualMonitors) brightTargetIdx = 0
+    }
     var localVolume by remember(ui.volume) { mutableIntStateOf(ui.volume.coerceIn(0, 100)) }
-    var localBright by remember(primaryBright) { mutableIntStateOf(primaryBright.coerceIn(0, 100)) }
+    var m1Bright by remember(m1Info?.brightness) { mutableIntStateOf((m1Info?.brightness ?: 75).coerceIn(0, 100)) }
+    var m2Bright by remember(m2Info?.brightness) { mutableIntStateOf((m2Info?.brightness ?: 75).coerceIn(0, 100)) }
 
     Box(
         modifier = Modifier
@@ -251,23 +270,111 @@ fun SolenneHybridDeckScreen(
                     ) {
                         if (isSliderAction(btn.action)) {
                             val isVol = btn.action == "widget_volume"
-                            val pct = if (isVol) localVolume else localBright
-                            UnifiedDeckSlider(
-                                label = btn.name,
-                                icon = btn.icon,
-                                value = pct,
-                                isHorizontal = cs > rs,
-                                isSlim = cs == 1 && rs > 1,
-                                onValueChange = { nextPct ->
-                                    if (isVol) {
+                            val isHoriz = cs > rs
+                            val isSlim = cs == 1 && rs > 1
+                            if (isVol) {
+                                UnifiedDeckSlider(
+                                    label = if (ui.isMuted) "Muted" else btn.name,
+                                    icon = if (ui.isMuted) "vol_mute" else btn.icon,
+                                    value = if (ui.isMuted) 0 else localVolume,
+                                    isHorizontal = isHoriz,
+                                    isSlim = isSlim,
+                                    onLongPress = { showMixerPopup = true },
+                                    onValueChange = { nextPct ->
                                         localVolume = nextPct
                                         onSetVolume(nextPct)
-                                    } else {
-                                        localBright = nextPct
-                                        onSetMonitorBrightness("both", nextPct, "sync")
+                                    },
+                                )
+                            } else {
+                                val target = if (!hasDualMonitors) 0 else brightTargetIdx.coerceIn(0, 2)
+                                val pct = when (target) {
+                                    0 -> m1Bright
+                                    1 -> m2Bright
+                                    else -> ((m1Bright + m2Bright) / 2f).roundToInt()
+                                }
+                                val brightLabel = when {
+                                    !hasDualMonitors -> btn.name
+                                    target == 0 -> if (isSlim) "M1" else (m1Info?.name?.take(12)?.ifBlank { "Display 1" } ?: "Display 1")
+                                    target == 1 -> if (isSlim) "M2" else (m2Info?.name?.take(12)?.ifBlank { "Display 2" } ?: "Display 2")
+                                    else -> if (isSlim) "Both" else "Both Displays"
+                                }
+                                val swipeNudge = remember { Animatable(0f) }
+                                val swipeScope = rememberCoroutineScope()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            if (isHoriz) {
+                                                translationY = swipeNudge.value
+                                            } else {
+                                                translationX = swipeNudge.value
+                                            }
+                                        },
+                                ) {
+                                    UnifiedDeckSlider(
+                                        label = brightLabel,
+                                        icon = btn.icon,
+                                        value = pct,
+                                        isHorizontal = isHoriz,
+                                        isSlim = isSlim,
+                                        onCrossSwipe = if (hasDualMonitors) { dir ->
+                                            brightTargetIdx = (brightTargetIdx + dir + 3) % 3
+                                            swipeScope.launch {
+                                                swipeNudge.snapTo(if (dir > 0) -22f else 22f)
+                                                swipeNudge.animateTo(
+                                                    targetValue = 0f,
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.58f,
+                                                        stiffness = Spring.StiffnessMedium,
+                                                    ),
+                                                )
+                                            }
+                                        } else null,
+                                        onLongPress = if (hasDualMonitors) {
+                                            { showBrightPopup = true }
+                                        } else null,
+                                        onValueChange = { nextPct ->
+                                            when (target) {
+                                                0 -> {
+                                                    m1Bright = nextPct
+                                                    onSetMonitorBrightness("m1", nextPct, "sync")
+                                                }
+                                                1 -> {
+                                                    m2Bright = nextPct
+                                                    onSetMonitorBrightness("m2", nextPct, "sync")
+                                                }
+                                                else -> {
+                                                    m1Bright = nextPct
+                                                    m2Bright = nextPct
+                                                    onSetMonitorBrightness("both", nextPct, "sync")
+                                                }
+                                            }
+                                        },
+                                    )
+                                    // Subtle 3-dot display target indicator (M1 / M2 / Both) when 2+ monitors active
+                                    if (hasDualMonitors) {
+                                        val dotInk = if ((!isHoriz && pct > 12) || (isHoriz && pct > 52)) DeckActiveInk else DeckText
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            for (dotIdx in 0..2) {
+                                                val activeDot = dotIdx == target
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(if (activeDot) 9.dp else 3.5.dp)
+                                                        .height(3.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dotInk.copy(alpha = if (activeDot) 0.85f else 0.28f)),
+                                                )
+                                            }
+                                        }
                                     }
-                                },
-                            )
+                                }
+                            }
                         } else {
                             val isPlaying = ui.playback.state.equals("playing", ignoreCase = true)
                             val isActiveToggle = when (btn.action) {
@@ -344,6 +451,211 @@ fun SolenneHybridDeckScreen(
                     ) {
                         Text(btn.name, fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+        }
+
+        // Hold-on-Volume App Audio Mixer Modal (smooth fade + spring scale bloom)
+        AnimatedVisibility(
+            visible = showMixerPopup,
+            enter = fadeIn(tween(200, easing = AppleFluidEasing)) + scaleIn(initialScale = 0.92f, animationSpec = tween(240, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.94f, animationSpec = tween(150)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            DeckModalOverlay(
+                title = "Volume Mixer",
+                subtitle = "Master & active PC applications",
+                onDismiss = { showMixerPopup = false },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Master Volume row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            SolenneInlineSlider(
+                                value = (if (ui.isMuted) 0 else localVolume) / 100f,
+                                onValueChange = { f ->
+                                    val p = (f * 100f).roundToInt().coerceIn(0, 100)
+                                    localVolume = p
+                                    onSetVolume(p)
+                                },
+                                label = "Master",
+                                valueLabel = if (ui.isMuted) "Muted" else "$localVolume%",
+                                trackColor = DeckTileBg,
+                                borderColor = DeckTileBorder,
+                                fillColor = DeckActiveBg,
+                                handleColor = DeckActiveInk,
+                                textColor = DeckText,
+                                activeTextColor = DeckActiveInk,
+                                activeDotColor = DeckActiveInk.copy(alpha = 0.25f),
+                                height = 38.dp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (ui.isMuted) DeckActiveBg else DeckTileBg)
+                                .border(1.dp, DeckTileBorder, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleMute()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TileVisualIcon(
+                                iconName = if (ui.isMuted) "vol_mute" else "vol",
+                                appBitmap = null,
+                                size = 16.dp,
+                                tint = if (ui.isMuted) DeckActiveInk else DeckText,
+                            )
+                        }
+                    }
+
+                    if (ui.audioSessions.isEmpty()) {
+                        Text(
+                            text = "No active audio apps on PC",
+                            color = DeckTextMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        ui.audioSessions.forEach { app ->
+                            var appLocalVol by remember(app.id, app.volume) {
+                                mutableIntStateOf(app.volume.coerceIn(0, 100))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    SolenneInlineSlider(
+                                        value = (if (app.muted) 0 else appLocalVol) / 100f,
+                                        onValueChange = { f ->
+                                            val p = (f * 100f).roundToInt().coerceIn(0, 100)
+                                            appLocalVol = p
+                                            onSetAppVolume(app.id, p)
+                                        },
+                                        label = app.name,
+                                        valueLabel = if (app.muted) "Muted" else "$appLocalVol%",
+                                        trackColor = DeckTileBg,
+                                        borderColor = DeckTileBorder,
+                                        fillColor = DeckActiveBg,
+                                        handleColor = DeckActiveInk,
+                                        textColor = DeckText,
+                                        activeTextColor = DeckActiveInk,
+                                        activeDotColor = DeckActiveInk.copy(alpha = 0.25f),
+                                        height = 38.dp,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (app.muted) DeckActiveBg else DeckTileBg)
+                                        .border(1.dp, DeckTileBorder, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleAppMute(app.id)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    TileVisualIcon(
+                                        iconName = if (app.muted) "vol_mute" else "vol",
+                                        appBitmap = null,
+                                        size = 16.dp,
+                                        tint = if (app.muted) DeckActiveInk else DeckText,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hold-on-Brightness Multi-Display Modal (smooth fade + spring scale bloom)
+        AnimatedVisibility(
+            visible = showBrightPopup && hasDualMonitors,
+            enter = fadeIn(tween(200, easing = AppleFluidEasing)) + scaleIn(initialScale = 0.92f, animationSpec = tween(240, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.94f, animationSpec = tween(150)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            DeckModalOverlay(
+                title = "Display Brightness",
+                subtitle = "Swipe the brightness tile to quick-switch displays",
+                onDismiss = { showBrightPopup = false },
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SolenneInlineSlider(
+                        value = m1Bright / 100f,
+                        onValueChange = { f ->
+                            val p = (f * 100f).roundToInt().coerceIn(0, 100)
+                            m1Bright = p
+                            onSetMonitorBrightness("m1", p, "sync")
+                        },
+                        label = m1Info?.name?.ifBlank { "Display 1" } ?: "Display 1",
+                        valueLabel = "$m1Bright%",
+                        trackColor = DeckTileBg,
+                        borderColor = DeckTileBorder,
+                        fillColor = DeckActiveBg,
+                        handleColor = DeckActiveInk,
+                        textColor = DeckText,
+                        activeTextColor = DeckActiveInk,
+                        activeDotColor = DeckActiveInk.copy(alpha = 0.25f),
+                        height = 38.dp,
+                    )
+                    SolenneInlineSlider(
+                        value = m2Bright / 100f,
+                        onValueChange = { f ->
+                            val p = (f * 100f).roundToInt().coerceIn(0, 100)
+                            m2Bright = p
+                            onSetMonitorBrightness("m2", p, "sync")
+                        },
+                        label = m2Info?.name?.ifBlank { "Display 2" } ?: "Display 2",
+                        valueLabel = "$m2Bright%",
+                        trackColor = DeckTileBg,
+                        borderColor = DeckTileBorder,
+                        fillColor = DeckActiveBg,
+                        handleColor = DeckActiveInk,
+                        textColor = DeckText,
+                        activeTextColor = DeckActiveInk,
+                        activeDotColor = DeckActiveInk.copy(alpha = 0.25f),
+                        height = 38.dp,
+                    )
+                    val bothAvg = ((m1Bright + m2Bright) / 2f).roundToInt()
+                    SolenneInlineSlider(
+                        value = bothAvg / 100f,
+                        onValueChange = { f ->
+                            val p = (f * 100f).roundToInt().coerceIn(0, 100)
+                            m1Bright = p
+                            m2Bright = p
+                            onSetMonitorBrightness("both", p, "sync")
+                        },
+                        label = "Both Displays",
+                        valueLabel = "$bothAvg%",
+                        trackColor = DeckTileBg,
+                        borderColor = DeckTileBorder,
+                        fillColor = DeckActiveBg,
+                        handleColor = DeckActiveInk,
+                        textColor = DeckText,
+                        activeTextColor = DeckActiveInk,
+                        activeDotColor = DeckActiveInk.copy(alpha = 0.25f),
+                        height = 38.dp,
+                    )
                 }
             }
         }
@@ -589,131 +901,66 @@ private fun UnifiedDeckSlider(
     value: Int,
     isHorizontal: Boolean,
     isSlim: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
+    onCrossSwipe: ((Int) -> Unit)? = null,
     onValueChange: (Int) -> Unit,
 ) {
-    val haptics = LocalHapticFeedback.current
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val clamped = value.coerceIn(0, 100)
     val fraction = clamped / 100f
+    val latestValue by rememberUpdatedState(clamped)
+    val latestOnChange by rememberUpdatedState(onValueChange)
 
-    fun updateFromOffset(offset: Offset) {
-        if (boxSize.width <= 0 || boxSize.height <= 0) return
-        val ratio = if (isHorizontal) {
-            (offset.x / boxSize.width.toFloat()).coerceIn(0f, 1f)
-        } else {
-            (1f - (offset.y / boxSize.height.toFloat())).coerceIn(0f, 1f)
-        }
-        val pct = (ratio * 100f).roundToInt().coerceIn(0, 100)
-        if (pct != clamped) {
-            if (pct == 0 || pct == 100 || pct % 10 == 0) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onValueChange(pct)
+    val handleFracChange: (Float) -> Unit = { f ->
+        val pct = (f * 100f).roundToInt().coerceIn(0, 100)
+        if (pct != latestValue) {
+            latestOnChange(pct)
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(14.dp))
-            .background(DeckTileBg)
-            .border(1.dp, DeckTileBorder, RoundedCornerShape(14.dp))
-            .onSizeChanged { boxSize = it }
-            .pointerInput(isHorizontal) {
-                detectTapGestures { pos -> updateFromOffset(pos) }
-            }
-            .pointerInput(isHorizontal) {
-                if (isHorizontal) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        updateFromOffset(change.position)
-                    }
-                } else {
-                    detectVerticalDragGestures { change, _ ->
-                        change.consume()
-                        updateFromOffset(change.position)
-                    }
-                }
-            },
-    ) {
-        // Unified single-track fill from bottom (vertical) or left (horizontal)
-        Box(
-            modifier = Modifier
-                .align(if (isHorizontal) Alignment.CenterStart else Alignment.BottomCenter)
-                .then(
-                    if (isHorizontal) {
-                        Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .fillMaxHeight(fraction)
-                    },
-                )
-                .background(DeckActiveBg),
+    if (isHorizontal) {
+        val iconTint = if (fraction > 0.22f) DeckActiveInk else DeckText
+        SolenneInlineSlider(
+            value = fraction,
+            onValueChange = handleFracChange,
+            label = label,
+            valueLabel = "$clamped%",
+            leadingIcon = { TileVisualIcon(icon, null, 16.dp, iconTint) },
+            showTicks = true,
+            trackColor = DeckTileBg,
+            borderColor = DeckTileBorder,
+            fillColor = DeckActiveBg,
+            handleColor = DeckActiveInk,
+            textColor = DeckText,
+            activeTextColor = DeckActiveInk,
+            activeDotColor = DeckActiveInk.copy(alpha = 0.25f),
+            cornerRadius = 14.dp,
+            fillContainer = true,
+            onLongPress = onLongPress,
+            onCrossSwipe = onCrossSwipe,
+            modifier = Modifier.fillMaxSize(),
         )
-
-        val contentColor = if (fraction > 0.55f) DeckActiveInk else DeckText
-
-        if (isHorizontal) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    TileVisualIcon(icon, null, 18.dp, if (fraction > 0.25f) DeckActiveInk else DeckText)
-                    Text(
-                        text = label,
-                        color = if (fraction > 0.35f) DeckActiveInk else DeckText,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "$clamped%",
-                    color = if (fraction > 0.82f) DeckActiveInk else DeckText,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 10.dp, horizontal = if (isSlim) 4.dp else 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    TileVisualIcon(icon, null, if (isSlim) 16.dp else 18.dp, if (fraction > 0.85f) DeckActiveInk else DeckText)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = label,
-                        color = if (fraction > 0.78f) DeckActiveInk else DeckText,
-                        fontSize = if (isSlim) 9.sp else 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "$clamped%",
-                    color = if (fraction > 0.15f) DeckActiveInk else contentColor,
-                    fontSize = if (isSlim) 10.5.sp else 12.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
+    } else {
+        val iconTint = if (fraction > 0.82f) DeckActiveInk else DeckText
+        SolenneInlineVerticalSlider(
+            value = fraction,
+            onValueChange = handleFracChange,
+            label = label,
+            valueLabel = "$clamped%",
+            topIcon = { TileVisualIcon(icon, null, if (isSlim) 15.dp else 17.dp, iconTint) },
+            isSlim = isSlim,
+            showTicks = true,
+            trackColor = DeckTileBg,
+            borderColor = DeckTileBorder,
+            fillColor = DeckActiveBg,
+            handleColor = DeckActiveInk,
+            textColor = DeckText,
+            activeTextColor = DeckActiveInk,
+            activeDotColor = DeckActiveInk.copy(alpha = 0.25f),
+            cornerRadius = 14.dp,
+            onLongPress = onLongPress,
+            onCrossSwipe = onCrossSwipe,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
