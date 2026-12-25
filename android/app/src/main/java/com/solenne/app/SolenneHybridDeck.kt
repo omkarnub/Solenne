@@ -86,17 +86,18 @@ private const val GRID_COLS = 8
 private const val GRID_ROWS = 3
 
 private object AppIconCache {
-    private val cache = ConcurrentHashMap<String, ImageBitmap>()
+    private const val MAX_ENTRIES = 128
+    private val cache = object : android.util.LruCache<String, ImageBitmap>(MAX_ENTRIES) {}
 
     fun decode(dataUrl: String): ImageBitmap? {
         if (dataUrl.isBlank()) return null
-        cache[dataUrl]?.let { return it }
+        cache.get(dataUrl)?.let { return it }
         val b64 = dataUrl.substringAfter("base64,", "")
         if (b64.isBlank()) return null
         return runCatching {
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            bmp.asImageBitmap().also { cache[dataUrl] = it }
+            bmp.asImageBitmap().also { cache.put(dataUrl, it) }
         }.getOrNull()
     }
 }
@@ -1354,9 +1355,10 @@ private fun DeckButtonTile(
         )
     }
 
+    val flash = statusFlashText
     val displayText = when {
         holdPressed && holdToConfirm -> "Hold…"
-        statusFlashText != null -> statusFlashText!!
+        flash != null -> flash
         else -> btn.name
     }
     val displayTextColor = when {

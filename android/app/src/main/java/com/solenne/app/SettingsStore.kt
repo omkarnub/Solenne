@@ -14,7 +14,7 @@ data class SolenneSettings(
     val layoutMode: Int = 1,                      // 1=Dock, 2=Split Lyrics, 3=Pure Lyrics, 4=Typography, 5=MV
     val dockShowClock: Boolean = false,           // Layout 1: toggle big StandBy clock + date
     val cinemaMusicVideoEnabled: Boolean = true,  // Legacy compat; Layout 5 is dedicated MV
-    val cinemaAnimMode: String = "editorial",     // Layout 4 (Typography) ONLY: "editorial", "collage", "flight", "studio", "cutout"
+    val cinemaAnimMode: String = "studio",        // Layout 4 (Typography) ONLY: "editorial", "collage", "flight", "studio", "cutout"
     val mvAnimMode: String = "flow",              // Layout 5 (MV) ONLY: "flow", "off"
     val typographyBlurBgEnabled: Boolean = true,  // Blurred album gradient behind Links / MV fallback
     val retroDeckStyle: String = "vinyl",         // "vinyl", "cassette"
@@ -34,7 +34,7 @@ data class SolenneSettings(
     val liteVisualsEnabled: Boolean = false,      // Battery/low-end saver: disables blur, ambient drift & motion covers
     val lyricsCanvasBgEnabled: Boolean = true,    // Full-bleed Apple Music animated cover behind Lyrics views
     // Standard Lyrics Font (Layouts 1, 2, 3 ONLY — strictly isolated from Layout 4 Typography)
-    val standardLyricsFont: String = "sf_pro",    // "sf_pro", "google_sans", "inter", "custom"
+    val standardLyricsFont: String = "inter",     // "inter", "outfit", "custom"
     val standardLyricsCustomFontName: String = "",
     val standardLyricsWeight: Int = 700,          // 500..900 (Medium..Black, no Regular)
 
@@ -89,6 +89,7 @@ data class SolenneSettings(
     val faceAutoCycleMin: Int = 0,                // 0=Off, 15, 30, 60, 1440 (Daily)
     val faceNowPlayingLineEnabled: Boolean = true, // Bare Track · Artist caption on Clock Faces
     val autoSwitchToMusicOnPlay: Boolean = true,  // Smoothly fade to Music whenever playback starts or is detected
+    val keepScreenOnUnplugged: Boolean = false,   // Only keep screen awake when charging unless user enables this
 
     // Swipeable Screens & Scratchpad (v6.0)
     val enabledPages: String = SolennePage.DEFAULT_CSV,
@@ -196,6 +197,7 @@ class SettingsStore(private val context: Context) {
         val FACE_AUTO_CYCLE_MIN = intPreferencesKey("ui_face_auto_cycle_min")
         val FACE_NOW_PLAYING_LINE = booleanPreferencesKey("ui_face_now_playing_line")
         val AUTO_SWITCH_TO_MUSIC_ON_PLAY = booleanPreferencesKey("ui_auto_switch_to_music_on_play")
+        val KEEP_SCREEN_ON_UNPLUGGED = booleanPreferencesKey("ui_keep_screen_on_unplugged")
         val ENABLED_PAGES = stringPreferencesKey("ui_enabled_pages")
         val SCRATCHPAD_NOTE = stringPreferencesKey("ui_scratchpad_note")
         val CW_FACE = stringPreferencesKey("cw_face_local")
@@ -230,8 +232,8 @@ class SettingsStore(private val context: Context) {
             "type" -> "sharp"
             else -> "smooth"
         }
-        val rawCinemaAnim = p[Keys.CINEMA_ANIM_MODE] ?: "editorial"
-        val normalizedCinemaAnim = if (rawCinemaAnim in listOf("editorial", "collage", "flight", "studio", "cutout")) rawCinemaAnim else "editorial"
+        val rawCinemaAnim = p[Keys.CINEMA_ANIM_MODE] ?: "studio"
+        val normalizedCinemaAnim = if (rawCinemaAnim in listOf("editorial", "collage", "flight", "studio", "cutout")) rawCinemaAnim else "studio"
         val rawMvAnim = p[Keys.MV_ANIM_MODE] ?: "flow"
         val normalizedMvAnim = if (rawMvAnim in listOf("flow", "off")) rawMvAnim else "flow"
         val rawLayout = p[Keys.LAYOUT_MODE] ?: 1
@@ -248,8 +250,13 @@ class SettingsStore(private val context: Context) {
             "canvas", "minimal", "vinyl", "cassette" -> rawCover
             else -> "canvas"
         }
-        val rawStdFont = p[Keys.STD_LYRICS_FONT] ?: "sf_pro"
-        val normalizedStdFont = if (rawStdFont in listOf("sf_pro", "google_sans", "inter", "custom")) rawStdFont else "sf_pro"
+        val rawStdFont = p[Keys.STD_LYRICS_FONT] ?: "inter"
+        val normalizedStdFont = when (rawStdFont) {
+            "inter", "sf_pro" -> "inter"
+            "outfit", "google_sans" -> "outfit"
+            "custom" -> "custom"
+            else -> "inter"
+        }
         SolenneSettings(
             layoutMode = migratedLayout,
             dockShowClock = migratedDockClock,
@@ -325,6 +332,7 @@ class SettingsStore(private val context: Context) {
             faceAutoCycleMin = (p[Keys.FACE_AUTO_CYCLE_MIN] ?: 0).let { if (it in listOf(0, 15, 30, 60, 1440)) it else 0 },
             faceNowPlayingLineEnabled = p[Keys.FACE_NOW_PLAYING_LINE] ?: true,
             autoSwitchToMusicOnPlay = p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] ?: true,
+            keepScreenOnUnplugged = p[Keys.KEEP_SCREEN_ON_UNPLUGGED] ?: false,
             enabledPages = p[Keys.ENABLED_PAGES]?.takeIf { it.isNotBlank() } ?: SolennePage.DEFAULT_CSV,
             scratchpadNote = p[Keys.SCRATCHPAD_NOTE] ?: "",
             clockFaceLocal = p[Keys.CW_FACE] ?: "",
@@ -359,7 +367,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.LAYOUT_MODE] = s.layoutMode.coerceIn(1, 5)
             p[Keys.DOCK_SHOW_CLOCK] = s.dockShowClock
             p[Keys.CINEMA_MUSIC_VIDEO] = s.cinemaMusicVideoEnabled
-            p[Keys.CINEMA_ANIM_MODE] = if (s.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) s.cinemaAnimMode else "editorial"
+            p[Keys.CINEMA_ANIM_MODE] = if (s.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) s.cinemaAnimMode else "studio"
             p[Keys.MV_ANIM_MODE] = if (s.mvAnimMode in listOf("flow", "off")) s.mvAnimMode else "flow"
             p[Keys.TYPOGRAPHY_BLUR_BG] = s.typographyBlurBgEnabled
             p[Keys.RETRO_DECK_STYLE] = if (s.retroDeckStyle == "cassette") "cassette" else "vinyl"
@@ -378,7 +386,12 @@ class SettingsStore(private val context: Context) {
             p[Keys.AUDIO_VISUALIZER] = s.audioVisualizerEnabled
             p[Keys.LITE_VISUALS] = s.liteVisualsEnabled
             p[Keys.LYRICS_CANVAS_BG] = s.coverStyle == "canvas"
-            p[Keys.STD_LYRICS_FONT] = if (s.standardLyricsFont in listOf("sf_pro", "google_sans", "inter", "custom")) s.standardLyricsFont else "sf_pro"
+            p[Keys.STD_LYRICS_FONT] = when (s.standardLyricsFont) {
+                "inter", "sf_pro" -> "inter"
+                "outfit", "google_sans" -> "outfit"
+                "custom" -> "custom"
+                else -> "inter"
+            }
             p[Keys.STD_LYRICS_CUSTOM_FONT_NAME] = s.standardLyricsCustomFontName
             p[Keys.STD_LYRICS_WEIGHT] = ((s.standardLyricsWeight.coerceIn(500, 900)) / 100) * 100
 
@@ -430,6 +443,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.FACE_AUTO_CYCLE_MIN] = s.faceAutoCycleMin
             p[Keys.FACE_NOW_PLAYING_LINE] = s.faceNowPlayingLineEnabled
             p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] = s.autoSwitchToMusicOnPlay
+            p[Keys.KEEP_SCREEN_ON_UNPLUGGED] = s.keepScreenOnUnplugged
             p[Keys.ENABLED_PAGES] = s.enabledPages.ifBlank { SolennePage.DEFAULT_CSV }
             p[Keys.SCRATCHPAD_NOTE] = s.scratchpadNote
             p[Keys.CW_FACE] = s.clockFaceLocal

@@ -1,5 +1,7 @@
 package com.solenne.app
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.IntentFilter
@@ -30,6 +32,7 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -66,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -88,15 +92,39 @@ class MainActivity : ComponentActivity() {
     private lateinit var client: SolenneClient
     private lateinit var settingsStore: SettingsStore
     private var hwVolumeEnabled: Boolean = true
+    private var keepScreenOnUnplugged: Boolean = false
+    private var isDeviceCharging: Boolean = false
+    private var powerReceiver: BroadcastReceiver? = null
     private var userBrightness: Float? = null
     private var isIdleDimmedState: Boolean = false
+
+    private fun updateKeepScreenOnFlag() {
+        val shouldKeepAwake = isDeviceCharging || keepScreenOnUnplugged
+        if (shouldKeepAwake) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun updateChargingState(intent: Intent?) {
+        val src = intent ?: runCatching {
+            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull() ?: return
+        val status = src.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val plugged = src.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        isDeviceCharging = plugged != 0 ||
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        updateKeepScreenOnFlag()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.setBackgroundDrawableResource(android.R.color.black)
         enableImmersiveMode()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updateChargingState(null)
         Thread { SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext) }.start()
 
         settingsStore = SettingsStore(applicationContext)
@@ -143,12 +171,15 @@ class MainActivity : ComponentActivity() {
                                 liveSettings.animatedArtEnabled,
                                 liveSettings.hwVolumeKeysEnabled,
                                 liveSettings.softVolumeFadeEnabled,
+                                liveSettings.keepScreenOnUnplugged,
                             ) {
                                 client.highResEnabled = liveSettings.highResArtEnabled
                                 client.animatedArtEnabled = liveSettings.animatedArtEnabled
                                 client.softVolumeFadeEnabled = liveSettings.softVolumeFadeEnabled
                                 client.refreshAnimatedArtIfEnabled()
                                 hwVolumeEnabled = liveSettings.hwVolumeKeysEnabled
+                                keepScreenOnUnplugged = liveSettings.keepScreenOnUnplugged
+                                updateKeepScreenOnFlag()
                             }
 
                             AnimatedContent(
@@ -273,6 +304,35 @@ class MainActivity : ComponentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (powerReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    updateChargingState(intent)
+                }
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                }
+                powerReceiver = receiver
+            }
+        }
+        updateChargingState(null)
+        client.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        powerReceiver?.let { runCatching { unregisterReceiver(it) } }
+        powerReceiver = null
+        client.setAppInForeground(false)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         client.stop()
@@ -295,18 +355,22 @@ fun PairingScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(28.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(28.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text("Solenne", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.6).sp)
         Spacer(Modifier.height(8.dp))
-        Text("PC terminal mein 'pair' type kar aur 6-digit code daal.", color = Color(0xFF8E8E93), fontSize = 14.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
+        Text("Open Solenne on your PC and enter the 6-digit pairing code.", color = Color(0xFF8E8E93), fontSize = 14.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
         Spacer(Modifier.height(28.dp))
         OutlinedTextField(
             value = host,
             onValueChange = { host = it },
-            label = { Text("PC IP (auto-filled by Wi-Fi)", fontWeight = FontWeight.Normal) },
+            label = { Text("PC Address (Wi-Fi IP, or 127.0.0.1 for USB)", fontWeight = FontWeight.Normal) },
             trailingIcon = {
                 Text(
                     text = "Scan",
@@ -314,7 +378,7 @@ fun PairingScreen(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Normal,
                     modifier = Modifier
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable {
                             host = ""
                             onRescan()
@@ -328,8 +392,9 @@ fun PairingScreen(
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = code,
-            onValueChange = { if (it.length <= 6) code = it },
+            onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6) },
             label = { Text("6-digit Pairing Code", fontWeight = FontWeight.Normal) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -2971,7 +3036,7 @@ private fun TypographyPosterLayout(
     val activeTypoMode = if (settings.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) {
         settings.cinemaAnimMode
     } else {
-        "editorial"
+        "studio"
     }
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }

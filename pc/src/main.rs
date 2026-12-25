@@ -2890,7 +2890,7 @@ fn main() {
                     let mut collector: Option<system_telemetry::FullTelemetryCollector> = None;
                     let mut last_windows: Vec<protocol::WindowItem> = Vec::new();
                     let mut clip_history: Vec<ClipboardEntry> = Vec::new();
-                    let mut last_notif_len: usize = 0;
+                    let mut last_notif_items: Vec<NotificationItem> = Vec::new();
                     let mut tick: u64 = 0;
                     let mut interval = tokio::time::interval(std::time::Duration::from_millis(2500));
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2987,8 +2987,8 @@ fn main() {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            if notif_items.len() != last_notif_len || tick == 1 {
-                                last_notif_len = notif_items.len();
+                            if notif_items != last_notif_items || tick == 1 {
+                                last_notif_items = notif_items.clone();
                                 let msg = ServerMessage::NotificationFeed { items: notif_items };
                                 snap_tel.write().await.notification_feed = Some(msg.clone());
                                 let _ = bcast_tel.send(msg);

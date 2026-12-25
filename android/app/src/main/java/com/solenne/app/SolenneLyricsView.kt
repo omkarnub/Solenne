@@ -3,6 +3,8 @@ package com.solenne.app
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.ExperimentalTextApi
 import java.io.FileOutputStream
 import java.io.File
 import android.provider.OpenableColumns
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
@@ -62,19 +65,51 @@ import kotlin.math.abs
 // STANDARD LYRICS FONTS (Layouts 1, 2, 3 ONLY — strictly isolated from Layout 4 Typography)
 // =========================================================================
 internal object SolenneStandardCustomFontManager {
-    private const val FILE_NAME = "solenne_standard_lyrics_custom_font.ttf"
+    private const val CUSTOM_FONTS_DIR = "custom_fonts"
+    private const val LEGACY_FILE_NAME = "solenne_standard_lyrics_custom_font.ttf"
+    private const val ACTIVE_PREF = "solenne_custom_fonts_prefs"
+    private const val KEY_STD_FILE = "std_active_font_file"
 
     @Volatile private var cachedFamily: FontFamily? = null
     @Volatile private var loadedFromDisk: Boolean = false
     val versionState = mutableIntStateOf(0)
 
+    private fun fontsDir(context: Context): File = File(context.filesDir, CUSTOM_FONTS_DIR).apply { mkdirs() }
+
+    private fun migrateLegacyIfNeeded(context: Context) {
+        val dir = fontsDir(context)
+        val legacy = File(context.filesDir, LEGACY_FILE_NAME)
+        val dst = File(dir, "standard_custom.ttf")
+        if (legacy.isFile && legacy.length() > 1024L && !dst.exists()) {
+            runCatching {
+                legacy.copyTo(dst, overwrite = true)
+                legacy.delete()
+                context.getSharedPreferences(ACTIVE_PREF, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_STD_FILE, dst.name)
+                    .apply()
+            }
+        }
+    }
+
     fun getCustomFontFamily(context: Context): FontFamily? {
         if (!loadedFromDisk) {
             synchronized(this) {
                 if (!loadedFromDisk) {
-                    val f = File(context.filesDir, FILE_NAME)
-                    if (f.isFile && f.length() > 1024L) {
-                        cachedFamily = runCatching { FontFamily(Typeface.createFromFile(f)) }.getOrNull()
+                    migrateLegacyIfNeeded(context)
+                    val dir = fontsDir(context)
+                    val activeName = context.getSharedPreferences(ACTIVE_PREF, Context.MODE_PRIVATE)
+                        .getString(KEY_STD_FILE, null)
+                    val target = if (!activeName.isNullOrBlank()) {
+                        File(dir, activeName).takeIf { it.isFile && it.length() > 1024L }
+                    } else {
+                        dir.listFiles()?.firstOrNull {
+                            it.isFile && it.length() > 1024L &&
+                                (it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true))
+                        }
+                    }
+                    if (target != null) {
+                        cachedFamily = runCatching { FontFamily(Typeface.createFromFile(target)) }.getOrNull()
                     }
                     loadedFromDisk = true
                 }
@@ -91,8 +126,16 @@ internal object SolenneStandardCustomFontManager {
                 }
             }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "CustomFont.ttf"
 
-            val tmp = File(context.filesDir, "$FILE_NAME.tmp")
-            val target = File(context.filesDir, FILE_NAME)
+            val ext = if (rawName.lowercase(java.util.Locale.US).endsWith(".otf")) "otf" else "ttf"
+            val baseStem = rawName.substringBeforeLast('.')
+                .replace(Regex("[^a-zA-Z0-9._ -]"), "")
+                .trim()
+                .ifBlank { "CustomFont" }
+            val safeName = "$baseStem.$ext"
+
+            val dir = fontsDir(context)
+            val tmp = File(dir, "$safeName.tmp")
+            val target = File(dir, safeName)
             context.contentResolver.openInputStream(uri)?.use { inp ->
                 FileOutputStream(tmp).use { out ->
                     val buf = ByteArray(16 * 1024)
@@ -120,52 +163,66 @@ internal object SolenneStandardCustomFontManager {
                 runCatching { tmp.delete() }
             }
             val loadedTf = Typeface.createFromFile(target) ?: tf
+            context.getSharedPreferences(ACTIVE_PREF, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_STD_FILE, target.name)
+                .apply()
             synchronized(this) {
                 cachedFamily = FontFamily(loadedTf)
                 loadedFromDisk = true
             }
             versionState.intValue += 1
-            rawName.substringBeforeLast('.').ifBlank { rawName }
+            baseStem
         }.getOrNull()
     }
 }
 
-private val SolenneSfProFamily: FontFamily by lazy {
-    FontFamily(
-        Font(R.font.solenne_sf_pro_medium, FontWeight.Medium),
-        Font(R.font.solenne_sf_pro_semibold, FontWeight.SemiBold),
-        Font(R.font.solenne_sf_pro_bold, FontWeight.Bold),
-        Font(R.font.solenne_sf_pro_heavy, FontWeight.ExtraBold),
-        Font(R.font.solenne_sf_pro_black, FontWeight.Black),
-    )
-}
-
-private val SolenneGoogleSansFamily: FontFamily by lazy {
-    FontFamily(
-        Font(R.font.solenne_google_sans_medium, FontWeight.Medium),
-        Font(R.font.solenne_google_sans_semibold, FontWeight.SemiBold),
-        Font(R.font.solenne_google_sans_bold, FontWeight.Bold),
-        Font(R.font.solenne_google_sans_extrabold, FontWeight.ExtraBold),
-        Font(R.font.solenne_google_sans_black, FontWeight.Black),
-    )
-}
-
+@OptIn(ExperimentalTextApi::class)
 private val SolenneInterFamily: FontFamily by lazy {
     FontFamily(
-        Font(R.font.solenne_inter, FontWeight.Medium),
-        Font(R.font.solenne_inter, FontWeight.SemiBold),
-        Font(R.font.solenne_inter, FontWeight.Bold),
-        Font(R.font.solenne_inter, FontWeight.ExtraBold),
-        Font(R.font.solenne_inter, FontWeight.Black),
+        Font(
+            resId = R.font.solenne_inter,
+            weight = FontWeight.Medium,
+            variationSettings = FontVariation.Settings(FontVariation.weight(500)),
+        ),
+        Font(
+            resId = R.font.solenne_inter,
+            weight = FontWeight.SemiBold,
+            variationSettings = FontVariation.Settings(FontVariation.weight(600)),
+        ),
+        Font(
+            resId = R.font.solenne_inter,
+            weight = FontWeight.Bold,
+            variationSettings = FontVariation.Settings(FontVariation.weight(700)),
+        ),
+        Font(
+            resId = R.font.solenne_inter,
+            weight = FontWeight.ExtraBold,
+            variationSettings = FontVariation.Settings(FontVariation.weight(800)),
+        ),
+        Font(
+            resId = R.font.solenne_inter,
+            weight = FontWeight.Black,
+            variationSettings = FontVariation.Settings(FontVariation.weight(900)),
+        ),
+    )
+}
+
+private val SolenneOutfitFamily: FontFamily by lazy {
+    FontFamily(
+        Font(R.font.solenne_outfit_medium, FontWeight.Medium),
+        Font(R.font.solenne_outfit_semibold, FontWeight.SemiBold),
+        Font(R.font.solenne_outfit_bold, FontWeight.Bold),
+        Font(R.font.solenne_outfit_extrabold, FontWeight.ExtraBold),
+        Font(R.font.solenne_outfit_black, FontWeight.Black),
     )
 }
 
 internal fun resolveStandardLyricsFontFamily(context: Context, fontId: String): FontFamily {
     return when (fontId) {
-        "google_sans" -> SolenneGoogleSansFamily
-        "inter" -> SolenneInterFamily
-        "custom" -> SolenneStandardCustomFontManager.getCustomFontFamily(context) ?: SolenneSfProFamily
-        else -> SolenneSfProFamily
+        "outfit", "google_sans" -> SolenneOutfitFamily
+        "custom" -> SolenneStandardCustomFontManager.getCustomFontFamily(context) ?: SolenneInterFamily
+        else -> SolenneInterFamily
     }
 }
 
@@ -610,11 +667,13 @@ private fun MorpheLyricLineRow(
         if (romanizedMode == "off") null
         else romanized?.takeIf { it.isNotBlank() } ?: LyricsTransliterator.romanizeIfNeeded(text)
     }
-    val useReplace = romanizedMode == "replace" && !resolvedRomanized.isNullOrBlank()
-    val showBelow = romanizedMode == "below" && !resolvedRomanized.isNullOrBlank()
-    val displayText = if (useReplace) resolvedRomanized!! else text
+    val nonBlankRomanized = resolvedRomanized?.takeIf { it.isNotBlank() }
+    val useReplace = romanizedMode == "replace" && nonBlankRomanized != null
+    val showBelow = romanizedMode == "below" && nonBlankRomanized != null
+    val displayText = if (useReplace && nonBlankRomanized != null) nonBlankRomanized else text
     val displayWords = if (useReplace) emptyList() else words
     val subSp = (baseSp * 0.68f).toInt().coerceIn(11, 20)
+    val lineLetterSpacing = if (lineFontFamily === SolenneInterFamily) (-0.02).em else androidx.compose.ui.unit.TextUnit.Unspecified
 
     if (isActive && wordSyncEnabled) {
         val fallbackWordEnds = remember(displayText) {
@@ -639,6 +698,7 @@ private fun MorpheLyricLineRow(
                         fontSize = baseSp.sp,
                         lineHeight = lineHeightSp.sp,
                         fontWeight = lineFontWeight,
+                        letterSpacing = lineLetterSpacing,
                     ),
                     textAlign = textAlign,
                     modifier = Modifier.fillMaxWidth(),
@@ -652,6 +712,7 @@ private fun MorpheLyricLineRow(
                     fontSize = baseSp.sp,
                     lineHeight = lineHeightSp.sp,
                     fontWeight = lineFontWeight,
+                    letterSpacing = lineLetterSpacing,
                     shadow = brightShadow,
                 ),
                 textAlign = textAlign,
@@ -763,9 +824,9 @@ private fun MorpheLyricLineRow(
                     },
             )
             }
-            if (showBelow) {
+            if (showBelow && nonBlankRomanized != null) {
                 Text(
-                    text = resolvedRomanized!!,
+                    text = nonBlankRomanized,
                     color = Color.White.copy(alpha = 0.66f),
                     fontSize = subSp.sp,
                     lineHeight = (subSp * 1.30f).toInt().sp,
@@ -785,6 +846,7 @@ private fun MorpheLyricLineRow(
                     fontSize = baseSp.sp,
                     lineHeight = lineHeightSp.sp,
                     fontWeight = lineFontWeight,
+                    letterSpacing = lineLetterSpacing,
                     shadow = if (isActive) {
                         Shadow(
                             color = lineInkColor.copy(alpha = 0.40f),
@@ -796,9 +858,9 @@ private fun MorpheLyricLineRow(
                 textAlign = textAlign,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (showBelow) {
+            if (showBelow && nonBlankRomanized != null) {
                 Text(
-                    text = resolvedRomanized!!,
+                    text = nonBlankRomanized,
                     color = Color.White.copy(alpha = if (isActive) 0.66f else 0.42f),
                     fontSize = subSp.sp,
                     lineHeight = (subSp * 1.30f).toInt().sp,

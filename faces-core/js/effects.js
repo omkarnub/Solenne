@@ -21,7 +21,13 @@ SFM.Effects = (() => {
       const cf = customFonts.find((f) => f.id === fontId);
       if (cf) return { family: `'${cf.name}', sans-serif`, weight: 400, style: "normal", special: null };
     }
-    const font = SFM.BUILTIN_FONTS.find((f) => f.id === fontId) || SFM.BUILTIN_FONTS[6];
+    const LEGACY_FONT_MAP = {
+      sf_pro: "inter",
+      new_york: "newsreader",
+      google_sans: "outfit"
+    };
+    const canonicalId = LEGACY_FONT_MAP[fontId] || fontId;
+    const font = SFM.BUILTIN_FONTS.find((f) => f.id === canonicalId) || SFM.BUILTIN_FONTS[5] || SFM.BUILTIN_FONTS[0];
     const variant = (font.variants || []).find((v) => v.id === variantId) || (font.variants && font.variants[0]) || { weight: 400, style: "normal" };
     return {
       family: variant.familyOverride || font.family,

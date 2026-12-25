@@ -130,9 +130,17 @@ object SolenneMusicVideoMatcher {
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-    // Caches both positive matches AND empty results so songs without MVs resolve in 0ms
-    private val videoCache = ConcurrentHashMap<String, List<MatchedMusicVideo>>()
-    private val sponsorSegmentsCache = ConcurrentHashMap<String, List<SponsorSkipSegment>>()
+    // Bounded LRU caches (max 64 entries) so multi-hour playback never grows memory unboundedly
+    private const val MAX_CACHE_ENTRIES = 64
+    private fun <K, V> newBoundedCache(): MutableMap<K, V> =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<K, V>(16, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?): Boolean =
+                    size > MAX_CACHE_ENTRIES
+            },
+        )
+    private val videoCache = newBoundedCache<String, List<MatchedMusicVideo>>()
+    private val sponsorSegmentsCache = newBoundedCache<String, List<SponsorSkipSegment>>()
 
     private val HARD_REJECT_TERMS = listOf(
         "lyric video", "lyrics video", "official lyric", "official lyrics",
@@ -1875,7 +1883,7 @@ fun YouTubeEmbedFallbackPlayer(
                 settings.loadWithOverviewMode = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 onResume()
                 resumeTimers()
                 settings.userAgentString =
@@ -2577,7 +2585,10 @@ private fun TypoOrnamentTrio(
 }
 
 internal object SolenneCustomFontManager {
-    private const val CUSTOM_FONT_FILENAME = "solenne_custom_lyrics_font.ttf"
+    private const val CUSTOM_FONTS_DIR = "custom_fonts"
+    private const val LEGACY_CUSTOM_FONT_FILENAME = "solenne_custom_lyrics_font.ttf"
+    private const val ACTIVE_PREF = "solenne_custom_fonts_prefs"
+    private const val KEY_TYPO_FILE = "typo_active_font_file"
 
     @Volatile
     private var cachedFamily: FontFamily? = null
@@ -2587,13 +2598,42 @@ internal object SolenneCustomFontManager {
 
     val versionState = mutableIntStateOf(0)
 
+    private fun fontsDir(context: Context): File = File(context.filesDir, CUSTOM_FONTS_DIR).apply { mkdirs() }
+
+    private fun migrateLegacyIfNeeded(context: Context) {
+        val dir = fontsDir(context)
+        val legacy = File(context.filesDir, LEGACY_CUSTOM_FONT_FILENAME)
+        val dst = File(dir, "typography_custom.ttf")
+        if (legacy.isFile && legacy.length() > 1024L && !dst.exists()) {
+            runCatching {
+                legacy.copyTo(dst, overwrite = true)
+                legacy.delete()
+                context.getSharedPreferences(ACTIVE_PREF, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TYPO_FILE, dst.name)
+                    .apply()
+            }
+        }
+    }
+
     fun getCustomFontFamily(context: Context): FontFamily? {
         if (!loadedFromDisk) {
             synchronized(this) {
                 if (!loadedFromDisk) {
-                    val f = File(context.filesDir, CUSTOM_FONT_FILENAME)
-                    if (f.isFile && f.length() > 1024L) {
-                        cachedFamily = runCatching { FontFamily(Typeface.createFromFile(f)) }.getOrNull()
+                    migrateLegacyIfNeeded(context)
+                    val dir = fontsDir(context)
+                    val activeName = context.getSharedPreferences(ACTIVE_PREF, Context.MODE_PRIVATE)
+                        .getString(KEY_TYPO_FILE, null)
+                    val target = if (!activeName.isNullOrBlank()) {
+                        File(dir, activeName).takeIf { it.isFile && it.length() > 1024L }
+                    } else {
+                        dir.listFiles()?.firstOrNull {
+                            it.isFile && it.length() > 1024L &&
+                                (it.name.endsWith(".ttf", true) || it.name.endsWith(".otf", true))
+                        }
+                    }
+                    if (target != null) {
+                        cachedFamily = runCatching { FontFamily(Typeface.createFromFile(target)) }.getOrNull()
                     }
                     loadedFromDisk = true
                 }
@@ -2605,8 +2645,16 @@ internal object SolenneCustomFontManager {
     fun importFontFromUri(context: Context, uri: Uri): String? {
         return runCatching {
             val rawName = queryDisplayName(context, uri) ?: "CustomFont.ttf"
-            val tmp = File(context.filesDir, "$CUSTOM_FONT_FILENAME.tmp")
-            val target = File(context.filesDir, CUSTOM_FONT_FILENAME)
+            val ext = if (rawName.lowercase(Locale.US).endsWith(".otf")) "otf" else "ttf"
+            val baseStem = rawName.substringBeforeLast('.')
+                .replace(Regex("[^a-zA-Z0-9._ -]"), "")
+                .trim()
+                .ifBlank { "CustomFont" }
+            val safeName = "$baseStem.$ext"
+
+            val dir = fontsDir(context)
+            val tmp = File(dir, "$safeName.tmp")
+            val target = File(dir, safeName)
             context.contentResolver.openInputStream(uri)?.use { inp ->
                 FileOutputStream(tmp).use { out ->
                     val buf = ByteArray(16 * 1024)
@@ -2635,12 +2683,16 @@ internal object SolenneCustomFontManager {
                 runCatching { tmp.delete() }
             }
             val loadedTf = Typeface.createFromFile(target) ?: tf
+            context.getSharedPreferences(ACTIVE_PREF, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_TYPO_FILE, target.name)
+                .apply()
             synchronized(this) {
                 cachedFamily = FontFamily(loadedTf)
                 loadedFromDisk = true
             }
             versionState.intValue += 1
-            rawName.substringBeforeLast('.').ifBlank { rawName }
+            baseStem
         }.getOrNull()
     }
 

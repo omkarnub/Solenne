@@ -419,6 +419,34 @@
         scheduleNextTick();
       });
 
+      window.setSolenneCustomFonts = async function (listJsonOrArr) {
+        try {
+          const list = typeof listJsonOrArr === "string" ? JSON.parse(listJsonOrArr) : listJsonOrArr;
+          if (!Array.isArray(list)) return;
+          for (const cf of list) {
+            if (!cf || !cf.url || !cf.name) continue;
+            try {
+              const ff = new FontFace(cf.name, `url("${cf.url}")`);
+              await ff.load();
+              document.fonts.add(ff);
+              if (Array.isArray(SFM.BUILTIN_FONTS) && !SFM.BUILTIN_FONTS.some((b) => b.id === cf.id)) {
+                SFM.BUILTIN_FONTS.push({
+                  id: cf.id,
+                  name: cf.name,
+                  family: `'${cf.name}', sans-serif`,
+                  tag: "User · Custom",
+                  source: "custom",
+                  variants: [{ id: "400", label: "Regular", weight: 400, style: "normal" }]
+                });
+              }
+            } catch (_) {}
+          }
+          if (currentPreset) buildLayers(currentPreset);
+        } catch (err) {
+          console.error("[SolenneViewer] setSolenneCustomFonts error:", err);
+        }
+      };
+
       window.__SOLENNE_VIEWER_READY__ = true;
     })();
   </script>

@@ -946,7 +946,7 @@ private fun LyricsCustomizationTab(
         val fontCtx = LocalContext.current
         val fontImportScope = rememberCoroutineScope()
         if (settings.layoutMode !in listOf(4, 5)) {
-            // LAYOUTS 1, 2, 3 ONLY: Clean standard fonts (SF Pro, Google Sans, Inter, Custom)
+            // LAYOUTS 1, 2, 3 ONLY: Clean SIL OFL standard fonts (Inter, Outfit, Custom)
             var stdFontStatus by remember { mutableStateOf<String?>(null) }
             val stdFontVer = SolenneStandardCustomFontManager.versionState.intValue
             val stdImportedFamily = remember(stdFontVer) {
@@ -972,9 +972,8 @@ private fun LyricsCustomizationTab(
                 title = "Font",
                 subtitle = "Clean fonts for Dock, Split & Pure Lyrics",
                 options = listOf(
-                    "sf_pro" to "SF Pro",
-                    "google_sans" to "Google Sans",
                     "inter" to "Inter",
+                    "outfit" to "Outfit",
                     "custom" to "Custom",
                 ),
                 selected = settings.standardLyricsFont,
@@ -1184,7 +1183,7 @@ private fun LyricsCustomizationTab(
                         "studio" to "Studio",
                         "cutout" to "Cutout",
                     ),
-                    selected = if (settings.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) settings.cinemaAnimMode else "editorial",
+                    selected = if (settings.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) settings.cinemaAnimMode else "studio",
                     onSelect = { m -> onCommit(settings.copy(cinemaAnimMode = m)) },
                 )
             } else {
@@ -1613,6 +1612,14 @@ private fun StandByAndPcTab(
             checked = settings.faceNowPlayingLineEnabled,
         ) { v ->
             onCommit(settings.copy(faceNowPlayingLineEnabled = v))
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "Keep screen on when unplugged",
+            subtitle = "Always stays awake while charging; enable to keep awake on battery",
+            checked = settings.keepScreenOnUnplugged,
+        ) { v ->
+            onCommit(settings.copy(keepScreenOnUnplugged = v))
         }
         SettingsHairline()
         SegmentedSettingRow(

@@ -87,7 +87,7 @@
               <span class="sw-feature-num">02</span>
               <div>
                 <div class="sw-feature-title">Private local sync</div>
-                <div class="sw-feature-sub">Encrypted TLS directly over your Wi-Fi or USB cable — zero cloud servers.</div>
+                <div class="sw-feature-sub">Local-First (Direct LAN / USB Sync) over encrypted TLS — optional weather and lyrics lookups use external services when enabled.</div>
               </div>
             </div>
             <div class="sw-feature-item">

@@ -9,6 +9,7 @@ import android.media.MediaMetadataRetriever
 import android.os.BatteryManager
 import android.os.SystemClock
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -303,6 +304,7 @@ class SolenneClient(
     @Volatile private var ws: WebSocket? = null
     @Volatile private var isConnecting: Boolean = false
     @Volatile private var manualDisconnect: Boolean = false
+    @Volatile private var appInForeground: Boolean = true
     private var currentPairing: SavedPairing? = null
     private var pendingPairCode: String? = null
     private var pendingHost: String? = null
@@ -356,11 +358,33 @@ class SolenneClient(
     }
 
     fun rescanForPc() {
+        manualDisconnect = false
         scope.launch {
             _state.update { it.copy(statusText = "Scanning Wi-Fi for PC...", errorText = null) }
             stopMdnsDiscovery()
             startMdnsDiscovery()
             startLanScan()
+        }
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+        if (!inForeground) {
+            lanScanJob?.cancel()
+            stopMdnsDiscovery()
+            if (manualDisconnect || !_state.value.isConnected) {
+                reconnectJob?.cancel()
+            }
+        } else if (!manualDisconnect) {
+            if (currentPairing == null) {
+                stopMdnsDiscovery()
+                startMdnsDiscovery()
+                startLanScan()
+            } else if (!_state.value.isConnected && !isConnecting) {
+                stopMdnsDiscovery()
+                startMdnsDiscovery()
+                currentPairing?.let { connect(it.host, it.certFp, pairCode = null) }
+            }
         }
     }
 
@@ -399,7 +423,7 @@ class SolenneClient(
         val cleanHost = host.trim()
         val cleanCode = code.trim()
         if (cleanHost.isEmpty() || cleanCode.length != 6) {
-            _state.update { it.copy(errorText = "PC IP aur 6-digit code dono dalo.") }
+            _state.update { it.copy(errorText = "Enter both your PC IP address and the 6-digit pairing code.") }
             return
         }
         _state.update { it.copy(errorText = null, statusText = "Pairing with $cleanHost...") }
@@ -409,6 +433,8 @@ class SolenneClient(
     fun disconnectManually() {
         manualDisconnect = true
         reconnectJob?.cancel()
+        lanScanJob?.cancel()
+        stopMdnsDiscovery()
         pingJob?.cancel()
         val oldWs = ws
         ws = null
@@ -738,7 +764,7 @@ class SolenneClient(
                         errorText = if (pendingPairCode != null) t.message else null,
                     )
                 }
-                if (currentPairing != null) scheduleReconnect()
+                if (!manualDisconnect && currentPairing != null) scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -752,7 +778,7 @@ class SolenneClient(
                         playback = it.playback.copy(state = "paused", rate = 0.0),
                     )
                 }
-                if (currentPairing != null) scheduleReconnect()
+                if (!manualDisconnect && currentPairing != null) scheduleReconnect()
             }
         })
     }
@@ -794,8 +820,22 @@ class SolenneClient(
             "ack" -> {
                 if (obj.optString("ref_type") == "auth") {
                     isConnecting = false
+                    val verifiedHost = pendingHost ?: currentPairing?.host.orEmpty()
+                    val existing = currentPairing
+                    if (existing != null && verifiedHost.isNotBlank() && existing.host != verifiedHost) {
+                        // Persist updated host ONLY after TLS certificate pinning and auth succeed.
+                        currentPairing = existing.copy(host = verifiedHost)
+                        scope.launch { store.updateHost(verifiedHost) }
+                    }
                     _state.update {
-                        it.copy(isConnected = true, isManuallyDisconnected = false, connectedHost = pendingHost ?: currentPairing?.host.orEmpty(), errorText = null, statusText = "Connected")
+                        it.copy(
+                            isConnected = true,
+                            isManuallyDisconnected = false,
+                            connectedHost = verifiedHost,
+                            discoveredHost = if (verifiedHost.isNotBlank()) verifiedHost else it.discoveredHost,
+                            errorText = null,
+                            statusText = "Connected",
+                        )
                     }
                     sendDeviceStatus(socket = socket, force = true)
                     startPingLoop(socket)
@@ -1697,37 +1737,61 @@ class SolenneClient(
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(backoffMs)
+            if (manualDisconnect) return@launch
             backoffMs = (backoffMs * 2).coerceAtMost(15_000)
             val p = currentPairing ?: return@launch
-            // If PC IP changed on DHCP or mDNS missed it, probe LAN in background
-            if (backoffMs >= 4000L && (lanScanJob == null || lanScanJob?.isActive == false)) {
+            // If PC IP changed on DHCP or mDNS missed it, probe LAN in background while foregrounded
+            if (appInForeground && backoffMs >= 4000L && (lanScanJob == null || lanScanJob?.isActive == false)) {
                 startLanScan()
             }
-            connect(p.host, p.certFp, pairCode = null)
+            if (!manualDisconnect) {
+                connect(p.host, p.certFp, pairCode = null)
+            }
         }
     }
 
-    private fun onPcHostFound(ip: String) {
+    private fun onPcHostFound(ip: String, mdnsFpPrefix: String? = null) {
+        if (manualDisconnect) return
         val clean = ip.substringBefore('%').trim()
         // Reject IPv6 / loopback / empty so wss://<ip>:9443 always gets a valid LAN IPv4
         if (clean.isEmpty() || clean.contains(':') || clean.startsWith("127.")) return
+        val p = currentPairing
+        if (p != null) {
+            // Never let a different machine's mDNS advertisement hijack or overwrite our paired PC identity.
+            if (!mdnsFpPrefix.isNullOrBlank() && !p.certFp.startsWith(mdnsFpPrefix.lowercase(), ignoreCase = true)) {
+                return
+            }
+            if (!_state.value.isConnected && !isConnecting && !manualDisconnect) {
+                // Connect using pinned certFp; only persist the new host inside ack("auth") after verification.
+                connect(clean, p.certFp, pairCode = null)
+            }
+            return
+        }
         _state.update { cur ->
             cur.copy(
                 discoveredHost = clean,
-                statusText = if (!cur.isPaired) "Found PC at $clean" else cur.statusText,
+                statusText = "Found PC at $clean",
             )
         }
-        val p = currentPairing
-        if (p != null) {
-            val hostChanged = p.host != clean
-            if (hostChanged) {
-                currentPairing = p.copy(host = clean)
-                scope.launch { store.updateHost(clean) }
+    }
+
+    private fun getLocalWifiIpv4WithPrefix(): Pair<String, Int>? {
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val active = cm?.activeNetwork
+            val props = if (active != null) cm.getLinkProperties(active) else null
+            val v4Link = props?.linkAddresses?.firstOrNull { la ->
+                val addr = la.address
+                addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress
             }
-            if (hostChanged || (!_state.value.isConnected && !isConnecting)) {
-                connect(clean, p.certFp, pairCode = null)
+            if (v4Link != null) {
+                val ip = v4Link.address.hostAddress
+                if (!ip.isNullOrBlank()) {
+                    return ip to v4Link.prefixLength.coerceIn(24, 30)
+                }
             }
         }
+        return getLocalWifiIpv4()?.let { it to 24 }
     }
 
     private fun getLocalWifiIpv4(): String? {
@@ -1751,51 +1815,77 @@ class SolenneClient(
         }.getOrNull()
     }
 
+    private fun ipv4ToInt(ip: String): Int? {
+        val parts = ip.split('.')
+        if (parts.size != 4) return null
+        var acc = 0
+        for (part in parts) {
+            val v = part.toIntOrNull() ?: return null
+            if (v !in 0..255) return null
+            acc = (acc shl 8) or v
+        }
+        return acc
+    }
+
+    private fun intToIpv4(v: Int): String =
+        "${(v ushr 24) and 0xFF}.${(v ushr 16) and 0xFF}.${(v ushr 8) and 0xFF}.${v and 0xFF}"
+
     /**
-     * Fast parallel /24 LAN TCP probe on port 9443 (finishes in < 0.7s).
-     * Automatically finds the Solenne PC daemon even when Wi-Fi routers or Windows Firewall drop mDNS (UDP 5353).
+     * Fast parallel LAN TCP probe on port 9443 using the active interface's real subnet prefix
+     * (safely clamped between /24 and /30 so huge networks never stall).
      */
     private fun startLanScan() {
+        if (manualDisconnect || !appInForeground) return
         lanScanJob?.cancel()
         lanScanJob = scope.launch(Dispatchers.IO) {
-            val localIp = getLocalWifiIpv4() ?: return@launch
-            val parts = localIp.split('.')
-            if (parts.size != 4) return@launch
-            val prefix = "${parts[0]}.${parts[1]}.${parts[2]}."
-            val selfOctet = parts[3].toIntOrNull() ?: -1
+            val (localIp, prefixLen) = getLocalWifiIpv4WithPrefix() ?: return@launch
+            val selfInt = ipv4ToInt(localIp) ?: return@launch
+            val clampedPrefix = prefixLen.coerceIn(24, 30)
+            val hostBits = 32 - clampedPrefix
+            val mask = if (clampedPrefix == 0) 0 else (-1 shl hostBits)
+            val netStart = selfInt and mask
+            val totalAddrs = 1 shl hostBits
+            val candidates = ArrayList<String>(maxOf(0, totalAddrs - 2))
+            for (offset in 1 until (totalAddrs - 1)) {
+                val ipInt = netStart or offset
+                if (ipInt == selfInt) continue
+                candidates.add(intToIpv4(ipInt))
+            }
 
-            // Probe in 4 concurrent batches of 64 IPs to stay gentle on Redmi 8 sockets
+            // Probe in concurrent batches of up to 64 IPs to stay gentle on device sockets
             val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
-            for (batchStart in 1..254 step 64) {
-                if (found.get() != null || !isActive) break
-                val batchEnd = minOf(batchStart + 63, 254)
+            for (batchStart in candidates.indices step 64) {
+                if (found.get() != null || !isActive || manualDisconnect || !appInForeground) break
+                val batchEnd = minOf(batchStart + 64, candidates.size)
                 coroutineScope {
-                    for (last in batchStart..batchEnd) {
-                        if (last == selfOctet) continue
+                    for (i in batchStart until batchEnd) {
+                        val candidate = candidates[i]
                         launch {
-                            if (found.get() != null) return@launch
-                            val candidate = "$prefix$last"
+                            if (found.get() != null || manualDisconnect) return@launch
                             val reachable = runCatching {
                                 Socket().use { s ->
                                     s.connect(InetSocketAddress(candidate, 9443), 260)
                                     true
                                 }
                             }.getOrDefault(false)
-                            if (reachable && found.compareAndSet(null, candidate)) {
+                            if (reachable && !manualDisconnect && found.compareAndSet(null, candidate)) {
                                 onPcHostFound(candidate)
                             }
                         }
                     }
                 }
             }
-            if (found.get() == null && !_state.value.isPaired && _state.value.discoveredHost.isBlank()) {
-                _state.update { it.copy(statusText = "PC not found on Wi-Fi. Check 'cargo run' or enter IP manually.") }
+            if (found.get() == null && !manualDisconnect && !_state.value.isPaired && _state.value.discoveredHost.isBlank()) {
+                _state.update {
+                    it.copy(statusText = "PC not found on Wi-Fi. Make sure Solenne is running on your PC or enter its IP manually.")
+                }
             }
         }
     }
 
     @Suppress("DEPRECATION")
     private fun startMdnsDiscovery() {
+        if (manualDisconnect || !appInForeground) return
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (multicastLock == null) {
             multicastLock = wifi?.createMulticastLock("solenne_mdns")?.apply {
@@ -1807,10 +1897,14 @@ class SolenneClient(
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onServiceFound(service: NsdServiceInfo) {
+                if (manualDisconnect || !appInForeground) return
                 runCatching {
                     nsdManager?.resolveService(service, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
                         override fun onServiceResolved(info: NsdServiceInfo) {
+                            if (manualDisconnect || !appInForeground) return
+                            val fpBytes = info.attributes?.get("fp")
+                            val fpPrefix = fpBytes?.let { String(it, Charsets.UTF_8).trim() }
                             val ipv4 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                                 info.hostAddresses
                                     .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
@@ -1818,7 +1912,7 @@ class SolenneClient(
                             } else {
                                 null
                             } ?: info.host?.hostAddress
-                            if (ipv4 != null) onPcHostFound(ipv4)
+                            if (ipv4 != null) onPcHostFound(ipv4, mdnsFpPrefix = fpPrefix)
                         }
                     })
                 }

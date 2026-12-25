@@ -42,7 +42,7 @@
         x: 50, y: 44, color: "#ffffff", hour24: false, showSeconds: false, colonBlink: false
       },
       date: {
-        enabled: true, format: "EEE_MMM_d", fontId: "google_sans",
+        enabled: true, format: "EEE_MMM_d", fontId: "outfit",
         fontSize: 3.6, x: 50, y: 15, color: "#ffffff", uppercase: true
       },
       widget: {
@@ -146,7 +146,7 @@
       rotation: 0, opacity: 1, blendMode: "normal",
       material: "frosted", appearance: "dark", tintColor: "#0a0e16", tintOpacity: 0.34,
       cornerRadius: 4.4, borderWidth: 0.2, borderColor: "#ffffff", borderOpacity: 0.16,
-      shadowStrength: 0.32, textColor: "#ffffff", fontId: "google_sans", fontVariant: "500",
+      shadowStrength: 0.32, textColor: "#ffffff", fontId: "outfit", fontVariant: "500",
       padding: 2.0, fontSize: 3.4, dataRequirements: [widgetType]
     };
   }
@@ -285,7 +285,7 @@
               const dateStr = `${days[now.getDay()]} ${mons[now.getMonth()]} ${now.getDate()}`;
               ctx.fillStyle = state.date.color || "#ffffff";
               ctx.globalAlpha = 0.85;
-              ctx.font = `600 11px "Google Sans Flex", system-ui, sans-serif`;
+              ctx.font = `600 11px "Outfit", system-ui, sans-serif`;
               ctx.fillText(dateStr, (state.date.x / 100) * W, (state.date.y / 100) * H);
               ctx.globalAlpha = 1;
             }
@@ -682,6 +682,29 @@
   // Bind UI
   populateFonts($("wzClockFont"));
   populateFonts($("wzDateFont"));
+  fetch("/api/custom-fonts").then((r) => (r.ok ? r.json() : [])).then(async (list) => {
+    if (!Array.isArray(list) || !list.length) return;
+    for (const cf of list) {
+      if (!cf || !cf.url || !cf.name) continue;
+      try {
+        const ff = new FontFace(cf.name, `url("${cf.url}")`);
+        await ff.load();
+        document.fonts.add(ff);
+        if (Array.isArray(SFM.BUILTIN_FONTS) && !SFM.BUILTIN_FONTS.some((b) => b.id === cf.id)) {
+          SFM.BUILTIN_FONTS.push({
+            id: cf.id,
+            name: cf.name,
+            family: `'${cf.name}', sans-serif`,
+            tag: "User · Custom",
+            source: "custom",
+            variants: [{ id: "400", label: "Regular", weight: 400, style: "normal" }]
+          });
+        }
+      } catch (_) {}
+    }
+    populateFonts($("wzClockFont"));
+    populateFonts($("wzDateFont"));
+  }).catch(() => {});
   renderSceneGrid();
 
   const swBox = $("wzClockSwatches");

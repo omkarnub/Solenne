@@ -2071,8 +2071,15 @@
       const bytes = new Uint8Array(await f.arrayBuffer());
       const name = f.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9 _-]/g, "");
       const id = "custom_" + Date.now().toString(36);
+      const b64 = SFM.Zip.bytesToBase64(bytes);
+      // Persist custom font into %APPDATA%\Solenne\custom_fonts\ when served by standalone Face Studio
+      fetch("/api/custom-fonts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileName: f.name, base64: b64 })
+      }).catch(() => {});
       preset.customFonts = preset.customFonts || [];
-      preset.customFonts.push({ id, name, fileName: f.name, base64: SFM.Zip.bytesToBase64(bytes) });
+      preset.customFonts.push({ id, name, fileName: f.name, base64: b64 });
       await registerCustomFonts();
       const l = getSelectedLayer();
       if (l) l.fontId = id;
@@ -2183,6 +2190,30 @@
     await SFM.Presets.seedDefaults();
     library = await SFM.Presets.loadLibrary();
     stylePresets = await SFM.Presets.loadStylePresets();
+    try {
+      const r = await fetch("/api/custom-fonts");
+      if (r.ok) {
+        const list = await r.json();
+        if (Array.isArray(list)) {
+          for (const cf of list) {
+            if (!cf || !cf.url || !cf.name) continue;
+            const ff = new FontFace(cf.name, `url("${cf.url}")`);
+            await ff.load();
+            document.fonts.add(ff);
+            if (!SFM.BUILTIN_FONTS.some((b) => b.id === cf.id)) {
+              SFM.BUILTIN_FONTS.push({
+                id: cf.id,
+                name: cf.name,
+                family: `'${cf.name}', sans-serif`,
+                tag: "User · Custom",
+                source: "custom",
+                variants: [{ id: "400", label: "Regular", weight: 400, style: "normal" }]
+              });
+            }
+          }
+        }
+      }
+    } catch (_) {}
     await registerCustomFonts();
 
     bindEvents();

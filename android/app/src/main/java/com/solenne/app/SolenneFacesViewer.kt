@@ -4,9 +4,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewAssetLoader
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -327,10 +330,32 @@ fun SolenneFacesPage(
                 }
             }
 
-            // Single persistent live WebView rendering the actual face
+            // Single persistent live WebView rendering the actual face via secure WebViewAssetLoader
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
+                    val customFontsDir = File(ctx.filesDir, "custom_fonts").apply { mkdirs() }
+                    val assetLoader = WebViewAssetLoader.Builder()
+                        .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(ctx))
+                        .addPathHandler("/custom-fonts/") { relPath ->
+                            val canonicalRoot = runCatching { customFontsDir.canonicalFile }.getOrNull() ?: return@addPathHandler null
+                            val cleanName = relPath.substringAfterLast('/').takeIf { it.isNotBlank() } ?: return@addPathHandler null
+                            val target = runCatching { File(customFontsDir, cleanName).canonicalFile }.getOrNull() ?: return@addPathHandler null
+                            if (!target.path.startsWith(canonicalRoot.path + File.separator) || !target.isFile) {
+                                return@addPathHandler null
+                            }
+                            val lower = target.name.lowercase(java.util.Locale.US)
+                            val mime = when {
+                                lower.endsWith(".otf") -> "font/otf"
+                                lower.endsWith(".ttf") -> "font/ttf"
+                                else -> return@addPathHandler null
+                            }
+                            runCatching {
+                                WebResourceResponse(mime, null, target.inputStream())
+                            }.getOrNull()
+                        }
+                        .build()
+
                     WebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -344,21 +369,49 @@ fun SolenneFacesPage(
                         this@apply.settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
-                            allowFileAccess = true
-                            allowContentAccess = true
+                            allowFileAccess = false
+                            allowContentAccess = false
                             @Suppress("DEPRECATION")
-                            allowFileAccessFromFileURLs = true
+                            allowFileAccessFromFileURLs = false
                             @Suppress("DEPRECATION")
-                            allowUniversalAccessFromFileURLs = true
+                            allowUniversalAccessFromFileURLs = false
                             mediaPlaybackRequiresUserGesture = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         }
                         webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): WebResourceResponse? {
+                                val uri = request?.url ?: return null
+                                return assetLoader.shouldInterceptRequest(uri)
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
+                                val fontsArr = org.json.JSONArray()
+                                customFontsDir.listFiles()?.forEach { f ->
+                                    val low = f.name.lowercase(java.util.Locale.US)
+                                    if (f.isFile && (low.endsWith(".ttf") || low.endsWith(".otf"))) {
+                                        val stem = f.nameWithoutExtension
+                                        fontsArr.put(
+                                            JSONObject()
+                                                .put("id", "user_${stem.lowercase(java.util.Locale.US).replace(' ', '_')}")
+                                                .put("name", stem)
+                                                .put("url", "https://appassets.androidplatform.net/custom-fonts/${android.net.Uri.encode(f.name)}"),
+                                        )
+                                    }
+                                }
+                                if (fontsArr.length() > 0) {
+                                    val quoted = JSONObject.quote(fontsArr.toString())
+                                    view?.evaluateJavascript(
+                                        "window.setSolenneCustomFonts && window.setSolenneCustomFonts($quoted);",
+                                        null,
+                                    )
+                                }
                                 viewerReady = true
                             }
                         }
-                        loadUrl("file:///android_asset/face-viewer/viewer.html")
+                        loadUrl("https://appassets.androidplatform.net/assets/face-viewer/viewer.html")
                         webViewRef = this
                     }
                 },

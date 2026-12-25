@@ -106,16 +106,15 @@ SFM.BUILTIN_FONTS = [
     ]
   },
   {
-    id: "new_york", name: "New York", family: "'New York', Georgia, serif",
-    tag: "Local · Variable Serif", source: "local",
-    files: ["fonts/NewYork.ttf", "fonts/NewYork-Italic.ttf"],
+    id: "newsreader", name: "Newsreader", family: "'Newsreader', 'Instrument Serif', Georgia, serif",
+    tag: "Local · SIL OFL Serif", source: "local",
+    files: ["fonts/Newsreader.ttf", "fonts/Newsreader-Italic.ttf"],
     variants: [
       { id: "400", label: "Regular", weight: 400, style: "normal" },
       { id: "500", label: "Medium", weight: 500, style: "normal" },
       { id: "600", label: "Semibold", weight: 600, style: "normal" },
       { id: "700", label: "Bold", weight: 700, style: "normal" },
-      { id: "800", label: "Heavy", weight: 800, style: "normal" },
-      { id: "900", label: "Black", weight: 900, style: "normal" },
+      { id: "800", label: "ExtraBold", weight: 800, style: "normal" },
       { id: "400i", label: "Italic", weight: 400, style: "italic" },
       { id: "700i", label: "Bold Italic", weight: 700, style: "italic" }
     ]
@@ -130,24 +129,10 @@ SFM.BUILTIN_FONTS = [
     ]
   },
   {
-    id: "sf_pro", name: "SF Pro Display", family: "'SF Pro Display', -apple-system, BlinkMacSystemFont, sans-serif",
-    tag: "Local · 6 Weights", source: "local",
+    id: "inter", name: "Inter", family: "'Inter', sans-serif",
+    tag: "Local · SIL OFL Variable", source: "local",
+    files: ["fonts/Inter.ttf"],
     variants: [
-      { id: "400", label: "Regular", weight: 400, style: "normal" },
-      { id: "500", label: "Medium", weight: 500, style: "normal" },
-      { id: "600", label: "Semibold", weight: 600, style: "normal" },
-      { id: "700", label: "Bold", weight: 700, style: "normal" },
-      { id: "800", label: "Heavy", weight: 800, style: "normal" },
-      { id: "900", label: "Black", weight: 900, style: "normal" }
-    ]
-  },
-  {
-    id: "google_sans", name: "Google Sans Flex", family: "'Google Sans Flex', sans-serif",
-    tag: "Local · 9 Weights", source: "local",
-    variants: [
-      { id: "100", label: "Thin", weight: 100, style: "normal" },
-      { id: "200", label: "ExtraLight", weight: 200, style: "normal" },
-      { id: "300", label: "Light", weight: 300, style: "normal" },
       { id: "400", label: "Regular", weight: 400, style: "normal" },
       { id: "500", label: "Medium", weight: 500, style: "normal" },
       { id: "600", label: "Semibold", weight: 600, style: "normal" },
@@ -656,7 +641,7 @@ SFM.createDateLayer = function (id) {
     x: 50, y: 12.5, w: 76, h: 5.5, rotation: 0,
     opacity: 0.9, blendMode: "normal",
     format: "EEE_MMM_d", uppercase: true,
-    fontId: "google_sans", fontVariant: "500", fontSize: 3.8,
+    fontId: "outfit", fontVariant: "500", fontSize: 3.8,
     letterSpacing: 0.14, lineHeight: 1.1, align: "center",
     effects: fx
   };
@@ -698,7 +683,7 @@ SFM.createWidgetLayer = function (widgetType, id) {
     tintColor: "#ffffff", tintOpacity: 0.06,
     cornerRadius: 5.5, borderWidth: 0.22, borderColor: "#ffffff", borderOpacity: 0.18,
     shadowStrength: 0.35, textColor: "#ffffff",
-    fontId: "sf_pro", fontVariant: "500", padding: 2.6,
+    fontId: "inter", fontVariant: "500", padding: 2.6,
     dataRequirements: [...meta.dataRequirements]
   };
 };
