@@ -680,3 +680,34 @@
 @keyframes swCheck {
   to { stroke-dashoffset: 0; }
 }
+
+@media (max-height: 580px), (max-width: 780px) {
+  .sw-topbar {
+    height: 44px;
+    padding: 0 16px;
+  }
+  .sw-stage {
+    padding: 0 20px 20px;
+    align-items: flex-start;
+  }
+  .sw-step {
+    margin: auto 0;
+  }
+  .sw-title {
+    font-size: 30px;
+  }
+  .sw-feature-item {
+    padding: 10px 2px;
+  }
+  .sw-wireless-card {
+    gap: 14px;
+    padding: 13px;
+  }
+  .sw-qr-box {
+    width: 132px;
+    height: 132px;
+  }
+  .sw-code-big {
+    font-size: 26px;
+  }
+}

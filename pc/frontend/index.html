@@ -323,19 +323,6 @@
             <button id="btnOpenSetupWizard" class="primary-btn" type="button">Connect Device</button>
           </div>
 
-          <!-- Hidden legacy pair nodes so existing app.js state sync stays error-free -->
-          <div class="hidden" aria-hidden="true">
-            <button id="btnDevicesPair" type="button"></button>
-            <p id="pairInstructions"></p>
-            <div id="pairActiveBox">
-              <span id="pairCodeText"></span>
-              <span id="pairCountdown"></span>
-              <div id="pairBarFill"></div>
-            </div>
-            <div id="pairQrContainer"></div>
-            <div id="pairQrPlaceholder"></div>
-          </div>
-
           <!-- Paired Phones -->
           <div class="card">
             <div class="card-head">
@@ -764,13 +751,6 @@
                 </div>
               </div>
             </div>
-
-            <!-- Pure monochrome system: keep hidden legacy nodes so app.js hooks stay safe -->
-            <div class="hidden" aria-hidden="true">
-              <span id="accentNamePill">Monochrome</span>
-              <div id="accentPicker"></div>
-            </div>
-          </div>
 
           <!-- Sub-tab 6B: General & shortcuts -->
           <div id="settings-panel-general" class="settings-panel">
