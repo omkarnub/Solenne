@@ -120,6 +120,7 @@ private class VideoPlayerHolder(private val file: File) {
                 } else false
             }
             mp.setOnPreparedListener { readyMp ->
+                if (player !== readyMp) return@setOnPreparedListener
                 prepared = true
                 videoW = readyMp.videoWidth
                 videoH = readyMp.videoHeight
@@ -134,7 +135,14 @@ private class VideoPlayerHolder(private val file: File) {
                     }
                 }
             }
-            mp.setOnErrorListener { _, _, _ -> true }
+            mp.setOnErrorListener { errMp, _, _ ->
+                if (player === errMp) {
+                    release()
+                } else {
+                    runCatching { errMp.release() }
+                }
+                true
+            }
             mp.prepareAsync()
         }.onFailure {
             release()

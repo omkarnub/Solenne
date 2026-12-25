@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -444,7 +445,7 @@ private fun buildFlightWorld(
             isLatin = isLatin,
             isDrop = isDrop,
             isFastRap = isFastRap,
-            numTag = String.format("%02d", (blocks.size + 1) % 100),
+            numTag = String.format(Locale.US, "%02d", (blocks.size + 1) % 100),
             colorwayIdx = cwIdx,
         )
         placeFlightBlock(block, blocks)

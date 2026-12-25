@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -69,10 +70,15 @@ class SponsorBlockProvider {
     private val http = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
 
     private val cache = object : LinkedHashMap<String, List<SponsorBlockSegment>>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SponsorBlockSegment>>?): Boolean = size > 120
+    }
+
+    fun clearMemoryCache() {
+        synchronized(cache) { cache.clear() }
     }
 
     fun cancelInFlight() {
@@ -193,7 +199,7 @@ class SponsorBlockProvider {
 
         val body = runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+                if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return emptyList()
 
@@ -314,7 +320,7 @@ class SponsorBlockProvider {
 
         val body = runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+                if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return emptyList()
 
@@ -365,16 +371,18 @@ class SponsorBlockProvider {
     }
 
     private fun fetchSponsorBlockForVideo(videoId: String, targetDurSec: Int): List<SponsorBlockSegment> {
-        val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId" +
+        if (!SolenneSecurityUtils.isValidYouTubeVideoId(videoId)) return emptyList()
+        val encodedId = URLEncoder.encode(videoId, "UTF-8")
+        val url = "https://sponsor.ajay.app/api/skipSegments?videoID=$encodedId" +
             "&categories=%5B%22music_offtopic%22%2C%22intro%22%2C%22outro%22%5D"
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Solenne/1.0")
+            .header("User-Agent", "Solenne/1.0.0")
             .build()
 
         val body = runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+                if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return emptyList()
 

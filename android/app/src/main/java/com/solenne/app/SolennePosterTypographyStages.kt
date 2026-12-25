@@ -302,11 +302,11 @@ private fun buildPosterLines(
         val rawWords = trimmed.split(' ').filter { it.isNotBlank() }
         val words = if (latin) rawWords.map { it.uppercase(Locale.US) } else rawWords
         val nextStart = synced.getOrNull(idx + 1)?.timeMs ?: (line.timeMs + 3200L)
-        val rawEndMs = line.endMs?.takeIf { it > line.timeMs + 300L } ?: nextStart
+        val rawEndMs = line.endMs.takeIf { it > line.timeMs + 300L } ?: nextStart
         // Cap a line's display duration at nextStart so overlapping timestamps never collide,
         // and if there's a long instrumental gap (>6.5s) after a line with no endMs, cap at 4.2s
         // so the kinetic Interlude stage takes over cleanly!
-        val cappedEnd = if (line.endMs == null && nextStart - line.timeMs > 6500L) {
+        val cappedEnd = if (line.endMs <= 0L && nextStart - line.timeMs > 6500L) {
             line.timeMs + 4200L
         } else {
             min(rawEndMs, nextStart)
@@ -868,12 +868,12 @@ internal fun SolennePosterTypographyStage(
                             u in (d - wipeWin)..d -> (u - d + wipeWin) / wipeWin
                             else -> 0f
                         }
-                    if (q > 0.02f && q < 0.98f) {
-                        val stripeH = 720f / 6f
-                        for (k in 0 until 6) {
-                            val len = 2100f * clamp01(q * 1.4f - k * 0.08f)
-                            val sx = if (k % 2 == 1) 1690f - len else -410f
-                            val sc = if (k % 2 == 1) collageColors.light else collageColors.dark
+                        if (q > 0.02f && q < 0.98f) {
+                            val stripeH = 720f / 6f
+                            for (k in 0 until 6) {
+                                val len = 2100f * clamp01(q * 1.4f - k * 0.08f)
+                                val sx = if (k % 2 == 1) 1690f - len else -410f
+                                val sc = if (k % 2 == 1) collageColors.light else collageColors.dark
                                 painter.drawRect(nc, sx, k * stripeH - 1f, len, stripeH + 2f, sc)
                             }
                         }

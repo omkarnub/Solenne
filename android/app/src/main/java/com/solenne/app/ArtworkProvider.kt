@@ -29,6 +29,7 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
     private val http = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
 
     private val labelChannels = setOf(
@@ -38,11 +39,16 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
         "desimusicfactory", "desi music factory", "vyrl originals", "times music",
     )
 
+    private fun cacheFileForTrack(trackId: String): File? {
+        val hashed = SolenneSecurityUtils.sha256Hex(trackId)
+        return SolenneSecurityUtils.isCanonicalChildFile(cacheDir, "v4_$hashed.jpg")
+    }
+
     override suspend fun fetchHighRes(track: TrackInfo): Bitmap? = withContext(Dispatchers.IO) {
         if (track.title.isBlank()) return@withContext null
-        val cacheFile = File(cacheDir, "v3_${track.id}.jpg")
+        val cacheFile = cacheFileForTrack(track.id) ?: return@withContext null
         if (cacheFile.exists() && cacheFile.length() > 4096) {
-            val cached = BitmapFactory.decodeFile(cacheFile.absolutePath)
+            val cached = SolenneSecurityUtils.decodeSampledFile(cacheFile, maxDim = 720)
             if (cached != null && cached.width >= 400 && cached.height >= 400) {
                 cacheFile.setLastModified(System.currentTimeMillis())
                 return@withContext cached
@@ -98,7 +104,8 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
 
     override suspend fun downloadHighResUrl(url: String, trackId: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || trackId.isBlank()) return@withContext null
-        val cacheFile = File(cacheDir, "v3_$trackId.jpg")
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(url)) return@withContext null
+        val cacheFile = cacheFileForTrack(trackId) ?: return@withContext null
         tryDownloadAndCache(url, cacheFile)
     }
 
@@ -144,12 +151,12 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val req = Request.Builder()
             .url("https://itunes.apple.com/search?term=$encoded&country=$country&media=music&entity=$entity&limit=12")
-            .header("User-Agent", "Solenne/0.2")
+            .header("User-Agent", "Solenne/1.0.0")
             .build()
 
         val body = runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+                if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return null
 
@@ -213,12 +220,12 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val req = Request.Builder()
             .url("https://api.deezer.com/search?q=$encoded&limit=10")
-            .header("User-Agent", "Solenne/0.2")
+            .header("User-Agent", "Solenne/1.0.0")
             .build()
 
         val body = runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+                if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return null
 
@@ -300,7 +307,7 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
 
         val body = runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.string()
+                if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return null
 
@@ -354,10 +361,11 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
     }
 
     private fun downloadBytes(url: String): ByteArray? {
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(url)) return null
         val req = Request.Builder().url(url).build()
         return runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null else resp.body?.bytes()
+                if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedBytes(resp, SolenneSecurityUtils.MAX_IMAGE_BYTES)
             }
         }.getOrNull()
     }

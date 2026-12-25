@@ -78,8 +78,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -97,6 +99,7 @@ class MainActivity : ComponentActivity() {
     private var powerReceiver: BroadcastReceiver? = null
     private var userBrightness: Float? = null
     private var isIdleDimmedState: Boolean = false
+    private var hasPassedFirstStart: Boolean = false
 
     private fun updateKeepScreenOnFlag() {
         val shouldKeepAwake = isDeviceCharging || keepScreenOnUnplugged
@@ -123,6 +126,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window.setBackgroundDrawableResource(android.R.color.black)
+        window.decorView.filterTouchesWhenObscured = true
         enableImmersiveMode()
         updateChargingState(null)
         Thread { SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext) }.start()
@@ -168,18 +172,26 @@ class MainActivity : ComponentActivity() {
 
                             LaunchedEffect(
                                 liveSettings.highResArtEnabled,
-                                liveSettings.animatedArtEnabled,
                                 liveSettings.hwVolumeKeysEnabled,
                                 liveSettings.softVolumeFadeEnabled,
                                 liveSettings.keepScreenOnUnplugged,
+                                liveSettings.onlineLyricsEnabled,
+                                liveSettings.sponsorBlockEnabled,
+                                liveSettings.mvLookupEnabled,
                             ) {
                                 client.highResEnabled = liveSettings.highResArtEnabled
-                                client.animatedArtEnabled = liveSettings.animatedArtEnabled
                                 client.softVolumeFadeEnabled = liveSettings.softVolumeFadeEnabled
-                                client.refreshAnimatedArtIfEnabled()
+                                client.onlineLyricsEnabled = liveSettings.onlineLyricsEnabled
+                                client.sponsorBlockEnabled = liveSettings.sponsorBlockEnabled
+                                client.mvLookupEnabled = liveSettings.mvLookupEnabled
                                 hwVolumeEnabled = liveSettings.hwVolumeKeysEnabled
                                 keepScreenOnUnplugged = liveSettings.keepScreenOnUnplugged
                                 updateKeepScreenOnFlag()
+                            }
+
+                            LaunchedEffect(liveSettings.animatedArtEnabled) {
+                                client.animatedArtEnabled = liveSettings.animatedArtEnabled
+                                client.refreshAnimatedArtIfEnabled()
                             }
 
                             AnimatedContent(
@@ -195,6 +207,7 @@ class MainActivity : ComponentActivity() {
                                     PairingScreen(
                                         ui = ui,
                                         onPair = { host, code -> client.pair(host, code) },
+                                        onPairUri = { rawUri -> client.pairWithUri(rawUri) },
                                         onRescan = { client.rescanForPc() },
                                     )
                                 } else {
@@ -323,7 +336,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         updateChargingState(null)
-        client.setAppInForeground(true)
+        if (hasPassedFirstStart) {
+            client.setAppInForeground(true)
+        } else {
+            hasPassedFirstStart = true
+        }
     }
 
     override fun onStop() {
@@ -344,9 +361,21 @@ fun PairingScreen(
     ui: SolenneUiState,
     onPair: (String, String) -> Unit,
     onRescan: () -> Unit,
+    onPairUri: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val hostActivity = context as? android.app.Activity
+    DisposableEffect(hostActivity) {
+        SolenneSecureOverlayGuard.acquire(hostActivity?.window, "pairing_screen")
+        onDispose {
+            SolenneSecureOverlayGuard.release(hostActivity?.window, "pairing_screen")
+        }
+    }
+
     var host by remember { mutableStateOf(ui.discoveredHost) }
     var code by remember { mutableStateOf("") }
+    var pairLink by remember { mutableStateOf("") }
+    var showLinkField by remember { mutableStateOf(false) }
 
     LaunchedEffect(ui.discoveredHost) {
         if (ui.discoveredHost.isNotEmpty() && host.isBlank()) {
@@ -365,54 +394,138 @@ fun PairingScreen(
     ) {
         Text("Solenne", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.6).sp)
         Spacer(Modifier.height(8.dp))
-        Text("Open Solenne on your PC and enter the 6-digit pairing code.", color = Color(0xFF8E8E93), fontSize = 14.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(28.dp))
-        OutlinedTextField(
-            value = host,
-            onValueChange = { host = it },
-            label = { Text("PC Address (Wi-Fi IP, or 127.0.0.1 for USB)", fontWeight = FontWeight.Normal) },
-            trailingIcon = {
-                Text(
-                    text = "Scan",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Normal,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            host = ""
-                            onRescan()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = code,
-            onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6) },
-            label = { Text("6-digit Pairing Code", fontWeight = FontWeight.Normal) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(18.dp))
-        FrostedGlassButton(
-            onClick = { onPair(host, code) },
-            shape = RoundedCornerShape(14.dp),
-            topAlpha = 0.22f,
-            bottomAlpha = 0.10f,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+        Text("Open Solenne on your PC and enter the 6-digit pairing code, or paste a pairing link.", color = Color(0xFF8E8E93), fontSize = 14.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(24.dp))
+
+        AnimatedVisibility(
+            visible = ui.pairPendingSas != null,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
         ) {
-            Text("Pair with PC", color = Color.White, fontWeight = FontWeight.Normal, fontSize = 15.sp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 18.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF14181F))
+                    .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "VERIFY MATCHING CODE ON PC",
+                    color = Color(0xFF9EA6B2),
+                    fontSize = 11.sp,
+                    letterSpacing = 1.4.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = ui.pairPendingSas.orEmpty(),
+                    color = Color.White,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 2.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "If this exact code appears on your PC, click Approve.",
+                    color = Color(0xFFB4BAC4),
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        if (!showLinkField) {
+            OutlinedTextField(
+                value = host,
+                onValueChange = { host = it },
+                label = { Text("PC Address (Wi-Fi IP, or 127.0.0.1 for USB)", fontWeight = FontWeight.Normal) },
+                trailingIcon = {
+                    Text(
+                        text = "Scan",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                host = ""
+                                onRescan()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = code,
+                onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6) },
+                label = { Text("6-digit Pairing Code", fontWeight = FontWeight.Normal) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(18.dp))
+            FrostedGlassButton(
+                onClick = { onPair(host, code) },
+                shape = RoundedCornerShape(14.dp),
+                topAlpha = 0.22f,
+                bottomAlpha = 0.10f,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Text("Pair with PC", color = Color.White, fontWeight = FontWeight.Normal, fontSize = 15.sp)
+            }
+        } else {
+            OutlinedTextField(
+                value = pairLink,
+                onValueChange = { pairLink = it },
+                label = { Text("Pairing Link (solenne://pair?...)", fontWeight = FontWeight.Normal) },
+                trailingIcon = {
+                    Text(
+                        text = "Paste",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                val clipText = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                                if (clipText.isNotEmpty()) pairLink = clipText
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(18.dp))
+            FrostedGlassButton(
+                onClick = { onPairUri(pairLink) },
+                shape = RoundedCornerShape(14.dp),
+                topAlpha = 0.22f,
+                bottomAlpha = 0.10f,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+            ) {
+                Text("Pair with Pinned Link", color = Color.White, fontWeight = FontWeight.Normal, fontSize = 15.sp)
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        TextButton(onClick = { showLinkField = !showLinkField }) {
+            Text(
+                text = if (showLinkField) "Use 6-digit code instead" else "Use QR / Pairing Link instead",
+                color = Color(0xFFA0A0A8),
+                fontSize = 12.5.sp,
+            )
         }
         AnimatedVisibility(visible = ui.errorText != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-            Text(ui.errorText ?: "", color = Color(0xFFFF6B6B), fontSize = 13.sp, fontWeight = FontWeight.Normal, modifier = Modifier.padding(top = 12.dp))
+            Text(ui.errorText ?: "", color = Color(0xFFFF6B6B), fontSize = 13.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
         }
-        Spacer(Modifier.height(12.dp))
-        Text(ui.statusText, color = Color(0xFF636366), fontSize = 12.sp, fontWeight = FontWeight.Normal)
+        Spacer(Modifier.height(10.dp))
+        Text(ui.statusText, color = Color(0xFF636366), fontSize = 12.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
     }
 }
 
@@ -500,7 +613,7 @@ fun SolennePagedWorkspace(
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val enabledPages = remember(settings.enabledPages) { SolennePage.parseEnabled(settings.enabledPages) }
-    var inDockMode by remember { mutableStateOf(ui.isConnected) }
+    var inDockMode by remember { mutableStateOf(ui.isPaired && !ui.isManuallyDisconnected) }
     var userExitedDock by remember { mutableStateOf(false) }
     var showQuickSettings by remember { mutableStateOf(false) }
     val showSettings = !inDockMode || showQuickSettings
@@ -870,6 +983,8 @@ fun SolennePagedWorkspace(
                     inDockMode = false
                     client.unpair()
                 },
+                onClearPushedFaces = { client.clearPushedFaces() },
+                onClearAllCaches = { client.clearAllCachesAndWebData() },
             )
         }
     }
@@ -1163,6 +1278,7 @@ fun MusicScreen(
             seekPinTargetMs = target
             seekPinAtElapsedMs = SystemClock.elapsedRealtime()
             seekPinBasePlaybackElapsed = ui.playback.receivedAtElapsedMs
+            lastValidPosMs = target
             livePosMsState.longValue = target
             onSeek(target)
         }
@@ -3177,21 +3293,28 @@ private fun MusicVideoLyricsLayout(
     val trackArtist = ui.track?.artist.orEmpty()
     val trackKey = "$trackArtist|$trackTitle"
 
-    var candidates by remember(trackKey) {
-        mutableStateOf(SolenneMusicVideoMatcher.getCachedVideos(trackTitle, trackArtist))
+    var candidates by remember(trackKey, settings.mvLookupEnabled) {
+        mutableStateOf(
+            if (settings.mvLookupEnabled) SolenneMusicVideoMatcher.getCachedVideos(trackTitle, trackArtist)
+            else emptyList(),
+        )
     }
     var selectedIdx by remember(trackKey) { mutableIntStateOf(0) }
     var reloadNonce by remember(trackKey, selectedIdx) { mutableIntStateOf(0) }
     var videoReady by remember(trackKey, selectedIdx, reloadNonce) { mutableStateOf(false) }
-    val activeVideo = candidates.getOrNull(selectedIdx)
-    var sponsorSegments by remember(trackKey, activeVideo?.videoId) {
+    val activeVideo = if (settings.mvLookupEnabled) candidates.getOrNull(selectedIdx) else null
+    var sponsorSegments by remember(trackKey, activeVideo?.videoId, settings.sponsorBlockEnabled) {
         mutableStateOf(
-            activeVideo?.videoId?.let { SolenneMusicVideoMatcher.getCachedSponsorSegments(it) }.orEmpty()
+            if (settings.sponsorBlockEnabled) {
+                activeVideo?.videoId?.let { SolenneMusicVideoMatcher.getCachedSponsorSegments(it) }.orEmpty()
+            } else {
+                emptyList()
+            },
         )
     }
 
-    LaunchedEffect(trackKey) {
-        if (trackTitle.isBlank()) {
+    LaunchedEffect(trackKey, settings.mvLookupEnabled) {
+        if (!settings.mvLookupEnabled || trackTitle.isBlank()) {
             candidates = emptyList()
             return@LaunchedEffect
         }
@@ -3201,9 +3324,9 @@ private fun MusicVideoLyricsLayout(
         }
     }
 
-    LaunchedEffect(activeVideo?.videoId) {
+    LaunchedEffect(activeVideo?.videoId, settings.sponsorBlockEnabled, settings.mvLookupEnabled) {
         val vid = activeVideo?.videoId
-        if (vid.isNullOrBlank()) {
+        if (!settings.mvLookupEnabled || !settings.sponsorBlockEnabled || vid.isNullOrBlank()) {
             sponsorSegments = emptyList()
             return@LaunchedEffect
         }
@@ -3221,8 +3344,13 @@ private fun MusicVideoLyricsLayout(
         mutableStateOf(localVideoFile != null)
     }
 
-    LaunchedEffect(activeVideo?.videoId) {
+    LaunchedEffect(activeVideo?.videoId, settings.mvLookupEnabled) {
         val vid = activeVideo?.videoId ?: return@LaunchedEffect
+        if (!settings.mvLookupEnabled) {
+            localVideoFile = null
+            phoneFetchAttempted = false
+            return@LaunchedEffect
+        }
         if (localVideoFile != null) {
             phoneFetchAttempted = true
             return@LaunchedEffect
@@ -3379,7 +3507,8 @@ private fun MusicVideoLyricsLayout(
                 lyrics = ui.lyrics,
                 isLoading = ui.lyricsLoading,
                 hasTrack = ui.track != null,
-                livePosMs = adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments),
+                livePosMs = 0L,
+                livePosMsProvider = { adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments) },
                 settings = settings,
                 accentColor = accentColor,
                 overVideo = true,
@@ -4882,10 +5011,10 @@ internal fun MiniAudioWaveform(
 private fun TrackMetadata(
     track: TrackInfo?,
     large: Boolean,
+    modifier: Modifier = Modifier,
     showSource: Boolean = true,
     showVisualizer: Boolean = false,
     isPlaying: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     val cleanTitle = track?.title
         ?.replace(Regex("\\s+"), " ")
@@ -5000,13 +5129,19 @@ private fun AnimatedSeamBackdrop(
     dimAlpha: Float,
     modifier: Modifier = Modifier,
 ) {
-    val bakedFrames = remember(animatedFrames, fallbackArt, dimAlpha) {
-        if (animatedFrames.isNotEmpty()) {
-            animatedFrames.map { bakeFeatheredSeamBitmap(it, dimAlpha) }
-        } else {
-            listOf(bakeFeatheredSeamBitmap(fallbackArt, dimAlpha))
+    var bakedFrames by remember(animatedFrames, fallbackArt, dimAlpha) {
+        mutableStateOf<List<Bitmap>>(emptyList())
+    }
+    LaunchedEffect(animatedFrames, fallbackArt, dimAlpha) {
+        bakedFrames = withContext(Dispatchers.Default) {
+            if (animatedFrames.isNotEmpty()) {
+                animatedFrames.map { bakeFeatheredSeamBitmap(it, dimAlpha) }
+            } else {
+                listOf(bakeFeatheredSeamBitmap(fallbackArt, dimAlpha))
+            }
         }
     }
+    if (bakedFrames.isEmpty()) return
 
     var activeIdx by remember(bakedFrames) { mutableIntStateOf(0) }
     LaunchedEffect(bakedFrames, isPlaying, loopDurationMs) {

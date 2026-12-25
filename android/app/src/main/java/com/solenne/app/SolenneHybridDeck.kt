@@ -1,7 +1,12 @@
 package com.solenne.app
 
+import android.app.Activity
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -86,20 +91,54 @@ private const val GRID_COLS = 8
 private const val GRID_ROWS = 3
 
 private object AppIconCache {
-    private const val MAX_ENTRIES = 128
-    private val cache = object : android.util.LruCache<String, ImageBitmap>(MAX_ENTRIES) {}
+    private const val MAX_CACHE_BYTES = 4 * 1024 * 1024
+    private const val MAX_B64_CHARS = 512 * 1024
+    private const val MAX_ICON_PX = 128
+
+    private class CachedIcon(val bitmap: ImageBitmap, val bytes: Int)
+
+    private val cache = object : android.util.LruCache<String, CachedIcon>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: CachedIcon): Int = value.bytes.coerceAtLeast(1)
+    }
 
     fun decode(dataUrl: String): ImageBitmap? {
         if (dataUrl.isBlank()) return null
-        cache.get(dataUrl)?.let { return it }
         val b64 = dataUrl.substringAfter("base64,", "")
-        if (b64.isBlank()) return null
+        if (b64.isBlank() || b64.length > MAX_B64_CHARS) return null
+        val key = SolenneSecurityUtils.sha256Hex(dataUrl)
+        cache.get(key)?.let { return it.bitmap }
         return runCatching {
             val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            bmp.asImageBitmap().also { cache.put(dataUrl, it) }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxSrc <= 0) return null
+            var sample = 1
+            while (maxSrc / (sample * 2) >= MAX_ICON_PX) sample *= 2
+            val bmp = BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return null
+            val img = bmp.asImageBitmap()
+            cache.put(key, CachedIcon(img, bmp.allocationByteCount))
+            img
         }.getOrNull()
     }
+}
+
+@Composable
+private fun rememberAppIconBitmap(dataUrl: String): ImageBitmap? {
+    var icon by remember(dataUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(dataUrl) {
+        icon = if (dataUrl.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) { AppIconCache.decode(dataUrl) }
+        }
+    }
+    return icon
 }
 
 private fun parseDeckSize(size: String): Pair<Int, Int> {
@@ -125,16 +164,16 @@ private fun formatBytesCompact(bytes: Long): String {
     val kb = bytes / 1024.0
     if (kb < 1024.0) return "${kb.roundToInt().coerceAtLeast(1)} KB"
     val mb = kb / 1024.0
-    if (mb < 1024.0) return if (mb < 10.0) String.format("%.1f MB", mb) else "${mb.roundToInt()} MB"
+    if (mb < 1024.0) return if (mb < 10.0) String.format(Locale.US, "%.1f MB", mb) else "${mb.roundToInt()} MB"
     val gb = mb / 1024.0
-    return String.format("%.1f GB", gb)
+    return String.format(Locale.US, "%.1f GB", gb)
 }
 
 private fun formatElapsedTimer(elapsedMs: Long): String {
     val sec = (elapsedMs / 1000L).coerceAtLeast(0L)
     val mins = sec / 60L
     val remSec = sec % 60L
-    return String.format("%02d:%02d", mins, remSec)
+    return String.format(Locale.US, "%02d:%02d", mins, remSec)
 }
 
 /** Persists Deck recording timers & custom toggle states across pager swipes and profile switches. */
@@ -231,6 +270,15 @@ fun SolenneHybridDeckScreen(
     }
     var showWindowsPopup by remember { mutableStateOf(false) }
     var showClipboardPopup by remember { mutableStateOf(false) }
+    val deckHostActivity = LocalContext.current as? Activity
+    DisposableEffect(showClipboardPopup, deckHostActivity) {
+        if (showClipboardPopup) {
+            SolenneSecureOverlayGuard.acquire(deckHostActivity?.window, "deck_clipboard")
+        }
+        onDispose {
+            SolenneSecureOverlayGuard.release(deckHostActivity?.window, "deck_clipboard")
+        }
+    }
     var showMixerPopup by remember { mutableStateOf(false) }
     var showBrightPopup by remember { mutableStateOf(false) }
 
@@ -527,7 +575,7 @@ fun SolenneHybridDeckScreen(
                             val statBigMetric: String? = when (btn.action) {
                                 "stat_battery" -> sysStats?.batteryPct?.let { "$it%" } ?: "AC"
                                 "stat_cpu" -> sysStats?.let { "${it.cpuPct.roundToInt()}%" } ?: "--"
-                                "stat_ram" -> sysStats?.let { String.format("%.1fG", it.ramUsedGb) } ?: "--"
+                                "stat_ram" -> sysStats?.let { String.format(Locale.US, "%.1fG", it.ramUsedGb) } ?: "--"
                                 "stat_gpu" -> sysStats?.gpuTempC?.let { "${it.roundToInt()}°" }
                                     ?: sysStats?.let { "${it.gpuPct.roundToInt()}%" } ?: "--"
                                 else -> null
@@ -973,7 +1021,7 @@ fun SolenneHybridDeckScreen(
                                         animationSpec = spring(stiffness = Spring.StiffnessHigh),
                                         label = "winTileScale",
                                     )
-                                    val iconBitmap = remember(win.icon) { AppIconCache.decode(win.icon) }
+                                    val iconBitmap = rememberAppIconBitmap(win.icon)
                                     val procLabel = remember(win.process, win.title) {
                                         val raw = win.process.trim()
                                         when {
@@ -1223,7 +1271,7 @@ private fun DeckButtonTile(
         label = "tileInk",
     )
 
-    val appBitmap = remember(btn.iconDataUrl) { AppIconCache.decode(btn.iconDataUrl) }
+    val appBitmap = rememberAppIconBitmap(btn.iconDataUrl)
 
     // Scaled icon hierarchy: crisp & readable across 1x1, 1x2/2x1, and 2x2+ tiles
     val iconSize = when {

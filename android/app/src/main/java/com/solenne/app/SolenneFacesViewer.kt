@@ -2,6 +2,8 @@ package com.solenne.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
@@ -9,6 +11,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.webkit.WebViewAssetLoader
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -276,6 +281,7 @@ fun SolenneFacesPage(
                         JSONObject.quote(slimJson)
                     }
                     lastPushedPresetKey = key
+                    if (kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.isActive != true || webViewRef !== wv) return@LaunchedEffect
                     wv.evaluateJavascript("window.renderFacePreset && window.renderFacePreset($quoted);", null)
                     if (isSwap) {
                         delay(45L)
@@ -316,8 +322,25 @@ fun SolenneFacesPage(
                 }
                 if (payload == lastPushedLiveData) return@LaunchedEffect
                 lastPushedLiveData = payload
+                if (kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.isActive != true || webViewRef !== wv) return@LaunchedEffect
                 val quoted = JSONObject.quote(payload)
                 wv.evaluateJavascript("window.setSolenneData && window.setSolenneData($quoted);", null)
+            }
+
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, webViewRef) {
+                val observer = LifecycleEventObserver { _, event ->
+                    val wv = webViewRef ?: return@LifecycleEventObserver
+                    when (event) {
+                        Lifecycle.Event.ON_PAUSE -> wv.onPause()
+                        Lifecycle.Event.ON_RESUME -> wv.onResume()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
             }
 
             DisposableEffect(Unit) {
@@ -338,12 +361,12 @@ fun SolenneFacesPage(
                     val assetLoader = WebViewAssetLoader.Builder()
                         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(ctx))
                         .addPathHandler("/custom-fonts/") { relPath ->
-                            val canonicalRoot = runCatching { customFontsDir.canonicalFile }.getOrNull() ?: return@addPathHandler null
                             val cleanName = relPath.substringAfterLast('/').takeIf { it.isNotBlank() } ?: return@addPathHandler null
-                            val target = runCatching { File(customFontsDir, cleanName).canonicalFile }.getOrNull() ?: return@addPathHandler null
-                            if (!target.path.startsWith(canonicalRoot.path + File.separator) || !target.isFile) {
-                                return@addPathHandler null
-                            }
+                            if (cleanName.startsWith('.') || cleanName.contains("..")) return@addPathHandler null
+                            val stem = cleanName.substringBeforeLast('.')
+                            if (!SolenneSecurityUtils.isSafeFontStem(stem)) return@addPathHandler null
+                            val target = SolenneSecurityUtils.isCanonicalChildFile(customFontsDir, cleanName) ?: return@addPathHandler null
+                            if (!target.isFile) return@addPathHandler null
                             val lower = target.name.lowercase(java.util.Locale.US)
                             val mime = when {
                                 lower.endsWith(".otf") -> "font/otf"
@@ -351,12 +374,19 @@ fun SolenneFacesPage(
                                 else -> return@addPathHandler null
                             }
                             runCatching {
-                                WebResourceResponse(mime, null, target.inputStream())
+                                WebResourceResponse(
+                                    mime,
+                                    null,
+                                    200,
+                                    "OK",
+                                    mapOf("X-Content-Type-Options" to "nosniff"),
+                                    target.inputStream(),
+                                )
                             }.getOrNull()
                         }
                         .build()
 
-                    WebView(ctx).apply {
+                    TouchPassthroughFacesWebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -365,7 +395,6 @@ fun SolenneFacesPage(
                         isClickable = false
                         isFocusable = false
                         isFocusableInTouchMode = false
-                        setOnTouchListener { _, _ -> false }
                         this@apply.settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -379,6 +408,14 @@ fun SolenneFacesPage(
                             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         }
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                val target = request?.url?.toString() ?: return true
+                                return target != FACE_VIEWER_URL
+                            }
+
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?,
@@ -391,8 +428,8 @@ fun SolenneFacesPage(
                                 val fontsArr = org.json.JSONArray()
                                 customFontsDir.listFiles()?.forEach { f ->
                                     val low = f.name.lowercase(java.util.Locale.US)
-                                    if (f.isFile && (low.endsWith(".ttf") || low.endsWith(".otf"))) {
-                                        val stem = f.nameWithoutExtension
+                                    val stem = f.nameWithoutExtension
+                                    if (f.isFile && SolenneSecurityUtils.isSafeFontStem(stem) && (low.endsWith(".ttf") || low.endsWith(".otf"))) {
                                         fontsArr.put(
                                             JSONObject()
                                                 .put("id", "user_${stem.lowercase(java.util.Locale.US).replace(' ', '_')}")
@@ -411,7 +448,7 @@ fun SolenneFacesPage(
                                 viewerReady = true
                             }
                         }
-                        loadUrl("https://appassets.androidplatform.net/assets/face-viewer/viewer.html")
+                        loadUrl(FACE_VIEWER_URL)
                         webViewRef = this
                     }
                 },
@@ -641,6 +678,24 @@ fun SolenneFacesPage(
     }
 }
 
+private const val FACE_VIEWER_URL = "https://appassets.androidplatform.net/assets/face-viewer/viewer.html"
+
+private class TouchPassthroughFacesWebView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+) : WebView(context, attrs, defStyleAttr) {
+    override fun onTouchEvent(event: MotionEvent?): Boolean {
+        if (event?.action == MotionEvent.ACTION_UP) performClick()
+        return false
+    }
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
+    override fun performClick(): Boolean {
+        super.performClick()
+        return false
+    }
+}
+
 private val ASSET_REF_REGEX = Regex("asset_ref:([a-f0-9]{16,64})")
 
 private fun hydrateSingleFaceAssets(context: Context, raw: String): String {
@@ -648,7 +703,7 @@ private fun hydrateSingleFaceAssets(context: Context, raw: String): String {
     val dir = File(context.filesDir, "faces_assets")
     return ASSET_REF_REGEX.replace(raw) { m ->
         val hash = m.groupValues[1]
-        val f = File(dir, "$hash.txt")
+        val f = SolenneSecurityUtils.isCanonicalChildFile(dir, "$hash.txt") ?: return@replace m.value
         if (f.exists()) runCatching { f.readText() }.getOrDefault(m.value) else m.value
     }
 }

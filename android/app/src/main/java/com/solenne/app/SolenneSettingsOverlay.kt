@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -74,6 +75,8 @@ fun SolenneHomeScreen(
     onDisconnect: () -> Unit,
     onReconnect: () -> Unit,
     onUnpair: () -> Unit,
+    onClearPushedFaces: () -> Unit = {},
+    onClearAllCaches: (() -> Unit)? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     var activeSection by remember { mutableStateOf<SettingsSection?>(null) }
@@ -258,7 +261,14 @@ fun SolenneHomeScreen(
                         when (section) {
                             SettingsSection.MUSIC_LOOK -> LookAndLayoutsTab(settings, onPreview, onCommit)
                             SettingsSection.LYRICS -> LyricsCustomizationTab(settings, currentTrack, onImportLocalLyrics, onPreview, onCommit)
-                            SettingsSection.FACES_STANDBY -> StandByAndPcTab(settings, onPreview, onCommit, onUnpair)
+                            SettingsSection.FACES_STANDBY -> StandByAndPcTab(
+                                settings = settings,
+                                onPreview = onPreview,
+                                onCommit = onCommit,
+                                onUnpair = onUnpair,
+                                onClearPushedFaces = onClearPushedFaces,
+                                onClearAllCaches = onClearAllCaches,
+                            )
                             SettingsSection.SCREENS -> ScreensSettingsTab(settings, onCommit)
                             SettingsSection.CONTROLS -> ControlsAndGesturesTab(settings, onCommit)
                         }
@@ -1317,8 +1327,11 @@ private fun LyricsCustomizationTab(
                                     if (idx >= 0) displayName = c.getString(idx) ?: displayName
                                 }
                             }
-                            val raw = syncCtx.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                                ?: return@runCatching null
+                            val raw = syncCtx.contentResolver.openInputStream(uri)?.use { inp ->
+                                val bytes = SolenneSecurityUtils.readBoundedBytes(inp, SolenneSecurityUtils.MAX_LYRICS_IMPORT_BYTES)
+                                    ?: return@use null
+                                String(bytes, Charsets.UTF_8)
+                            } ?: return@runCatching null
                             val parsed = onImportLocalLyrics(raw, displayName)
                             parsed?.let { displayName to it }
                         }.getOrNull()
@@ -1495,6 +1508,8 @@ private fun StandByAndPcTab(
     onPreview: (SolenneSettings) -> Unit,
     onCommit: (SolenneSettings) -> Unit,
     onUnpair: () -> Unit,
+    onClearPushedFaces: () -> Unit = {},
+    onClearAllCaches: (() -> Unit)? = null,
 ) {
     SettingsSectionHeader("24/7 DESK STANDBY")
     SettingsGroupCard {
@@ -1643,6 +1658,33 @@ private fun StandByAndPcTab(
         }
     }
 
+    SettingsSectionHeader("PRIVACY & DATA")
+    SettingsGroupCard {
+        SettingsToggleItem(
+            title = "Online Lyrics",
+            subtitle = "Fetch synced lyrics from external services (LyricsPlus, SimpMusic, LRCLIB)",
+            checked = settings.onlineLyricsEnabled,
+        ) { v ->
+            onCommit(settings.copy(onlineLyricsEnabled = v))
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "SponsorBlock Sync",
+            subtitle = "Query SponsorBlock to skip non-music intros/outros on YouTube videos",
+            checked = settings.sponsorBlockEnabled,
+        ) { v ->
+            onCommit(settings.copy(sponsorBlockEnabled = v))
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "Music Video Lookup",
+            subtitle = "Search and stream official music videos on YouTube",
+            checked = settings.mvLookupEnabled,
+        ) { v ->
+            onCommit(settings.copy(mvLookupEnabled = v))
+        }
+    }
+
     SettingsSectionHeader("STORAGE & CACHE")
     SettingsGroupCard {
         val stats = cacheStats
@@ -1719,8 +1761,13 @@ private fun StandByAndPcTab(
                         clearingCache = true
                         cacheScope.launch {
                             withContext(Dispatchers.IO) {
-                                SolenneOnPhoneVideoDownloader.clearAllCaches(context)
+                                if (onClearAllCaches != null) {
+                                    onClearAllCaches()
+                                } else {
+                                    SolenneOnPhoneVideoDownloader.clearAllCaches(context)
+                                }
                             }
+                            delay(200L)
                             cacheStats = withContext(Dispatchers.IO) {
                                 SolenneOnPhoneVideoDownloader.getCacheStats(context)
                             }
@@ -1748,6 +1795,46 @@ private fun StandByAndPcTab(
                         else -> "Clear Cache"
                     },
                     color = Color.White.copy(alpha = if (hasCache || justCleared) 0.95f else 0.35f),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+        SettingsHairline()
+        var facesCleared by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Pushed Clock Faces", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Normal)
+                Text(
+                    text = if (facesCleared) "Saved faces removed" else "Remove faces & assets pushed from PC",
+                    color = Color.White.copy(alpha = if (facesCleared) 0.85f else 0.45f),
+                    fontSize = 11.sp,
+                )
+            }
+            PressScaleButton(
+                onClick = {
+                    onClearPushedFaces()
+                    facesCleared = true
+                    cacheScope.launch {
+                        delay(1800L)
+                        facesCleared = false
+                    }
+                },
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = if (facesCleared) "Cleared" else "Clear Faces",
+                    color = Color.White.copy(alpha = 0.90f),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -2106,7 +2193,7 @@ private fun SettingsToggleItem(
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset)
+                    .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(thumbColor),

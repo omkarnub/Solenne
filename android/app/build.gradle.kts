@@ -26,6 +26,17 @@ val hasReleaseSigning = releaseStoreFile != null &&
     !keystoreProps.getProperty("keyAlias").isNullOrBlank() &&
     !keystoreProps.getProperty("keyPassword").isNullOrBlank()
 
+val allowUnsignedRelease = project.hasProperty("allowUnsignedRelease") &&
+    project.property("allowUnsignedRelease").toString().equals("true", ignoreCase = true)
+val releaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+if (releaseTaskRequested && !hasReleaseSigning && !allowUnsignedRelease) {
+    throw GradleException(
+        "Missing release signing config (android/keystore.properties). Pass -PallowUnsignedRelease=true to explicitly build unsigned."
+    )
+}
+
 android {
     namespace = "com.solenne.app"
     compileSdk = 34
@@ -55,6 +66,12 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -92,6 +109,20 @@ val verifyFaceViewerAssets by tasks.registering {
                 "Missing ${viewerHtml.path}. Run `node scripts/sync-faces.mjs` from the repo root (requires Node.js 18+)."
             )
         }
+        if (syncScript.isFile) {
+            val checkResult = runCatching {
+                exec {
+                    workingDir = rootProject.file("..")
+                    commandLine("node", "scripts/sync-faces.mjs", "--check")
+                    isIgnoreExitValue = true
+                }
+            }.getOrNull()
+            if (checkResult != null && checkResult.exitValue != 0) {
+                throw GradleException(
+                    "face-viewer assets are out of sync with faces-core/ (node scripts/sync-faces.mjs --check exited ${checkResult.exitValue})."
+                )
+            }
+        }
     }
 }
 
@@ -110,4 +141,5 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation("junit:junit:4.13.2")
 }
