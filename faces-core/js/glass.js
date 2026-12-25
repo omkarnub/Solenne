@@ -355,7 +355,22 @@ SFM.Glass = (() => {
     return svg;
   }
 
-  function acquireFilter(id, markup) {
+  function createSvgEl(tag, attrs, children) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v != null) el.setAttribute(k, String(v));
+      }
+    }
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        if (child) el.appendChild(child);
+      }
+    }
+    return el;
+  }
+
+  function acquireFilter(id, nodes) {
     if (filterMap.has(id)) return;
     if (filterMap.size > 160) {
       const oldestKey = filterMap.keys().next().value;
@@ -363,57 +378,67 @@ SFM.Glass = (() => {
       if (oldEl) oldEl.remove();
       filterMap.delete(oldestKey);
     }
-    const f = document.createElementNS("http://www.w3.org/2000/svg", "filter");
-    f.setAttribute("id", id);
-    f.setAttribute("color-interpolation-filters", "sRGB");
-    f.setAttribute("x", "-20%");
-    f.setAttribute("y", "-20%");
-    f.setAttribute("width", "140%");
-    f.setAttribute("height", "140%");
-    f.innerHTML = markup;
+    const f = createSvgEl("filter", {
+      id,
+      "color-interpolation-filters": "sRGB",
+      x: "-20%",
+      y: "-20%",
+      width: "140%",
+      height: "140%"
+    }, nodes);
     ensureHost().appendChild(f);
     filterMap.set(id, f);
   }
 
-  function buildFilterMarkup({ w, h, field, material, appearance, refraction, dispersion, frostAmount }) {
+  function buildFilterNodes({ w, h, field, material, appearance, refraction, dispersion, frostAmount }) {
     const dark = appearance === "dark";
     const spec = material === "regular" ? (dark ? MATERIALS.regular.dark : MATERIALS.regular.light) : null;
-    const parts = [`<feImage href="${field}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" result="field"/>`];
+    const nodes = [
+      createSvgEl("feImage", { href: field, x: 0, y: 0, width: w, height: h, preserveAspectRatio: "none", result: "field" })
+    ];
     let base = "SourceGraphic";
     if (spec) {
       const fBlur = Math.max(0.5, frostAmount != null ? frostAmount : MATERIALS.regular.blur);
-      parts.push(
-        `<feGaussianBlur in="SourceGraphic" stdDeviation="${fBlur.toFixed(2)}" result="frost"/>`,
-        `<feGaussianBlur in="SourceGraphic" stdDeviation="${spec.fillSigma}" result="fill"/>`,
-        `<feBlend in="frost" in2="fill" mode="${dark ? "darken" : "lighten"}" result="blend"/>`,
-        `<feComposite in="blend" in2="frost" operator="arithmetic" k2="${spec.fillOpacity}" k3="${1 - spec.fillOpacity}" result="mix"/>`
+      nodes.push(
+        createSvgEl("feGaussianBlur", { in: "SourceGraphic", stdDeviation: fBlur.toFixed(2), result: "frost" }),
+        createSvgEl("feGaussianBlur", { in: "SourceGraphic", stdDeviation: spec.fillSigma, result: "fill" }),
+        createSvgEl("feBlend", { in: "frost", in2: "fill", mode: dark ? "darken" : "lighten", result: "blend" }),
+        createSvgEl("feComposite", { in: "blend", in2: "frost", operator: "arithmetic", k2: spec.fillOpacity, k3: 1 - spec.fillOpacity, result: "mix" })
       );
       base = "mix";
     }
     if (dispersion > 0 && refraction > 0) {
       const s = refraction * 2;
-      parts.push(
-        `<feDisplacementMap in="${base}" in2="field" scale="${(s * (1 + dispersion)).toFixed(2)}" xChannelSelector="R" yChannelSelector="G" result="dr"/>`,
-        `<feDisplacementMap in="${base}" in2="field" scale="${s.toFixed(2)}" xChannelSelector="R" yChannelSelector="G" result="dg"/>`,
-        `<feDisplacementMap in="${base}" in2="field" scale="${(s * (1 - dispersion)).toFixed(2)}" xChannelSelector="R" yChannelSelector="G" result="db"/>`,
-        `<feColorMatrix in="dr" type="matrix" values="1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0" result="r"/>`,
-        `<feColorMatrix in="dg" type="matrix" values="0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0" result="g"/>`,
-        `<feColorMatrix in="db" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0" result="b"/>`,
-        `<feBlend in="r" in2="g" mode="screen" result="rg"/>`,
-        `<feBlend in="rg" in2="b" mode="screen" result="refracted"/>`
+      nodes.push(
+        createSvgEl("feDisplacementMap", { in: base, in2: "field", scale: (s * (1 + dispersion)).toFixed(2), xChannelSelector: "R", yChannelSelector: "G", result: "dr" }),
+        createSvgEl("feDisplacementMap", { in: base, in2: "field", scale: s.toFixed(2), xChannelSelector: "R", yChannelSelector: "G", result: "dg" }),
+        createSvgEl("feDisplacementMap", { in: base, in2: "field", scale: (s * (1 - dispersion)).toFixed(2), xChannelSelector: "R", yChannelSelector: "G", result: "db" }),
+        createSvgEl("feColorMatrix", { in: "dr", type: "matrix", values: "1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0", result: "r" }),
+        createSvgEl("feColorMatrix", { in: "dg", type: "matrix", values: "0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 1 0", result: "g" }),
+        createSvgEl("feColorMatrix", { in: "db", type: "matrix", values: "0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 1 0", result: "b" }),
+        createSvgEl("feBlend", { in: "r", in2: "g", mode: "screen", result: "rg" }),
+        createSvgEl("feBlend", { in: "rg", in2: "b", mode: "screen", result: "refracted" })
       );
     } else {
-      parts.push(`<feDisplacementMap in="${base}" in2="field" scale="${(refraction * 2).toFixed(2)}" xChannelSelector="R" yChannelSelector="G" result="refracted"/>`);
+      nodes.push(
+        createSvgEl("feDisplacementMap", { in: base, in2: "field", scale: (refraction * 2).toFixed(2), xChannelSelector: "R", yChannelSelector: "G", result: "refracted" })
+      );
     }
     const table = toneTable(material, appearance);
-    parts.push(`<feComponentTransfer in="refracted" result="tone"><feFuncR type="table" tableValues="${table}"/><feFuncG type="table" tableValues="${table}"/><feFuncB type="table" tableValues="${table}"/></feComponentTransfer>`);
+    nodes.push(
+      createSvgEl("feComponentTransfer", { in: "refracted", result: "tone" }, [
+        createSvgEl("feFuncR", { type: "table", tableValues: table }),
+        createSvgEl("feFuncG", { type: "table", tableValues: table }),
+        createSvgEl("feFuncB", { type: "table", tableValues: table })
+      ])
+    );
     let color = "tone";
     if (material === "regular") {
-      parts.push(`<feColorMatrix in="tone" type="saturate" values="${spec.tone[3]}" result="color"/>`);
+      nodes.push(createSvgEl("feColorMatrix", { in: "tone", type: "saturate", values: spec.tone[3], result: "color" }));
       color = "color";
     }
-    parts.push(`<feComposite in="${color}" in2="field" operator="in"/>`);
-    return parts.join("");
+    nodes.push(createSvgEl("feComposite", { in: color, in2: "field", operator: "in" }));
+    return nodes;
   }
 
   /* ==========================================================================
@@ -438,24 +463,31 @@ SFM.Glass = (() => {
     const turbFreq = isFrost ? "0.085" : "0.022";
     const lightCol = tone === "dark" ? "#cbd5e1" : "#ffffff";
 
-    const parts = [
+    const nodes = [
       // Soft heightfield from glyph alpha for 3D optical bevel + specular rim
-      `<feGaussianBlur in="SourceAlpha" stdDeviation="${bevelSigma.toFixed(2)}" result="heightMap"/>`,
-      `<feSpecularLighting in="heightMap" surfaceScale="${(isFrost ? 2.4 : 4.2).toFixed(1)}" specularConstant="${specConst}" specularExponent="${specExp}" lighting-color="${lightCol}" result="specTop">
-        <fePointLight x="-80" y="-120" z="140"/>
-      </feSpecularLighting>`,
-      `<feComposite in="specTop" in2="SourceAlpha" operator="in" result="specClipped"/>`,
+      createSvgEl("feGaussianBlur", { in: "SourceAlpha", stdDeviation: bevelSigma.toFixed(2), result: "heightMap" }),
+      createSvgEl("feSpecularLighting", {
+        in: "heightMap",
+        surfaceScale: (isFrost ? 2.4 : 4.2).toFixed(1),
+        specularConstant: specConst,
+        specularExponent: specExp,
+        "lighting-color": lightCol,
+        result: "specTop"
+      }, [
+        createSvgEl("fePointLight", { x: -80, y: -120, z: 140 })
+      ]),
+      createSvgEl("feComposite", { in: "specTop", in2: "SourceAlpha", operator: "in", result: "specClipped" }),
       // Subtle optical refraction / frost crystal distortion clipped to glyph
-      `<feTurbulence type="fractalNoise" baseFrequency="${turbFreq}" numOctaves="${isFrost ? 3 : 2}" seed="7" result="noise"/>`,
-      `<feDisplacementMap in="SourceGraphic" in2="noise" scale="${dispScale}" xChannelSelector="R" yChannelSelector="G" result="bodyDisp"/>`,
-      `<feComposite in="bodyDisp" in2="SourceAlpha" operator="in" result="bodyClipped"/>`,
+      createSvgEl("feTurbulence", { type: "fractalNoise", baseFrequency: turbFreq, numOctaves: isFrost ? 3 : 2, seed: 7, result: "noise" }),
+      createSvgEl("feDisplacementMap", { in: "SourceGraphic", in2: "noise", scale: dispScale, xChannelSelector: "R", yChannelSelector: "G", result: "bodyDisp" }),
+      createSvgEl("feComposite", { in: "bodyDisp", in2: "SourceAlpha", operator: "in", result: "bodyClipped" }),
       // Combine glass body with top-left specular rim highlight
-      `<feBlend in="bodyClipped" in2="specClipped" mode="screen" result="glassLit"/>`,
-      `<feComposite in="glassLit" in2="SourceAlpha" operator="in" result="finalGlyph"/>`,
+      createSvgEl("feBlend", { in: "bodyClipped", in2: "specClipped", mode: "screen", result: "glassLit" }),
+      createSvgEl("feComposite", { in: "glassLit", in2: "SourceAlpha", operator: "in", result: "finalGlyph" }),
       // Soft ambient drop shadow beneath the glass digits
-      `<feDropShadow in="finalGlyph" dx="0" dy="3" stdDeviation="${isFrost ? 4 : 5}" flood-color="#000000" flood-opacity="0.42"/>`
+      createSvgEl("feDropShadow", { in: "finalGlyph", dx: 0, dy: 3, stdDeviation: isFrost ? 4 : 5, "flood-color": "#000000", "flood-opacity": "0.42" })
     ];
-    acquireFilter(id, parts.join(""));
+    acquireFilter(id, nodes);
     return id;
   }
 
@@ -530,7 +562,7 @@ SFM.Glass = (() => {
     if (canRefract) {
       const fKey = Math.round(frostAmount * 10);
       const fid = `lg_${w}x${h}_r${r}_b${bz}_f${Math.round(refraction)}_${dark ? "d" : "l"}_${mappedMat === "regular" ? "R" + fKey : "C"}_p${Math.round(dispersion * 100)}`;
-      acquireFilter(fid, buildFilterMarkup({
+      acquireFilter(fid, buildFilterNodes({
         w, h, field, material: mappedMat, appearance, refraction, dispersion, frostAmount
       }));
       const bd = `url(#${fid}) blur(0.6px)`;

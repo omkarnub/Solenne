@@ -55,6 +55,7 @@ const config = {
 
 // Optional bridge for Solenne Face Studio
 window.addEventListener("message", e => {
+  if (e.source !== window.parent) return;
   const d = e.data;
   if (!d || typeof d !== "object") return;
   if (d.timeMode) config.timeMode = d.timeMode;

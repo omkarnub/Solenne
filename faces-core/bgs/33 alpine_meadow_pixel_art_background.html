@@ -72,6 +72,7 @@ const TOD_GRADE = {
 };
 
 window.addEventListener("message", e => {
+  if (e.source !== window.parent) return;
   if (e.data && typeof e.data === "object") {
     if (e.data.tod && TOD_GRADE[e.data.tod]) state.tod = e.data.tod;
     if (e.data.mode === "live" || e.data.mode === "static") state.mode = e.data.mode;

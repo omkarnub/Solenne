@@ -14,12 +14,34 @@ SFM.Effects = (() => {
     "ELEVEN", "TWELVE", "THIRTEEN", "FOURTEEN", "FIFTEEN", "SIXTEEN", "SEVENTEEN", "EIGHTEEN", "NINETEEN"];
   const TENS = ["", "", "TWENTY", "THIRTY", "FORTY", "FIFTY"];
 
-  function hexToRgba(hex, a) { return SFM.Glass.hexToRgba(hex, a); }
+  const sec = () => SFM.Security;
+  function safeColor(c, fb) { return sec().safeColor(c, fb); }
+  function safeNum(v, fb, min, max) { return sec().safeNum(v, fb, min, max); }
+  function safeId(id, prefix) { return sec().safeId(id, prefix); }
+  function safeClassList(cls) {
+    if (typeof cls !== "string") return "";
+    return cls.split(/\s+/).filter((t) => /^[a-zA-Z0-9_-]{1,64}$/.test(t)).join(" ");
+  }
+  function safeFontFamily(fam) {
+    return String(fam || "sans-serif").replace(/[^a-zA-Z0-9 _,'"-]/g, "").slice(0, 128) || "sans-serif";
+  }
+  function safeFontWeight(w) {
+    const n = Number(w);
+    if (Number.isFinite(n)) return Math.max(100, Math.min(900, Math.round(n)));
+    return 400;
+  }
+  function safeFontStyle(s) {
+    return (s === "italic" || s === "oblique") ? s : "normal";
+  }
+
+  function hexToRgba(hex, a) { return SFM.Glass.hexToRgba(safeColor(hex, "#ffffff"), safeNum(a, 1, 0, 1)); }
 
   function resolveFont(fontId, variantId, customFonts) {
     if (customFonts && customFonts.length) {
-      const cf = customFonts.find((f) => f.id === fontId);
-      if (cf) return { family: `'${cf.name}', sans-serif`, weight: 400, style: "normal", special: null };
+      const cf = customFonts.find((f) => f && f.id === fontId);
+      if (cf && sec().isSafeFontName(cf.name)) {
+        return { family: `'${cf.name}', sans-serif`, weight: 400, style: "normal", special: null };
+      }
     }
     const LEGACY_FONT_MAP = {
       sf_pro: "inter",
@@ -30,9 +52,9 @@ SFM.Effects = (() => {
     const font = SFM.BUILTIN_FONTS.find((f) => f.id === canonicalId) || SFM.BUILTIN_FONTS[5] || SFM.BUILTIN_FONTS[0];
     const variant = (font.variants || []).find((v) => v.id === variantId) || (font.variants && font.variants[0]) || { weight: 400, style: "normal" };
     return {
-      family: variant.familyOverride || font.family,
-      weight: variant.weight || 400,
-      style: variant.style || "normal",
+      family: safeFontFamily(variant.familyOverride || font.family),
+      weight: safeFontWeight(variant.weight || 400),
+      style: safeFontStyle(variant.style || "normal"),
       special: font.special || null
     };
   }
@@ -135,9 +157,9 @@ SFM.Effects = (() => {
     const filters = [];
     const css = {};
 
-    const tintCol = fx.glassTintColor || "#ffffff";
-    const tintOp = fx.glassTintOpacity != null ? fx.glassTintOpacity : 0.22;
-    const rimOp = fx.glassRim != null ? fx.glassRim : 0.72;
+    const tintCol = safeColor(fx.glassTintColor, "#ffffff");
+    const tintOp = safeNum(fx.glassTintOpacity, 0.22, 0, 1);
+    const rimOp = safeNum(fx.glassRim, 0.72, 0, 1);
     const isDarkGlass = fx.glassTone === "dark";
 
     if (fx.chromeEnabled) {
@@ -182,7 +204,10 @@ SFM.Effects = (() => {
       });
       filters.push(`url(#${fid})`);
     } else if (fx.fillType === "gradient") {
-      css.backgroundImage = `linear-gradient(${fx.gradAngle}deg, ${fx.gradStart}, ${fx.gradEnd})`;
+      const gAngle = safeNum(fx.gradAngle, 180, -360, 720);
+      const gStart = safeColor(fx.gradStart, "#ffffff");
+      const gEnd = safeColor(fx.gradEnd, "#7dd3fc");
+      css.backgroundImage = `linear-gradient(${gAngle}deg, ${gStart}, ${gEnd})`;
       css.webkitBackgroundClip = "text";
       css.backgroundClip = "text";
       css.color = "transparent";
@@ -190,12 +215,12 @@ SFM.Effects = (() => {
       css.backgroundImage = "none";
       css.webkitBackgroundClip = "";
       css.backgroundClip = "";
-      css.color = fx.outlineHollow ? "transparent" : (fx.fillColor || "#ffffff");
+      css.color = fx.outlineHollow ? "transparent" : safeColor(fx.fillColor, "#ffffff");
     }
 
     /* Stroke / Outline */
     if (fx.strokeEnabled) {
-      css.webkitTextStroke = `${(fx.strokeWidth * u).toFixed(2)}px ${fx.strokeColor}`;
+      css.webkitTextStroke = `${(safeNum(fx.strokeWidth, 0.55, 0, 10) * u).toFixed(2)}px ${safeColor(fx.strokeColor, "#ffffff")}`;
       css.paintOrder = "stroke fill";
       if (fx.outlineHollow) {
         css.color = "transparent";
@@ -209,49 +234,54 @@ SFM.Effects = (() => {
     if (Array.isArray(fx.shadows)) {
       for (const s of fx.shadows) {
         if (!s || !s.enabled) continue;
-        shadows.push(`${(s.x * u).toFixed(2)}px ${(s.y * u).toFixed(2)}px ${(s.blur * u).toFixed(2)}px ${hexToRgba(s.color, s.opacity)}`);
+        shadows.push(`${(safeNum(s.x, 0, -50, 50) * u).toFixed(2)}px ${(safeNum(s.y, 0, -50, 50) * u).toFixed(2)}px ${(safeNum(s.blur, 0, 0, 50) * u).toFixed(2)}px ${hexToRgba(s.color, s.opacity)}`);
       }
     }
 
     /* Soft Glow */
     if (fx.glowEnabled) {
-      const g = fx.glowIntensity * u;
-      shadows.push(`0 0 ${g.toFixed(1)}px ${fx.glowColor}`);
-      shadows.push(`0 0 ${(g * 2.2).toFixed(1)}px ${hexToRgba(fx.glowColor, 0.45)}`);
+      const g = safeNum(fx.glowIntensity, 3.5, 0, 30) * u;
+      const gCol = safeColor(fx.glowColor, "#ffffff");
+      shadows.push(`0 0 ${g.toFixed(1)}px ${gCol}`);
+      shadows.push(`0 0 ${(g * 2.2).toFixed(1)}px ${hexToRgba(gCol, 0.45)}`);
     }
 
     /* Neon */
     if (fx.neonEnabled) {
-      const n = fx.neonIntensity * u;
-      filters.push(`drop-shadow(0 0 ${(n * 0.5).toFixed(1)}px ${fx.neonColor})`);
-      filters.push(`drop-shadow(0 0 ${(n * 1.6).toFixed(1)}px ${fx.neonColor})`);
+      const n = safeNum(fx.neonIntensity, 3.0, 0, 30) * u;
+      const nCol = safeColor(fx.neonColor, "#38bdf8");
+      filters.push(`drop-shadow(0 0 ${(n * 0.5).toFixed(1)}px ${nCol})`);
+      filters.push(`drop-shadow(0 0 ${(n * 1.6).toFixed(1)}px ${nCol})`);
     }
 
     /* 3D Extrude */
-    if (fx.extrudeEnabled && fx.extrudeDepth > 0) {
-      const steps = Math.max(2, Math.min(14, Math.round(fx.extrudeDepth * 4)));
-      const rad = (fx.extrudeAngle * Math.PI) / 180;
+    if (fx.extrudeEnabled && safeNum(fx.extrudeDepth, 0, 0, 20) > 0) {
+      const depth = safeNum(fx.extrudeDepth, 0, 0, 20);
+      const steps = Math.max(2, Math.min(14, Math.round(depth * 4)));
+      const rad = (safeNum(fx.extrudeAngle, 135, -360, 720) * Math.PI) / 180;
       const dx = Math.cos(rad), dy = Math.sin(rad);
-      const maxPx = fx.extrudeDepth * u;
+      const maxPx = depth * u;
+      const eCol = safeColor(fx.extrudeColor, "#111111");
       for (let i = 1; i <= steps; i++) {
         const d = (maxPx * i) / steps;
-        shadows.push(`${(dx * d).toFixed(2)}px ${(dy * d).toFixed(2)}px 0px ${fx.extrudeColor}`);
+        shadows.push(`${(dx * d).toFixed(2)}px ${(dy * d).toFixed(2)}px 0px ${eCol}`);
       }
     }
 
     /* Emboss */
     if (fx.embossEnabled) {
-      const s = Math.max(0.1, fx.embossStrength) * u * 0.45;
+      const s = Math.max(0.1, safeNum(fx.embossStrength, 0.5, 0, 10)) * u * 0.45;
       shadows.push(`${(-s).toFixed(2)}px ${(-s).toFixed(2)}px ${(s * 0.6).toFixed(2)}px rgba(255,255,255,0.55)`);
       shadows.push(`${s.toFixed(2)}px ${s.toFixed(2)}px ${(s * 0.8).toFixed(2)}px rgba(0,0,0,0.65)`);
     }
 
     /* Long Shadow */
-    if (fx.longShadowEnabled && fx.longShadowLength > 0) {
-      const steps = Math.max(6, Math.min(28, Math.round(fx.longShadowLength * 4)));
-      const rad = (fx.longShadowAngle * Math.PI) / 180;
+    if (fx.longShadowEnabled && safeNum(fx.longShadowLength, 0, 0, 40) > 0) {
+      const lsLen = safeNum(fx.longShadowLength, 0, 0, 40);
+      const steps = Math.max(6, Math.min(28, Math.round(lsLen * 4)));
+      const rad = (safeNum(fx.longShadowAngle, 135, -360, 720) * Math.PI) / 180;
       const dx = Math.cos(rad), dy = Math.sin(rad);
-      const maxPx = fx.longShadowLength * u;
+      const maxPx = lsLen * u;
       const col = hexToRgba(fx.longShadowColor, fx.longShadowOpacity);
       for (let i = 1; i <= steps; i++) {
         const d = (maxPx * i) / steps;
@@ -260,8 +290,8 @@ SFM.Effects = (() => {
     }
 
     /* Blur */
-    if (fx.blurEnabled && fx.blurAmount > 0) {
-      filters.push(`blur(${(fx.blurAmount * u).toFixed(2)}px)`);
+    if (fx.blurEnabled && safeNum(fx.blurAmount, 0, 0, 20) > 0) {
+      filters.push(`blur(${(safeNum(fx.blurAmount, 0, 0, 20) * u).toFixed(2)}px)`);
     }
 
     const usesClipText = css.color === "transparent" && css.backgroundImage && css.backgroundImage !== "none";
@@ -269,11 +299,11 @@ SFM.Effects = (() => {
       if (Array.isArray(fx.shadows) && !fx.liquidGlassEnabled && !fx.frostedGlassEnabled) {
         for (const s of fx.shadows) {
           if (!s || !s.enabled) continue;
-          filters.push(`drop-shadow(${(s.x * u).toFixed(1)}px ${(s.y * u).toFixed(1)}px ${(s.blur * u * 0.6).toFixed(1)}px ${hexToRgba(s.color, s.opacity)})`);
+          filters.push(`drop-shadow(${(safeNum(s.x, 0, -50, 50) * u).toFixed(1)}px ${(safeNum(s.y, 0, -50, 50) * u).toFixed(1)}px ${(safeNum(s.blur, 0, 0, 50) * u * 0.6).toFixed(1)}px ${hexToRgba(s.color, s.opacity)})`);
         }
       }
       if (fx.glowEnabled) {
-        filters.push(`drop-shadow(0 0 ${(fx.glowIntensity * u).toFixed(1)}px ${fx.glowColor})`);
+        filters.push(`drop-shadow(0 0 ${(safeNum(fx.glowIntensity, 3.5, 0, 30) * u).toFixed(1)}px ${safeColor(fx.glowColor, "#ffffff")})`);
       }
       css.textShadow = "none";
     } else {
@@ -289,13 +319,14 @@ SFM.Effects = (() => {
   }
 
   function applyReadabilityBacking(container, fx, uPx) {
-    const u = Math.max(1, uPx || 3.9);
+    const u = Math.max(1, safeNum(uPx, 3.9, 0.5, 50));
     if (fx.backingEnabled) {
       container.style.backgroundColor = hexToRgba(fx.backingColor, fx.backingOpacity);
-      container.style.backdropFilter = fx.backingBlur > 0 ? `blur(${(fx.backingBlur * u).toFixed(1)}px)` : "none";
+      const bBlur = safeNum(fx.backingBlur, 0, 0, 30);
+      container.style.backdropFilter = bBlur > 0 ? `blur(${(bBlur * u).toFixed(1)}px)` : "none";
       container.style.webkitBackdropFilter = container.style.backdropFilter;
-      container.style.padding = `${(fx.backingPadY * u).toFixed(1)}px ${(fx.backingPadX * u).toFixed(1)}px`;
-      container.style.borderRadius = `${(fx.backingRadius * u).toFixed(1)}px`;
+      container.style.padding = `${(safeNum(fx.backingPadY, 1.6, 0, 30) * u).toFixed(1)}px ${(safeNum(fx.backingPadX, 3.0, 0, 30) * u).toFixed(1)}px`;
+      container.style.borderRadius = `${(safeNum(fx.backingRadius, 3.0, 0, 30) * u).toFixed(1)}px`;
     } else {
       container.style.backgroundColor = "transparent";
       container.style.backdropFilter = "none";
@@ -310,14 +341,17 @@ SFM.Effects = (() => {
   }
 
   function renderCurvedTextSVG(text, fontSpec, fontSizePx, fx, uPx, uid) {
-    const curve = fx.curveRadius || 0;
-    const width = Math.max(200, fontSizePx * Math.max(4, text.length * 0.72));
-    const height = Math.max(fontSizePx * 2.4, Math.abs(curve) * 2.2 + fontSizePx * 1.4);
-    const midY = height / 2 + (curve > 0 ? fontSizePx * 0.35 : -fontSizePx * 0.15);
+    const cleanUid = safeId(uid, "curve");
+    const fs = safeNum(fontSizePx, 24, 1, 1000);
+    const u = safeNum(uPx, 3.9, 0.5, 50);
+    const curve = safeNum(fx.curveRadius, 0, -500, 500);
+    const width = Math.max(200, fs * Math.max(4, text.length * 0.72));
+    const height = Math.max(fs * 2.4, Math.abs(curve) * 2.2 + fs * 1.4);
+    const midY = height / 2 + (curve > 0 ? fs * 0.35 : -fs * 0.15);
     const ctrlY = midY - curve * 1.8;
-    const pathId = `curve_${uid}`;
-    const gradId = `grad_${uid}`;
-    let fillAttr = fx.outlineHollow ? "none" : (fx.fillColor || "#ffffff");
+    const pathId = `curve_${cleanUid}`;
+    const gradId = `grad_${cleanUid}`;
+    let fillAttr = fx.outlineHollow ? "none" : safeColor(fx.fillColor, "#ffffff");
     let defs = "";
     if (fx.chromeEnabled) {
       defs += `<linearGradient id="${gradId}" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -327,31 +361,37 @@ SFM.Effects = (() => {
       </linearGradient>`;
       fillAttr = `url(#${gradId})`;
     } else if (fx.fillType === "gradient") {
-      defs += `<linearGradient id="${gradId}" gradientTransform="rotate(${fx.gradAngle || 180})">
-        <stop offset="0%" stop-color="${fx.gradStart}"/><stop offset="100%" stop-color="${fx.gradEnd}"/>
+      defs += `<linearGradient id="${gradId}" gradientTransform="rotate(${safeNum(fx.gradAngle, 180, -360, 720)})">
+        <stop offset="0%" stop-color="${safeColor(fx.gradStart, "#ffffff")}"/><stop offset="100%" stop-color="${safeColor(fx.gradEnd, "#7dd3fc")}"/>
       </linearGradient>`;
       fillAttr = `url(#${gradId})`;
     }
     const strokeAttr = fx.strokeEnabled
-      ? `stroke="${fx.strokeColor}" stroke-width="${(fx.strokeWidth * uPx).toFixed(2)}" paint-order="stroke fill"`
+      ? `stroke="${safeColor(fx.strokeColor, "#ffffff")}" stroke-width="${(safeNum(fx.strokeWidth, 0.55, 0, 10) * u).toFixed(2)}" paint-order="stroke fill"`
       : "";
+    const safeFam = escapeHtml(safeFontFamily(fontSpec.family).replace(/"/g, "'"));
+    const safeW = safeFontWeight(fontSpec.weight);
+    const safeSt = safeFontStyle(fontSpec.style);
     return `<svg class="curved-text-svg" viewBox="0 0 ${width.toFixed(0)} ${height.toFixed(0)}" style="width:100%;height:100%;overflow:visible;">
       <defs>
         ${defs}
         <path id="${pathId}" d="M 16 ${midY.toFixed(1)} Q ${(width / 2).toFixed(1)} ${ctrlY.toFixed(1)} ${(width - 16).toFixed(1)} ${midY.toFixed(1)}" fill="none"/>
       </defs>
-      <text font-family="${fontSpec.family.replace(/"/g, "'")}" font-weight="${fontSpec.weight}" font-style="${fontSpec.style}"
-        font-size="${fontSizePx.toFixed(1)}" fill="${fillAttr}" ${strokeAttr} text-anchor="middle">
+      <text font-family="${safeFam}" font-weight="${safeW}" font-style="${safeSt}"
+        font-size="${fs.toFixed(1)}" fill="${fillAttr}" ${strokeAttr} text-anchor="middle">
         <textPath href="#${pathId}" startOffset="50%">${escapeHtml(text)}</textPath>
       </text>
     </svg>`;
   }
 
   function renderSpecialClockSVG(kind, timeStr, fontSizePx, fx, uPx, uid) {
-    const color = fx.fillColor || "#ffffff";
-    const w = Math.max(180, fontSizePx * Math.max(3.2, timeStr.length * 0.68));
-    const h = fontSizePx * 1.25;
-    const maskId = `st_${uid}`;
+    const cleanUid = safeId(uid, "st");
+    const fs = safeNum(fontSizePx, 24, 1, 1000);
+    const u = safeNum(uPx, 3.9, 0.5, 50);
+    const color = safeColor(fx.fillColor, "#ffffff");
+    const w = Math.max(180, fs * Math.max(3.2, timeStr.length * 0.68));
+    const h = fs * 1.25;
+    const maskId = `st_${cleanUid}`;
     if (kind === "stencil") {
       return `<svg viewBox="0 0 ${w.toFixed(0)} ${h.toFixed(0)}" style="width:100%;height:100%;overflow:visible;">
         <defs>
@@ -361,18 +401,18 @@ SFM.Effects = (() => {
           </mask>
         </defs>
         <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" mask="url(#${maskId})"
-          font-family="'Outfit', sans-serif" font-weight="900" font-size="${fontSizePx.toFixed(1)}"
+          font-family="'Outfit', sans-serif" font-weight="900" font-size="${fs.toFixed(1)}"
           letter-spacing="0.04em" fill="${color}">${escapeHtml(timeStr)}</text>
       </svg>`;
     }
     if (kind === "rails") {
       return `<svg viewBox="0 0 ${w.toFixed(0)} ${h.toFixed(0)}" style="width:100%;height:100%;overflow:visible;">
         <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle"
-          font-family="'Outfit', sans-serif" font-weight="800" font-size="${fontSizePx.toFixed(1)}"
-          letter-spacing="0.06em" fill="none" stroke="${color}" stroke-width="${Math.max(1.5, uPx * 0.55).toFixed(2)}">${escapeHtml(timeStr)}</text>
+          font-family="'Outfit', sans-serif" font-weight="800" font-size="${fs.toFixed(1)}"
+          letter-spacing="0.06em" fill="none" stroke="${color}" stroke-width="${Math.max(1.5, u * 0.55).toFixed(2)}">${escapeHtml(timeStr)}</text>
         <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle"
-          font-family="'Outfit', sans-serif" font-weight="800" font-size="${fontSizePx.toFixed(1)}"
-          letter-spacing="0.06em" fill="none" stroke="rgba(0,0,0,0.65)" stroke-width="${Math.max(0.8, uPx * 0.22).toFixed(2)}">${escapeHtml(timeStr)}</text>
+          font-family="'Outfit', sans-serif" font-weight="800" font-size="${fs.toFixed(1)}"
+          letter-spacing="0.06em" fill="none" stroke="rgba(0,0,0,0.65)" stroke-width="${Math.max(0.8, u * 0.22).toFixed(2)}">${escapeHtml(timeStr)}</text>
       </svg>`;
     }
     return "";
@@ -383,14 +423,14 @@ SFM.Effects = (() => {
     const styles = [];
     if (p.enabled) {
       if (p.color) {
-        styles.push(`color:${p.color}`, `-webkit-background-clip:initial`, `background-clip:initial`, `background-image:none`);
+        styles.push(`color:${safeColor(p.color, "#ffffff")}`, `-webkit-background-clip:initial`, `background-clip:initial`, `background-image:none`);
       }
-      if (p.opacity != null && p.opacity !== 1) styles.push(`opacity:${p.opacity}`);
-      if (p.scale && p.scale !== 1) styles.push(`font-size:${(p.scale * 100).toFixed(1)}%`);
-      if (p.weight && p.weight > 0) styles.push(`font-weight:${p.weight}`);
-      if (p.offsetY) styles.push(`transform:translateY(${p.offsetY}em)`);
+      if (p.opacity != null && p.opacity !== 1) styles.push(`opacity:${safeNum(p.opacity, 1, 0, 1)}`);
+      if (p.scale && p.scale !== 1) styles.push(`font-size:${(safeNum(p.scale, 1, 0.1, 5) * 100).toFixed(1)}%`);
+      if (p.weight && safeNum(p.weight, 0, 0, 900) > 0) styles.push(`font-weight:${safeFontWeight(p.weight)}`);
+      if (p.offsetY) styles.push(`transform:translateY(${safeNum(p.offsetY, 0, -5, 5)}em)`);
     }
-    return `<span class="clk-part ${extraClass || ""}" style="${styles.join(";")}">${escapeHtml(text)}</span>`;
+    return `<span class="clk-part ${safeClassList(extraClass)}" style="${styles.join(";")}">${escapeHtml(text)}</span>`;
   }
 
   function renderClockInto(innerEl, layer, dateObj, uPx, customFonts) {
@@ -471,14 +511,14 @@ SFM.Effects = (() => {
       }
       case "inline_slim": {
         const dayStr = `${DAYS_SHORT[d.getDay()].toUpperCase()} ${d.getDate()}`;
-        html = `<div class="clk-text-run" style="font-size:48%;letter-spacing:0.08em"><span style="opacity:0.65">${dayStr} · </span>${hHtml}${cHtml}${mHtml}${sHtml}</div>`;
+        html = `<div class="clk-text-run" style="font-size:48%;letter-spacing:0.08em"><span style="opacity:0.65">${escapeHtml(dayStr)} · </span>${hHtml}${cHtml}${mHtml}${sHtml}</div>`;
         break;
       }
       case "analog_hybrid": {
         const hDeg = ((d.getHours() % 12) + d.getMinutes() / 60) * 30;
         const mDeg = d.getMinutes() * 6;
         const dialSize = Math.max(24, fontSizePx * 0.85);
-        const strokeCol = fx.fillColor || "#ffffff";
+        const strokeCol = safeColor(fx.fillColor, "#ffffff");
         html = `<div class="clk-text-run clk-hybrid">
           <svg width="${dialSize.toFixed(0)}" height="${dialSize.toFixed(0)}" viewBox="0 0 40 40" style="flex-shrink:0;overflow:visible;">
             <circle cx="20" cy="20" r="18" fill="none" stroke="${strokeCol}" stroke-width="1.8" opacity="0.85"/>

@@ -77,6 +77,97 @@ SFM.Presets = (() => {
     });
   }
 
+  const ALLOWED_BG_EXTS = new Set([
+    "html", "htm", "css", "js", "json", "png", "jpg", "jpeg", "webp",
+    "svg", "gif", "mp4", "webm", "woff", "woff2", "ttf", "otf", "glsl", "frag", "vert", "txt"
+  ]);
+  const ALLOWED_LAYER_TYPES = new Set(["clock", "date", "text", "widget"]);
+  const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+  const MAX_LAYERS_PER_LAYOUT = 50;
+
+  function pickAllowedKeys(src, defaults) {
+    const out = {};
+    for (const k of Object.keys(defaults)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      out[k] = defaults[k];
+      if (!src || typeof src !== "object" || !Object.prototype.hasOwnProperty.call(src, k)) continue;
+      const val = src[k];
+      const def = defaults[k];
+      if (typeof def === "boolean") {
+        if (typeof val === "boolean") out[k] = val;
+      } else if (typeof def === "number") {
+        if (typeof val === "number" && Number.isFinite(val)) out[k] = val;
+      } else if (typeof def === "string") {
+        if (typeof val === "string") out[k] = val;
+      }
+    }
+    return out;
+  }
+
+  function stripProtoDeep(val, depth = 0) {
+    if (depth > 12 || val == null) return val;
+    if (typeof val !== "object") return val;
+    if (Array.isArray(val)) return val.slice(0, 100).map((item) => stripProtoDeep(item, depth + 1));
+    const clean = {};
+    for (const k of Object.keys(val)) {
+      if (FORBIDDEN_KEYS.has(k)) continue;
+      clean[k] = stripProtoDeep(val[k], depth + 1);
+    }
+    return clean;
+  }
+
+  function sanitizeLayer(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    if (!ALLOWED_LAYER_TYPES.has(raw.type)) return null;
+    const clean = stripProtoDeep(raw);
+    clean.id = SFM.Security.safeId(clean.id, `layer_${clean.type}`);
+    clean.name = typeof clean.name === "string" ? clean.name.slice(0, 64) : clean.type;
+    clean.visible = clean.visible !== false;
+    clean.locked = Boolean(clean.locked);
+    clean.x = SFM.Security.safeNum(clean.x, 50, -50, 150);
+    clean.y = SFM.Security.safeNum(clean.y, 50, -50, 150);
+    clean.w = SFM.Security.safeNum(clean.w, 50, 1, 200);
+    clean.h = SFM.Security.safeNum(clean.h, 15, 1, 200);
+    clean.rotation = SFM.Security.safeNum(clean.rotation, 0, -360, 360);
+    clean.opacity = SFM.Security.safeNum(clean.opacity, 1, 0, 1);
+    if (clean.fontSize != null) clean.fontSize = SFM.Security.safeNum(clean.fontSize, 12, 0.5, 120);
+    if (clean.textColor != null) clean.textColor = SFM.Security.safeColor(clean.textColor, "#ffffff");
+    if (clean.borderColor != null) clean.borderColor = SFM.Security.safeColor(clean.borderColor, "#ffffff");
+    if (clean.tintColor != null) clean.tintColor = SFM.Security.safeColor(clean.tintColor, "#ffffff");
+    if (clean.effects && typeof clean.effects === "object") {
+      const fx = clean.effects;
+      if (fx.fillColor != null) fx.fillColor = SFM.Security.safeColor(fx.fillColor, "#ffffff");
+      if (fx.gradStart != null) fx.gradStart = SFM.Security.safeColor(fx.gradStart, "#ffffff");
+      if (fx.gradEnd != null) fx.gradEnd = SFM.Security.safeColor(fx.gradEnd, "#7dd3fc");
+      if (fx.strokeColor != null) fx.strokeColor = SFM.Security.safeColor(fx.strokeColor, "#ffffff");
+      if (fx.glowColor != null) fx.glowColor = SFM.Security.safeColor(fx.glowColor, "#ffffff");
+      if (fx.neonColor != null) fx.neonColor = SFM.Security.safeColor(fx.neonColor, "#38bdf8");
+      if (fx.extrudeColor != null) fx.extrudeColor = SFM.Security.safeColor(fx.extrudeColor, "#111111");
+      if (fx.longShadowColor != null) fx.longShadowColor = SFM.Security.safeColor(fx.longShadowColor, "#000000");
+      if (fx.glassTintColor != null) fx.glassTintColor = SFM.Security.safeColor(fx.glassTintColor, "#ffffff");
+      if (fx.backingColor != null) fx.backingColor = SFM.Security.safeColor(fx.backingColor, "#000000");
+    }
+    return clean;
+  }
+
+  function sanitizeLayout(rawLayout) {
+    if (!rawLayout || typeof rawLayout !== "object") return null;
+    const bgTransform = pickAllowedKeys(rawLayout.bgTransform, SFM.defaultBgTransform());
+    const layers = Array.isArray(rawLayout.layers)
+      ? rawLayout.layers.slice(0, MAX_LAYERS_PER_LAYOUT).map(sanitizeLayer).filter(Boolean)
+      : [];
+    return { bgTransform, layers };
+  }
+
+  function isAllowedBgAsset(rel) {
+    if (!SFM.Security.isSafeRelPath(rel)) return false;
+    const base = rel.split("/").pop() || "";
+    const dot = base.lastIndexOf(".");
+    if (dot < 0) return false;
+    const ext = base.slice(dot + 1).toLowerCase();
+    return ALLOWED_BG_EXTS.has(ext);
+  }
+
   function slugify(name) {
     return (name || "preset").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "preset";
   }
@@ -154,30 +245,34 @@ SFM.Presets = (() => {
     /* 1. Background files */
     if (preset.background.sourceType === "uploaded" && preset.background.files) {
       for (const [relPath, fileObj] of Object.entries(preset.background.files)) {
+        if (!isAllowedBgAsset(relPath)) continue;
         entries.push({
           name: `${slug}/background/${relPath}`,
           data: SFM.Zip.base64ToBytes(fileObj.base64)
         });
       }
     } else if (preset.background.sourceType === "sample" && preset.background.entryPath) {
-      try {
-        const res = await fetch(preset.background.entryPath);
-        if (res.ok) {
-          const buf = new Uint8Array(await res.arrayBuffer());
-          const fn = preset.background.entryPath.split("/").pop();
-          entries.push({ name: `${slug}/background/${fn}`, data: buf });
-        }
-      } catch { /* offline file:// fallback */ }
+      if (SFM.Security.isAllowedSamplePath(preset.background.entryPath)) {
+        try {
+          const res = await fetch(preset.background.entryPath);
+          if (res.ok) {
+            const buf = new Uint8Array(await res.arrayBuffer());
+            const fn = preset.background.entryPath.split("/").pop();
+            entries.push({ name: `${slug}/background/${fn}`, data: buf });
+          }
+        } catch { /* offline file:// fallback */ }
+      }
     }
 
     /* 2. Used fonts (local built-in + custom uploaded) */
     const addedFonts = new Set();
     for (const fRef of portable.fonts) {
+      if (!SFM.Security.isSafeFontFileName(fRef.fileName)) continue;
       if (addedFonts.has(fRef.fileName)) continue;
       addedFonts.add(fRef.fileName);
       if (fRef.source === "custom") {
         const cf = (preset.customFonts || []).find((c) => c.id === fRef.fontId);
-        if (cf && cf.base64) {
+        if (cf && cf.base64 && SFM.Security.isSafeFontFileName(cf.fileName)) {
           entries.push({ name: `${slug}/fonts/${cf.fileName}`, data: SFM.Zip.base64ToBytes(cf.base64) });
         }
       } else {
@@ -255,62 +350,91 @@ SFM.Presets = (() => {
 
     const imported = [];
     for (const pjPath of presetJsonPaths) {
+      if (!SFM.Security.isSafeRelPath(pjPath)) {
+        throw new Error(`Unsafe preset.json path in ZIP: ${pjPath}`);
+      }
       const prefix = pjPath.includes("/") ? pjPath.slice(0, pjPath.lastIndexOf("/") + 1) : "";
-      const data = JSON.parse(dec.decode(rawFiles[pjPath]));
+      const rawData = JSON.parse(dec.decode(rawFiles[pjPath]));
+      const data = stripProtoDeep(rawData);
+      if (!data || typeof data !== "object") continue;
 
-      const preset = SFM.createDefaultPreset(data.name || "Imported Face");
+      const safeName = typeof data.name === "string" ? data.name.slice(0, 80) : "Imported Face";
+      const preset = SFM.createDefaultPreset(safeName);
       preset.id = "preset_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
-      preset.tags = Array.isArray(data.tags) ? data.tags : [];
-      if (data.frame) preset.frame = Object.assign(preset.frame, data.frame);
-      if (data.layouts && data.layouts.portrait) preset.layouts.portrait = data.layouts.portrait;
-      if (data.layouts && data.layouts.landscape) preset.layouts.landscape = data.layouts.landscape;
+      preset.tags = Array.isArray(data.tags) ? data.tags.filter((t) => typeof t === "string").slice(0, 20).map((t) => t.slice(0, 32)) : [];
+      if (data.frame && typeof data.frame === "object") {
+        preset.frame = pickAllowedKeys(data.frame, preset.frame);
+      }
+      if (data.layouts && typeof data.layouts === "object") {
+        const pLayout = sanitizeLayout(data.layouts.portrait);
+        const lLayout = sanitizeLayout(data.layouts.landscape);
+        if (pLayout) preset.layouts.portrait = pLayout;
+        if (lLayout) preset.layouts.landscape = lLayout;
+      }
 
-      if (data.background) {
-        preset.background.adjust = Object.assign(SFM.defaultBgAdjust(), data.background.adjust || {});
-        preset.background.overlays = Object.assign(SFM.defaultBgOverlays(), data.background.overlays || {});
-        preset.background.playback = Object.assign({ paused: false, speed: 1 }, data.background.playback || {});
-        preset.background.hiddenSelectors = data.background.hiddenSelectors || [];
-        preset.background.displayName = data.background.displayName || "";
+      if (data.background && typeof data.background === "object") {
+        preset.background.adjust = pickAllowedKeys(data.background.adjust, SFM.defaultBgAdjust());
+        preset.background.overlays = pickAllowedKeys(data.background.overlays, SFM.defaultBgOverlays());
+        const pb = pickAllowedKeys(data.background.playback, { paused: false, speed: 1 });
+        pb.speed = SFM.Security.safeNum(pb.speed, 1, 0.1, 4);
+        preset.background.playback = pb;
+        preset.background.hiddenSelectors = SFM.Security.sanitizeSelectors(data.background.hiddenSelectors);
+        preset.background.displayName = typeof data.background.displayName === "string" ? data.background.displayName.slice(0, 80) : "";
 
         // Rehydrate bundled background files from <prefix>background/
         const bgPrefix = `${prefix}background/`;
-        const bgFiles = {};
+        const bgFiles = Object.create(null);
         let firstHtml = null;
         for (const [fPath, bytes] of Object.entries(rawFiles)) {
           if (fPath.startsWith(bgPrefix)) {
             const rel = fPath.slice(bgPrefix.length);
+            if (!isAllowedBgAsset(rel)) {
+              throw new Error(`Disallowed background asset in ZIP: ${rel}`);
+            }
             bgFiles[rel] = { mime: guessMime(rel), base64: SFM.Zip.bytesToBase64(bytes) };
             if (!firstHtml && /\.html?$/i.test(rel)) firstHtml = rel;
           }
         }
         if (Object.keys(bgFiles).length) {
           preset.background.sourceType = "uploaded";
-          const expectedRel = data.background.entryFile ? data.background.entryFile.replace(/^background\//, "") : firstHtml;
-          preset.background.entryPath = bgFiles[expectedRel] ? expectedRel : (firstHtml || Object.keys(bgFiles)[0]);
+          const expectedRel = typeof data.background.entryFile === "string"
+            ? data.background.entryFile.replace(/^background\//, "")
+            : firstHtml;
+          preset.background.entryPath = (expectedRel && Object.prototype.hasOwnProperty.call(bgFiles, expectedRel))
+            ? expectedRel
+            : (firstHtml || Object.keys(bgFiles)[0]);
           preset.background.files = bgFiles;
         }
       }
 
       // Rehydrate custom fonts from <prefix>fonts/
       preset.customFonts = [];
-      for (const fMeta of (data.fonts || [])) {
-        if (fMeta.source === "custom") {
+      for (const fMeta of (Array.isArray(data.fonts) ? data.fonts.slice(0, 32) : [])) {
+        if (fMeta && fMeta.source === "custom" && SFM.Security.isSafeFontFileName(fMeta.fileName)) {
           const fp = `${prefix}fonts/${fMeta.fileName}`;
-          if (rawFiles[fp]) {
-            preset.customFonts.push({
-              id: fMeta.fontId,
-              name: fMeta.name || fMeta.fileName.replace(/\.[^.]+$/, ""),
-              fileName: fMeta.fileName,
-              base64: SFM.Zip.bytesToBase64(rawFiles[fp])
-            });
+          if (Object.prototype.hasOwnProperty.call(rawFiles, fp)) {
+            const rawName = typeof fMeta.name === "string" && SFM.Security.isSafeFontName(fMeta.name)
+              ? fMeta.name
+              : fMeta.fileName.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9 _-]/g, "").slice(0, 64);
+            if (SFM.Security.isSafeFontName(rawName)) {
+              preset.customFonts.push({
+                id: SFM.Security.safeId(fMeta.fontId, "custom"),
+                name: rawName,
+                fileName: fMeta.fileName,
+                base64: SFM.Zip.bytesToBase64(rawFiles[fp])
+              });
+            }
           }
         }
       }
 
       // Rehydrate thumbnail
       const thumbPath = `${prefix}thumbnail.png`;
-      if (rawFiles[thumbPath]) {
-        preset.thumbnailDataUrl = "data:image/png;base64," + SFM.Zip.bytesToBase64(rawFiles[thumbPath]);
+      if (Object.prototype.hasOwnProperty.call(rawFiles, thumbPath)) {
+        const candidate = "data:image/png;base64," + SFM.Zip.bytesToBase64(rawFiles[thumbPath]);
+        if (SFM.Security.isSafeImageDataUrl(candidate)) {
+          preset.thumbnailDataUrl = candidate;
+        }
       }
 
       imported.push(preset);
