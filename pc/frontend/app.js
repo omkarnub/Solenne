@@ -535,17 +535,29 @@
     }
   }
 
+  let modalHideTimer = null;
+  let toastHideTimer = null;
+
   function openConfirmModal(title, body, onConfirm) {
     if (!confirmModal || !confirmModalTitle || !confirmModalBody) return;
+    clearTimeout(modalHideTimer);
     confirmModalTitle.textContent = title;
     confirmModalBody.textContent = body;
     pendingModalAction = onConfirm;
     confirmModal.classList.remove("hidden");
+    requestAnimationFrame(() => confirmModal.classList.add("is-open"));
   }
 
   function closeConfirmModal() {
     pendingModalAction = null;
-    confirmModal?.classList.add("hidden");
+    if (!confirmModal) return;
+    confirmModal.classList.remove("is-open");
+    clearTimeout(modalHideTimer);
+    modalHideTimer = setTimeout(() => {
+      if (!confirmModal.classList.contains("is-open")) {
+        confirmModal.classList.add("hidden");
+      }
+    }, 210);
   }
 
   function renderState(state) {
@@ -1305,10 +1317,19 @@
   // Notifications & Toast
   function showAppToast(msg) {
     if (!appToast || !msg) return;
+    clearTimeout(appToastTimer);
+    clearTimeout(toastHideTimer);
     appToast.textContent = msg;
     appToast.classList.remove("hidden");
-    clearTimeout(appToastTimer);
-    appToastTimer = setTimeout(() => appToast.classList.add("hidden"), 2800);
+    requestAnimationFrame(() => appToast.classList.add("is-open"));
+    appToastTimer = setTimeout(() => {
+      appToast.classList.remove("is-open");
+      toastHideTimer = setTimeout(() => {
+        if (!appToast.classList.contains("is-open")) {
+          appToast.classList.add("hidden");
+        }
+      }, 220);
+    }, 2800);
   }
 
   toggleNotifyConnected?.addEventListener("change", () =>
@@ -1663,7 +1684,7 @@
     btnInstallUpdate.disabled = true;
     btnInstallUpdate.textContent = "Downloading...";
     updateProgressWrap?.classList.remove("hidden");
-    if (updateProgressFill) updateProgressFill.style.width = "0%";
+    if (updateProgressFill) updateProgressFill.style.transform = "scaleX(0)";
     if (updateProgressPct) updateProgressPct.textContent = "0%";
     if (updateProgressLabel) {
       updateProgressLabel.textContent = `Downloading Solenne v${latestVersionStr}...`;
@@ -1689,7 +1710,7 @@
       if (!p) return;
       const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
       updateProgressWrap?.classList.remove("hidden");
-      if (updateProgressFill) updateProgressFill.style.width = `${pct}%`;
+      if (updateProgressFill) updateProgressFill.style.transform = `scaleX(${pct / 100})`;
       if (updateProgressPct) updateProgressPct.textContent = `${pct}%`;
       if (updateProgressLabel && p.total > 0) {
         const mbDone = (p.downloaded / (1024 * 1024)).toFixed(1);
@@ -1976,7 +1997,7 @@
     }
     pushWrap.hidden = !visible;
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-    if (pushFill) pushFill.style.width = `${clamped}%`;
+    if (pushFill) pushFill.style.transform = `scaleX(${clamped / 100})`;
     if (pushPct) pushPct.textContent = `${clamped}%`;
     if (pushStatus && label) pushStatus.textContent = label;
   }

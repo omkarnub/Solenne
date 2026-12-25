@@ -82,18 +82,21 @@
 }
 
 .sw-step-bar {
-  width: 24px;
+  width: 28px;
   height: 2px;
   background: var(--border, #3c3c3c);
-  transition: background 220ms ease, width 220ms ease;
+  transform-origin: center;
+  transform: scaleX(0.8);
+  transition: background 220ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .sw-step-bar.done {
   background: var(--text-secondary, #a8a5a0);
+  transform: scaleX(0.85);
 }
 
 .sw-step-bar.active {
-  width: 32px;
+  transform: scaleX(1.15);
   background: var(--text-primary, #f2f0ec);
 }
 
@@ -628,8 +631,12 @@
   opacity: 0.92;
 }
 
-.sw-btn-primary:active {
-  transform: scale(0.99);
+.sw-btn-primary:active,
+.sw-inline-btn:active,
+.sw-back-btn:active,
+.sw-option-card:active,
+.sw-theme-card:active {
+  transform: scale(0.98);
 }
 
 .sw-link-row {
@@ -709,5 +716,21 @@
   }
   .sw-code-big {
     font-size: 26px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .setup-wizard-overlay,
+  .sw-step,
+  .sw-step-bar,
+  .sw-seal,
+  .sw-seal path,
+  .sw-back-btn,
+  .sw-theme-card,
+  .sw-option-card,
+  .sw-btn-primary,
+  .sw-inline-btn {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
   }
 }

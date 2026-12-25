@@ -187,3 +187,12 @@
   flex: 1;
   min-width: 140px;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .sol-islider,
+  .sol-islider-fill,
+  .sol-islider-thumb,
+  .sol-islider-thumb-inner {
+    transition-duration: 0.01ms !important;
+  }
+}
