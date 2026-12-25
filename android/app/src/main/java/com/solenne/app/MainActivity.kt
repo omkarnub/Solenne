@@ -207,13 +207,14 @@ class MainActivity : ComponentActivity() {
                                 label = "root_screen",
                             ) { paired ->
                                 if (!paired) {
-                                    PairingScreen(
+                                    SolennePairScreen(
                                         ui = ui,
                                         onPair = { host, code -> client.pair(host, code) },
                                         onPairUri = { rawUri -> client.pairWithUri(rawUri) },
                                         onRescan = { client.rescanForPc() },
                                         onConfirmSas = { client.confirmPairingSas() },
                                         onRejectSas = { client.rejectPairingSas() },
+                                        isFirstTimeWalkthrough = true,
                                     )
                                 } else {
                                     SolennePagedWorkspace(
@@ -3910,7 +3911,7 @@ private fun CinemaPosterLayout(
 // =========================================================================
 
 @Composable
-private fun FrostedGlassButton(
+internal fun FrostedGlassButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = CircleShape,

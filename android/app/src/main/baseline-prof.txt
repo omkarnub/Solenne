@@ -1,0 +1,44 @@
+# Solenne Android Baseline Profile (Hot startup & core Dock swipe paths)
+# Uses class-level HRF descriptors for guaranteed AGP 8.7 / profgen compatibility
+# alongside the exact method-level HSPL rules bundled by Jetpack Compose & AndroidX.
+# Note: ONNX Runtime & ML Kit / CameraX are intentionally excluded (lazy on-demand only).
+
+# App entry, state, persistence & background services
+Lcom/solenne/app/MainActivity;
+Lcom/solenne/app/MainActivityKt;
+Lcom/solenne/app/SettingsStore;
+Lcom/solenne/app/SettingsStoreKt;
+Lcom/solenne/app/SolenneSettings;
+Lcom/solenne/app/SolenneClient;
+Lcom/solenne/app/SolenneUiState;
+Lcom/solenne/app/FaceDeckItem;
+Lcom/solenne/app/SolenneAutoStartService;
+Lcom/solenne/app/SolenneDreamService;
+
+# Core Dock screens, Faces Gallery & Settings / Onboarding
+Lcom/solenne/app/SolenneFacesViewerKt;
+Lcom/solenne/app/SolenneFacesGalleryKt;
+Lcom/solenne/app/SolenneHybridDeckKt;
+Lcom/solenne/app/SolenneLyricsViewKt;
+Lcom/solenne/app/SolennePcStatsKt;
+Lcom/solenne/app/SolenneNumpadKt;
+Lcom/solenne/app/SolenneSettingsOverlayKt;
+Lcom/solenne/app/SolenneOnboardingArtKt;
+Lcom/solenne/app/SolenneMonochromeScreensKt;
+Lcom/solenne/app/SolenneControlsKt;
+
+# Jetpack Compose hot runtime, foundation pager, lazy lists & UI rendering
+Landroidx/compose/runtime/ComposerImpl;
+Landroidx/compose/runtime/Recomposer;
+Landroidx/compose/runtime/SnapshotStateKt__SnapshotFlowKt;
+Landroidx/compose/runtime/snapshots/SnapshotKt;
+Landroidx/compose/ui/platform/AndroidComposeView;
+Landroidx/compose/ui/platform/ComposeView;
+Landroidx/compose/ui/node/LayoutNode;
+Landroidx/compose/ui/node/MeasureAndLayoutDelegate;
+Landroidx/compose/foundation/pager/PagerKt;
+Landroidx/compose/foundation/pager/PagerState;
+Landroidx/compose/foundation/lazy/LazyListKt;
+Landroidx/compose/foundation/lazy/grid/LazyGridKt;
+Landroidx/compose/animation/AnimatedContentKt;
+Landroidx/compose/animation/core/Animatable;
