@@ -191,7 +191,7 @@ fn enumerate_apps_folder_native() -> Result<Vec<InstalledApp>, String> {
         });
     }
 
-    results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    results.sort_by_key(|a| a.name.to_lowercase());
     Ok(results)
 }
 
@@ -261,7 +261,8 @@ fn hbitmap_to_png_data_url(hbmp: HBITMAP) -> Option<String> {
 
         // Convert BGRA -> RGBA keeping full alpha transparency
         let mut has_alpha = false;
-        for chunk in bgra.chunks_exact(4) {
+        let bgra_chunks = bgra.as_chunks::<4>().0;
+        for chunk in bgra_chunks {
             if chunk[3] != 0 {
                 has_alpha = true;
                 break;
@@ -269,7 +270,7 @@ fn hbitmap_to_png_data_url(hbmp: HBITMAP) -> Option<String> {
         }
 
         let mut rgba = vec![0u8; bgra.len()];
-        for (src, dst) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+        for (src, dst) in bgra_chunks.iter().zip(rgba.as_chunks_mut::<4>().0.iter_mut()) {
             dst[0] = src[2];
             dst[1] = src[1];
             dst[2] = src[0];
@@ -398,7 +399,6 @@ pub fn browse_path_native(kind: &str) -> Result<Option<String>, String> {
         let path_str = pw.to_string().unwrap_or_default();
         CoTaskMemFree(Some(pw.0 as *const _));
 
-        let _ = PCWSTR::null(); // keep import clean
         if path_str.is_empty() {
             Ok(None)
         } else {

@@ -85,8 +85,7 @@ fn mk_btn(
     size: &str,
     action: &str,
     target: &str,
-    col: i32,
-    row: i32,
+    pos: (i32, i32),
 ) -> DeckButton {
     DeckButton {
         id: id.into(),
@@ -96,8 +95,8 @@ fn mk_btn(
         size: size.into(),
         action: action.into(),
         target: target.into(),
-        col,
-        row,
+        col: pos.0,
+        row: pos.1,
         icon_data_url: String::new(),
         steps: Vec::new(),
         link_type: String::new(),
@@ -116,17 +115,17 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
                 name: "Page 1".into(),
                 grid_cols: 8,
                 buttons: vec![
-                    mk_btn("w-bright", "Brightness", "sun", "4x1", "widget_brightness", "", 0, 0),
-                    mk_btn("w-vol", "Master Volume", "vol", "4x1", "widget_volume", "", 4, 0),
-                    mk_btn("btn-g1", "Displays", "monitor", "2x1", "display_mode", "", 0, 1),
-                    mk_btn("btn-g2", "Windows", "windows", "2x1", "open_windows", "", 2, 1),
-                    mk_btn("btn-g3", "Clipboard", "clipboard", "2x1", "open_clipboard", "", 4, 1),
-                    mk_btn("btn-g4", "Mic", "mic", "1x1", "mic_mute", "", 6, 1),
-                    mk_btn("btn-g9", "Mute", "vol_mute", "1x1", "mute_audio", "", 7, 1),
-                    mk_btn("btn-g5", "Desktop", "desktop", "2x1", "show_desktop", "", 0, 2),
-                    mk_btn("btn-g6", "Snip", "camera", "2x1", "screen_snip", "", 2, 2),
-                    mk_btn("btn-g7", "Night Light", "moon", "2x1", "night_light", "", 4, 2),
-                    mk_btn("btn-g8", "Lock PC", "lock", "2x1", "lock", "", 6, 2),
+                    mk_btn("w-bright", "Brightness", "sun", "4x1", "widget_brightness", "", (0, 0)),
+                    mk_btn("w-vol", "Master Volume", "vol", "4x1", "widget_volume", "", (4, 0)),
+                    mk_btn("btn-g1", "Displays", "monitor", "2x1", "display_mode", "", (0, 1)),
+                    mk_btn("btn-g2", "Windows", "windows", "2x1", "open_windows", "", (2, 1)),
+                    mk_btn("btn-g3", "Clipboard", "clipboard", "2x1", "open_clipboard", "", (4, 1)),
+                    mk_btn("btn-g4", "Mic", "mic", "1x1", "mic_mute", "", (6, 1)),
+                    mk_btn("btn-g9", "Mute", "vol_mute", "1x1", "mute_audio", "", (7, 1)),
+                    mk_btn("btn-g5", "Desktop", "desktop", "2x1", "show_desktop", "", (0, 2)),
+                    mk_btn("btn-g6", "Snip", "camera", "2x1", "screen_snip", "", (2, 2)),
+                    mk_btn("btn-g7", "Night Light", "moon", "2x1", "night_light", "", (4, 2)),
+                    mk_btn("btn-g8", "Lock PC", "lock", "2x1", "lock", "", (6, 2)),
                 ],
             }],
         },
@@ -138,16 +137,16 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
                 name: "Page 1".into(),
                 grid_cols: 8,
                 buttons: vec![
-                    mk_btn("w-s-bright", "Brightness", "sun", "4x1", "widget_brightness", "", 0, 0),
-                    mk_btn("w-s-vol", "Master Volume", "vol", "4x1", "widget_volume", "", 4, 0),
-                    mk_btn("btn-s1", "Mic", "mic", "1x1", "mic_mute", "", 0, 1),
-                    mk_btn("btn-s2", "DND", "bell_off", "1x1", "dnd_toggle", "", 1, 1),
-                    mk_btn("btn-s8", "Play", "play", "2x1", "media_play_pause", "", 2, 1),
-                    mk_btn("btn-s3", "GitHub", "globe", "4x1", "open_website", "https://github.com", 4, 1),
-                    mk_btn("btn-s4", "Terminal", "terminal", "2x1", "terminal", "", 0, 2),
-                    mk_btn("btn-s5", "Explorer", "folder", "2x1", "file_explorer", "", 2, 2),
-                    mk_btn("btn-s6", "Snip", "camera", "2x1", "screen_snip", "", 4, 2),
-                    mk_btn("btn-s7", "Battery", "battery_saver", "2x1", "power_saver", "", 6, 2),
+                    mk_btn("w-s-bright", "Brightness", "sun", "4x1", "widget_brightness", "", (0, 0)),
+                    mk_btn("w-s-vol", "Master Volume", "vol", "4x1", "widget_volume", "", (4, 0)),
+                    mk_btn("btn-s1", "Mic", "mic", "1x1", "mic_mute", "", (0, 1)),
+                    mk_btn("btn-s2", "DND", "bell_off", "1x1", "dnd_toggle", "", (1, 1)),
+                    mk_btn("btn-s8", "Play", "play", "2x1", "media_play_pause", "", (2, 1)),
+                    mk_btn("btn-s3", "GitHub", "globe", "4x1", "open_website", "https://github.com", (4, 1)),
+                    mk_btn("btn-s4", "Terminal", "terminal", "2x1", "terminal", "", (0, 2)),
+                    mk_btn("btn-s5", "Explorer", "folder", "2x1", "file_explorer", "", (2, 2)),
+                    mk_btn("btn-s6", "Snip", "camera", "2x1", "screen_snip", "", (4, 2)),
+                    mk_btn("btn-s7", "Battery", "battery_saver", "2x1", "power_saver", "", (6, 2)),
                 ],
             }],
         },
@@ -159,17 +158,17 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
                 name: "Page 1".into(),
                 grid_cols: 8,
                 buttons: vec![
-                    mk_btn("w-gm-vol", "Volume", "vol", "2x3", "widget_volume", "", 6, 0),
-                    mk_btn("btn-gm1", "Mic Mute", "mic", "2x1", "mic_mute", "", 0, 0),
-                    mk_btn("btn-gm2", "High Perf", "battery_perf", "2x1", "power_performance", "", 2, 0),
-                    mk_btn("btn-gm3", "Audio Out", "headphones", "2x1", "audio_cycle", "", 4, 0),
-                    mk_btn("btn-gm9", "Prev", "skip_prev", "1x1", "media_prev", "", 0, 1),
-                    mk_btn("btn-gm4", "Play", "play", "2x1", "media_play_pause", "", 1, 1),
-                    mk_btn("btn-gm5", "Next", "skip_next", "1x1", "media_next", "", 3, 1),
-                    mk_btn("btn-gm10", "Mute", "vol_mute", "2x1", "mute_audio", "", 4, 1),
-                    mk_btn("btn-gm6", "DND", "bell_off", "2x1", "dnd_toggle", "", 0, 2),
-                    mk_btn("btn-gm7", "Snip", "camera", "2x1", "screen_snip", "", 2, 2),
-                    mk_btn("btn-gm8", "Task Mgr", "activity", "2x1", "task_manager", "", 4, 2),
+                    mk_btn("w-gm-vol", "Volume", "vol", "2x3", "widget_volume", "", (6, 0)),
+                    mk_btn("btn-gm1", "Mic Mute", "mic", "2x1", "mic_mute", "", (0, 0)),
+                    mk_btn("btn-gm2", "High Perf", "battery_perf", "2x1", "power_performance", "", (2, 0)),
+                    mk_btn("btn-gm3", "Audio Out", "headphones", "2x1", "audio_cycle", "", (4, 0)),
+                    mk_btn("btn-gm9", "Prev", "skip_prev", "1x1", "media_prev", "", (0, 1)),
+                    mk_btn("btn-gm4", "Play", "play", "2x1", "media_play_pause", "", (1, 1)),
+                    mk_btn("btn-gm5", "Next", "skip_next", "1x1", "media_next", "", (3, 1)),
+                    mk_btn("btn-gm10", "Mute", "vol_mute", "2x1", "mute_audio", "", (4, 1)),
+                    mk_btn("btn-gm6", "DND", "bell_off", "2x1", "dnd_toggle", "", (0, 2)),
+                    mk_btn("btn-gm7", "Snip", "camera", "2x1", "screen_snip", "", (2, 2)),
+                    mk_btn("btn-gm8", "Task Mgr", "activity", "2x1", "task_manager", "", (4, 2)),
                 ],
             }],
         },
@@ -204,13 +203,9 @@ pub struct PcSettings {
     pub media_source_mode: String, // "auto" or app_id substring
     #[serde(default)]
     pub ignored_apps: Vec<String>,
-    #[serde(default = "default_true")]
-    pub discord_rpc_enabled: bool,
-    #[serde(default)]
-    pub discord_client_id: String,
     #[serde(default = "default_music_folders")]
     pub music_folders: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub usb_auto_bridge: bool,
     #[serde(default = "default_adb_path")]
     pub adb_path: String,
@@ -278,6 +273,8 @@ pub struct PcSettings {
     pub clock_depth_effect: bool,
     #[serde(default = "default_depth_threshold")]
     pub clock_depth_threshold: u8, // 10..90
+    #[serde(default)]
+    pub setup_completed: bool,
 }
 
 fn default_clock_opacity() -> u8 {
@@ -406,10 +403,8 @@ impl Default for PcSettings {
             share_song_info: true,
             media_source_mode: default_auto(),
             ignored_apps: Vec::new(),
-            discord_rpc_enabled: true,
-            discord_client_id: String::new(),
             music_folders: default_music_folders(),
-            usb_auto_bridge: false,
+            usb_auto_bridge: true,
             adb_path: default_adb_path(),
             on_connect_action: default_action_none(),
             on_disconnect_action: default_action_none(),
@@ -443,6 +438,7 @@ impl Default for PcSettings {
             clock_stretch_y: default_clock_scale(),
             clock_depth_effect: false,
             clock_depth_threshold: default_depth_threshold(),
+            setup_completed: false,
         }
     }
 }
@@ -494,25 +490,68 @@ pub fn set_windows_autostart(enabled: bool) {
 }
 
 /// Runs `adb reverse tcp:<port> tcp:<port>` silently to bridge USB-connected Android devices.
-pub fn run_adb_reverse(adb_path: &str, port: u16) -> Result<String, String> {
-    let bin = if adb_path.trim().is_empty() {
-        "adb"
+/// Resolves adb.exe automatically from explicit setting, bundled app folder, Android SDK, or PATH.
+pub fn resolve_adb_binary(adb_path: &str) -> String {
+    let trimmed = adb_path.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("adb") && !trimmed.eq_ignore_ascii_case("adb.exe") {
+        let p = PathBuf::from(trimmed);
+        if p.exists() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for candidate in [
+                dir.join("bundle-resources").join("adb").join("adb.exe"),
+                dir.join("resources").join("adb").join("adb.exe"),
+                dir.join("adb.exe"),
+                dir.join("platform-tools").join("adb.exe"),
+                dir.join("resources").join("adb.exe"),
+            ] {
+                if candidate.exists() {
+                    return candidate.to_string_lossy().to_string();
+                }
+            }
+        }
+    }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        let sdk_adb = PathBuf::from(local_app)
+            .join("Android")
+            .join("Sdk")
+            .join("platform-tools")
+            .join("adb.exe");
+        if sdk_adb.exists() {
+            return sdk_adb.to_string_lossy().to_string();
+        }
+    }
+    let common_adb = PathBuf::from(r"C:\platform-tools\adb.exe");
+    if common_adb.exists() {
+        return common_adb.to_string_lossy().to_string();
+    }
+    if !trimmed.is_empty() {
+        trimmed.to_string()
     } else {
-        adb_path.trim()
-    };
+        "adb".to_string()
+    }
+}
+
+pub fn run_adb_reverse(adb_path: &str, port: u16) -> Result<String, String> {
+    let bin = resolve_adb_binary(adb_path);
     let spec = format!("tcp:{port}");
-    let out = Command::new(bin)
+    let out = Command::new(&bin)
         .args(["reverse", &spec, &spec])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("Could not run '{bin}': {e}"))?;
+        .map_err(|_| {
+            "ADB not found — install Android Platform Tools or place adb.exe next to Solenne".to_string()
+        })?;
 
     if out.status.success() {
         Ok(format!("USB bridged (tcp:{port})"))
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if err.is_empty() {
-            Err("No USB Android device detected (check USB debugging)".into())
+        if err.is_empty() || err.to_lowercase().contains("no devices") || err.to_lowercase().contains("not found") {
+            Err("No USB Android device detected — connect cable & enable USB debugging".into())
         } else {
             Err(err)
         }
@@ -540,6 +579,29 @@ pub fn check_windows_firewall(port: u16) -> String {
     }
 }
 
+/// Prompts UAC to add an inbound Windows Firewall allow rule for Solenne on Private/Domain networks.
+pub fn add_windows_firewall_rule(port: u16) -> Result<String, String> {
+    let existing = check_windows_firewall(port);
+    if existing.starts_with("Allowed") {
+        return Ok(existing);
+    }
+    let ps_cmd = format!(
+        "Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall','firewall','add','rule','name=\"Solenne PC Companion\"','dir=in','action=allow','protocol=TCP','localport={port}','profile=private,domain' -Verb RunAs -Wait"
+    );
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Could not launch Firewall prompt: {e}"))?;
+
+    let updated = check_windows_firewall(port);
+    if updated.starts_with("Allowed") {
+        Ok(updated)
+    } else {
+        Err(format!("Port {port} rule not added (UAC prompt may have been cancelled)"))
+    }
+}
+
 /// Opens %LOCALAPPDATA%\Solenne in Windows Explorer.
 pub fn open_data_folder() {
     let dir = SecurityState::data_dir();
@@ -560,12 +622,7 @@ pub fn open_windows_app(target: &str) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("Failed to launch Store/Start app '{clean}': {e}"));
     }
-    Command::new("cmd")
-        .args(["/C", "start", "", clean])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to launch '{clean}': {e}"))
+    shell_execute_open(clean).map_err(|e| format!("Failed to launch '{clean}': {e}"))
 }
 
 /// Launches a fresh window/instance of an app (used on Deck long-press).
@@ -608,12 +665,7 @@ pub fn open_windows_file(path: &str) -> Result<(), String> {
     if clean.is_empty() {
         return Err("No file path configured".into());
     }
-    Command::new("cmd")
-        .args(["/C", "start", "", clean])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to open file '{clean}': {e}"))
+    shell_execute_open(clean).map_err(|e| format!("Failed to open file '{clean}': {e}"))
 }
 
 /// Opens a folder path in Windows Explorer.
@@ -649,18 +701,8 @@ fn has_uri_scheme(s: &str) -> bool {
     !(!port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Opens a website URL or Windows URI scheme (`ms-settings:*`, `spotify:*`, etc.) via native ShellExecuteW.
-pub fn open_windows_url(raw_url: &str) -> Result<(), String> {
-    let clean = raw_url.trim();
-    if clean.is_empty() {
-        return Err("No website URL configured".into());
-    }
-    let url = if has_uri_scheme(clean) {
-        clean.to_string()
-    } else {
-        format!("https://{clean}")
-    };
-
+/// Opens a file, app, or URL directly via Win32 ShellExecuteW (safe against cmd.exe metacharacters like `&` or `|`).
+fn shell_execute_open(target: &str) -> Result<(), String> {
     #[link(name = "shell32")]
     extern "system" {
         fn ShellExecuteW(
@@ -674,21 +716,35 @@ pub fn open_windows_url(raw_url: &str) -> Result<(), String> {
     }
 
     let op_wide: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-    let url_wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    let target_wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let res = unsafe {
         ShellExecuteW(
             0,
             op_wide.as_ptr(),
-            url_wide.as_ptr(),
+            target_wide.as_ptr(),
             std::ptr::null(),
             std::ptr::null(),
             1, // SW_SHOWNORMAL
         )
     };
     if res <= 32 {
-        return Err(format!("Failed to open '{url}' (ShellExecuteW code {res})"));
+        return Err(format!("ShellExecuteW code {res}"));
     }
     Ok(())
+}
+
+/// Opens a website URL or Windows URI scheme (`ms-settings:*`, `spotify:*`, etc.) via native ShellExecuteW.
+pub fn open_windows_url(raw_url: &str) -> Result<(), String> {
+    let clean = raw_url.trim();
+    if clean.is_empty() {
+        return Err("No website URL configured".into());
+    }
+    let url = if has_uri_scheme(clean) {
+        clean.to_string()
+    } else {
+        format!("https://{clean}")
+    };
+    shell_execute_open(&url).map_err(|e| format!("Failed to open '{url}' ({e})"))
 }
 
 /// Runs a user-defined custom Windows shell / PowerShell / CLI command silently.

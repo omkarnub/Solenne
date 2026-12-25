@@ -141,8 +141,6 @@
   const iconMicMuted = document.getElementById("iconMicMuted");
 
   // Home 3-pill strip refs
-  const btnHomeDiscord = document.getElementById("btnHomeDiscord");
-  const homeDiscordVal = document.getElementById("homeDiscordVal");
   const btnHomeLyrics = document.getElementById("btnHomeLyrics");
   const homeLyricsVal = document.getElementById("homeLyricsVal");
   const btnHomeSleep = document.getElementById("btnHomeSleep");
@@ -179,11 +177,6 @@
   const inputIgnoreApp = document.getElementById("inputIgnoreApp");
   const btnAddIgnoreApp = document.getElementById("btnAddIgnoreApp");
   const toggleShareSongInfo = document.getElementById("toggleShareSongInfo");
-  const discordStatusPill = document.getElementById("discordStatusPill");
-  const toggleDiscord = document.getElementById("toggleDiscord");
-  const discordPreviewText = document.getElementById("discordPreviewText");
-  const inputDiscordId = document.getElementById("inputDiscordId");
-  const btnSaveDiscordId = document.getElementById("btnSaveDiscordId");
   const lyricsSourcePill = document.getElementById("lyricsSourcePill");
   const localLyricsCountPill = document.getElementById("localLyricsCountPill");
   const btnRescanLyrics = document.getElementById("btnRescanLyrics");
@@ -317,13 +310,62 @@
     restart: "Restart",
   };
 
+  const settingsTabBtns = document.querySelectorAll("[data-settings-tab]");
+  const sidebarSettingsSubmenu = document.getElementById("sidebarSettingsSubmenu");
+  const sidebarSettingsTabBtns = document.querySelectorAll("[data-sidebar-settings-tab]");
+  const settingsPanels = document.querySelectorAll(".settings-panel");
+
+  function switchSettingsTab(subTab) {
+    const clean = ["appearance", "general", "connection", "updates"].includes(subTab)
+      ? subTab
+      : "appearance";
+    settingsTabBtns.forEach((btn) => {
+      const isAct = btn.dataset.settingsTab === clean;
+      btn.classList.toggle("active", isAct);
+      btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+    sidebarSettingsTabBtns.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.sidebarSettingsTab === clean);
+    });
+    settingsPanels.forEach((p) => {
+      p.classList.toggle("active", p.id === `settings-panel-${clean}`);
+    });
+  }
+
+  settingsTabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => switchSettingsTab(btn.dataset.settingsTab));
+  });
+  sidebarSettingsTabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      navigateTo("settings");
+      switchSettingsTab(btn.dataset.sidebarSettingsTab);
+    });
+  });
+
   function navigateTo(viewId) {
+    const legacySettingsMap = {
+      appearance: "appearance",
+      shortcuts: "general",
+      logs: "updates",
+      updates: "updates",
+    };
+    let targetView = viewId;
+    if (legacySettingsMap[viewId]) {
+      targetView = "settings";
+      switchSettingsTab(legacySettingsMap[viewId]);
+    }
     navButtons.forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.nav === viewId);
+      btn.classList.toggle("active", btn.dataset.nav === targetView);
     });
     views.forEach((v) => {
-      v.classList.toggle("active", v.id === `view-${viewId}`);
+      v.classList.toggle("active", v.id === `view-${targetView}`);
     });
+    if (sidebarSettingsSubmenu) {
+      sidebarSettingsSubmenu.classList.remove("hidden");
+      if (targetView !== "settings") {
+        sidebarSettingsTabBtns.forEach((b) => b.classList.remove("active"));
+      }
+    }
   }
 
   function showBackupFeedback(msg) {
@@ -337,9 +379,10 @@
   }
 
   function applyGlassTintDom(tint) {
-    const t = Math.max(0, Math.min(100, Number(tint ?? 35)));
-    const shellAlpha = (0.08 + (t / 100) * 0.64).toFixed(3);
-    const sideAlpha = (0.05 + (t / 100) * 0.42).toFixed(3);
+    const t = Math.max(0, Math.min(100, Number(tint ?? 20)));
+    // Pure crystal-clear glass at 0% (0.00), gently increasing neutral frost readability up to 0.30 (no white washout)
+    const shellAlpha = ((t / 100) * 0.30).toFixed(3);
+    const sideAlpha = (0.03 + (t / 100) * 0.24).toFixed(3);
     document.documentElement.style.setProperty("--glass-alpha", shellAlpha);
     document.documentElement.style.setProperty("--glass-sidebar-alpha", sideAlpha);
     if (!isDraggingTint && glassTintSlider) {
@@ -365,11 +408,9 @@
       : "blurred_glass";
   }
 
-  function applyAccentDom(accent) {
-    const clean = ACCENT_LABELS[accent] ? accent : "cream";
-    document.documentElement.setAttribute("data-accent", clean);
-    accentDots.forEach((d) => d.classList.toggle("active", d.dataset.accent === clean));
-    if (accentNamePill) accentNamePill.textContent = ACCENT_LABELS[clean];
+  function applyAccentDom(_accent) {
+    document.documentElement.setAttribute("data-accent", "cream");
+    if (accentNamePill) accentNamePill.textContent = "Monochrome";
   }
 
   function applyThemeDom(mode, glassTint, accent) {
@@ -380,7 +421,7 @@
     document.documentElement.setAttribute("data-theme", effective);
     themeCards.forEach((c) => c.classList.toggle("active", c.dataset.themeCard === raw));
     if (btnThemeSystem) {
-      btnThemeSystem.textContent = raw === "system" ? "Following System ✓" : "Use System";
+      btnThemeSystem.textContent = raw === "system" ? "Following System" : "Use System";
     }
     if (glassTintCard) {
       glassTintCard.classList.toggle("hidden", raw !== "blurred_glass");
@@ -618,6 +659,7 @@
   function renderState(state) {
     if (!state) return;
     currentState = state;
+    if (window.SolenneSetupWizard) window.SolenneSetupWizard.sync(state);
     const s = state.settings || {};
 
     applyThemeDom(s.theme_mode || "blurred_glass", s.glass_tint ?? 35, s.accent_color || "cream");
@@ -639,22 +681,52 @@
 
     homeConnBadge.classList.toggle("online", isOnline);
     btnHomePair.classList.toggle("hidden", isOnline);
+    const dockSvgWrap = document.getElementById("dockedPhoneIllustration");
+    const discPhoneIcon = document.getElementById("disconnectedPhoneIcon");
+    const dockStatsRow = document.getElementById("homePhoneStatsRow");
+    const dockSvgTime = document.getElementById("dockSvgTime");
+    const dockSvgSub = document.getElementById("dockSvgSub");
+    const statTransport = document.getElementById("homeStatTransport");
+    const statProfile = document.getElementById("homeStatProfile");
+    const statBattery = document.getElementById("homeStatBattery");
+
+    if (dockSvgWrap) dockSvgWrap.classList.toggle("hidden", !isOnline);
+    if (discPhoneIcon) discPhoneIcon.classList.toggle("hidden", isOnline);
+    if (dockStatsRow) dockStatsRow.classList.toggle("hidden", !isOnline);
+
     if (isOnline) {
-      homePhoneName.textContent = first.name || "Device Connected";
-      homeConnBadge.textContent = `Connected · ${first.connection_type || "Wi-Fi"}`;
-      homePhoneIp.textContent = first.ip;
-      homePhoneBattery.textContent =
+      const connLabel = first.connection_type || "Wi-Fi";
+      const battStr =
         first.battery_pct != null
-          ? `Battery ${first.battery_pct}%${first.battery_charging ? " · Charging" : ""}`
-          : "Active session";
+          ? `${first.battery_pct}%${first.battery_charging ? " · Charging" : ""}`
+          : "—";
+      homePhoneName.textContent = first.name || "Device Connected";
+      homeConnBadge.textContent = state.sharing_paused ? "Paused" : `Live · ${connLabel}`;
+      homePhoneIp.textContent = first.ip || "Local session";
+      homePhoneBattery.textContent = `Battery ${battStr}`;
+      if (statTransport) statTransport.textContent = `${connLabel} · TLS`;
+      if (statProfile) statProfile.textContent = `Profile: ${s.active_profile || "Music"}`;
+      if (statBattery) statBattery.textContent = `Battery ${battStr}`;
+      if (dockSvgTime) {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        dockSvgTime.textContent = `${hh}:${mm}`;
+      }
+      if (dockSvgSub) {
+        dockSvgSub.textContent = state.sharing_paused ? "PAUSED" : connLabel.toUpperCase();
+      }
     } else {
       homePhoneName.textContent = "No device connected";
       homeConnBadge.textContent = "Disconnected";
-      homePhoneIp.textContent = "Open Solenne on your phone or pair a device";
+      homePhoneIp.textContent = "Open Solenne on your phone or connect a device";
       homePhoneBattery.textContent = "Battery —";
     }
 
-    btnHomePause.textContent = state.sharing_paused ? "Resume Sharing" : "Pause Sharing";
+    btnHomePause.classList.toggle("hidden", !isOnline);
+    btnHomePause.textContent = state.sharing_paused ? "Resume" : "Pause";
+    btnHomePause.classList.toggle("primary-btn", Boolean(state.sharing_paused));
+    btnHomePause.classList.toggle("secondary-btn", !state.sharing_paused);
 
     // 2. Active Profile (Dynamic Home Sync + Deck Render)
     const profiles = Array.isArray(s.deck_profiles) && s.deck_profiles.length > 0
@@ -722,17 +794,7 @@
     }
     renderScrubber();
 
-    // 4. Home 3-Pill Status Strip
-    const rpcOn = Boolean(s.discord_rpc_enabled);
-    const rpcStatus = state.discord_status || "Off";
-    btnHomeDiscord.classList.toggle("active", rpcOn);
-    homeDiscordVal.textContent =
-      rpcStatus === "Live on Discord"
-        ? "Live"
-        : rpcStatus === "Add Discord App ID"
-          ? "Set ID"
-          : rpcStatus;
-
+    // 4. Home Status Strip
     const lyrSrc = state.lyrics_source || "Idle";
     homeLyricsVal.textContent = lyrSrc;
     lyricsSourcePill.textContent = lyrSrc;
@@ -959,22 +1021,6 @@
     // Privacy toggle
     toggleShareSongInfo.checked = s.share_song_info !== false;
 
-    // Discord RPC + Preview
-    discordStatusPill.textContent = rpcStatus;
-    toggleDiscord.checked = rpcOn;
-    if (document.activeElement !== inputDiscordId) {
-      inputDiscordId.value = s.discord_client_id || "";
-    }
-    if (!rpcOn) {
-      discordPreviewText.textContent = "Disabled";
-    } else if (s.share_song_info === false) {
-      discordPreviewText.textContent = "Hidden (Share song info is off)";
-    } else if (tr && isPlaying) {
-      discordPreviewText.textContent = `Listening to ${tr.title || "Untitled"} — by ${tr.artist || tr.album || "Unknown artist"}`;
-    } else {
-      discordPreviewText.textContent = "Idle · waiting for playback";
-    }
-
     // Local Lyrics Folder Manager
     localLyricsCountPill.textContent = `${Number(state.local_index_count || 0)} files`;
     const folders = s.music_folders || [];
@@ -1099,6 +1145,10 @@
   });
 
   async function triggerPairAndOpenDevices() {
+    if (window.SolenneSetupWizard) {
+      window.SolenneSetupWizard.open("mode");
+      return;
+    }
     navigateTo("devices");
     if (!invoke) return;
     const next = await invoke("generate_pair_code");
@@ -1108,10 +1158,6 @@
   btnDevicesPair.addEventListener("click", triggerPairAndOpenDevices);
 
   // Home 3-pill strip handlers
-  btnHomeDiscord.addEventListener("click", () => {
-    if (!currentState) return;
-    saveSettingsPatch({ discord_rpc_enabled: !currentState.settings?.discord_rpc_enabled });
-  });
   btnHomeLyrics.addEventListener("click", () => navigateTo("music"));
   btnHomeSleep.addEventListener("click", async () => {
     if (!invoke) return;
@@ -1223,12 +1269,6 @@
     saveSettingsPatch({ share_song_info: toggleShareSongInfo.checked }),
   );
 
-  toggleDiscord.addEventListener("change", () =>
-    saveSettingsPatch({ discord_rpc_enabled: toggleDiscord.checked }),
-  );
-  btnSaveDiscordId.addEventListener("click", () =>
-    saveSettingsPatch({ discord_client_id: inputDiscordId.value.trim() }),
-  );
 
   btnRescanLyrics.addEventListener("click", async () => {
     if (!invoke) return;
@@ -1381,7 +1421,7 @@
     if (act === "open_app") {
       deckEditTargetRow.classList.remove("hidden");
       deckEditTargetLabel.textContent = "App Path or Command";
-      deckEditTarget.placeholder = "e.g. wt.exe, notepad.exe or C:\Path\App.exe";
+      deckEditTarget.placeholder = "e.g. wt.exe, notepad.exe or C:\\Path\\App.exe";
     } else if (act === "open_website") {
       deckEditTargetRow.classList.remove("hidden");
       deckEditTargetLabel.textContent = "Website URL";
@@ -1393,7 +1433,7 @@
     } else if (act === "custom_command") {
       deckEditTargetRow.classList.remove("hidden");
       deckEditTargetLabel.textContent = "Custom Shell / PowerShell Command";
-      deckEditTarget.placeholder = "e.g. code C:\\Terminal\\Solenne or powershell -Command ...";
+      deckEditTarget.placeholder = "e.g. wt.exe -d . or powershell -Command ...";
     } else if (act === "custom_webhook") {
       deckEditTargetRow.classList.remove("hidden");
       deckEditTargetLabel.textContent = "Webhook URL (POST default, or prefix with GET )";
@@ -1645,7 +1685,7 @@
       editBtn.type = "button";
       editBtn.className = "tile-mini-btn";
       editBtn.title = "Edit";
-      editBtn.textContent = "✎";
+      editBtn.textContent = "Edit";
       editBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         openDeckEditor(btn);
@@ -2453,6 +2493,176 @@
     renderLiveClock();
   }, 250);
 
+  // Sidebar footer quick actions & GitHub Release Update Checker
+  const btnSidebarVersion = document.getElementById("btnSidebarVersion");
+  const sidebarUpdateDot = document.getElementById("sidebarUpdateDot");
+  const sidebarVerText = document.getElementById("sidebarVerText");
+  const btnSidebarUpdate = document.getElementById("btnSidebarUpdate");
+  const btnSidebarExit = document.getElementById("btnSidebarExit");
+  const btnCheckUpdate = document.getElementById("btnCheckUpdate");
+  const btnInstallUpdate = document.getElementById("btnInstallUpdate");
+  const btnOpenRelease = document.getElementById("btnOpenRelease");
+  const updateStatusText = document.getElementById("updateStatusText");
+  const updateVersionPill = document.getElementById("updateVersionPill");
+  const updateNotesBox = document.getElementById("updateNotesBox");
+  const updateProgressWrap = document.getElementById("updateProgressWrap");
+  const updateProgressFill = document.getElementById("updateProgressFill");
+  const updateProgressLabel = document.getElementById("updateProgressLabel");
+  const updateProgressPct = document.getElementById("updateProgressPct");
+  let latestReleaseUrl = "";
+  let latestDownloadUrl = "";
+  let latestVersionStr = "";
+
+  if (btnSidebarVersion) {
+    btnSidebarVersion.addEventListener("click", () => {
+      navigateTo("settings");
+      switchSettingsTab("updates");
+    });
+  }
+
+  if (btnSidebarUpdate) {
+    btnSidebarUpdate.addEventListener("click", async () => {
+      btnSidebarUpdate.classList.add("spinning");
+      try {
+        await runUpdateCheck(false, true);
+      } finally {
+        btnSidebarUpdate.classList.remove("spinning");
+      }
+    });
+  }
+
+  if (btnSidebarExit) {
+    btnSidebarExit.addEventListener("click", () => {
+      openConfirmModal(
+        "Exit Solenne?",
+        "This will close Solenne completely, including the background tray daemon and phone sync.",
+        () => {
+          if (invoke) invoke("quit_app").catch(() => {});
+        },
+      );
+    });
+  }
+
+  async function runUpdateCheck(silent = false, notifyToast = false) {
+    if (!invoke) return;
+    if (!silent && btnCheckUpdate) {
+      btnCheckUpdate.disabled = true;
+      btnCheckUpdate.textContent = "Checking...";
+    }
+    if (!silent && updateStatusText) {
+      updateStatusText.textContent = "Checking GitHub Releases (omkarnub/Solenne)...";
+    }
+    try {
+      const info = await invoke("check_pc_update");
+      if (sidebarVerText && info?.current_version) {
+        sidebarVerText.textContent = `v${info.current_version}`;
+      }
+      if (updateVersionPill && info?.current_version) {
+        updateVersionPill.textContent = info.update_available
+          ? `v${info.current_version} → v${info.latest_version}`
+          : `v${info.current_version}`;
+      }
+      if (sidebarUpdateDot) {
+        sidebarUpdateDot.classList.toggle("hidden", !info?.update_available);
+      }
+      if (info?.update_available) {
+        latestReleaseUrl = info.release_url || "https://github.com/omkarnub/Solenne/releases";
+        latestDownloadUrl = info.download_url || "";
+        latestVersionStr = info.latest_version || "";
+        if (updateStatusText) {
+          updateStatusText.textContent = `Update available: v${info.latest_version}`;
+        }
+        if (notifyToast) {
+          showAppToast(`Update available: v${info.latest_version}`);
+        }
+        if (btnInstallUpdate) {
+          btnInstallUpdate.classList.toggle("hidden", !latestDownloadUrl);
+        }
+        if (btnOpenRelease) btnOpenRelease.classList.remove("hidden");
+        if (updateNotesBox && info.release_notes) {
+          updateNotesBox.textContent = info.release_notes;
+          updateNotesBox.classList.remove("hidden");
+        }
+      } else {
+        latestDownloadUrl = "";
+        latestVersionStr = "";
+        if (updateStatusText) {
+          updateStatusText.textContent = `You're up to date (v${info?.current_version || "1.0.0"}).`;
+        }
+        if (notifyToast) {
+          showAppToast(`Up to date · v${info?.current_version || "1.0.0"}`);
+        }
+        if (btnInstallUpdate) btnInstallUpdate.classList.add("hidden");
+        if (btnOpenRelease) btnOpenRelease.classList.add("hidden");
+        if (updateNotesBox) updateNotesBox.classList.add("hidden");
+      }
+    } catch (err) {
+      if (!silent && updateStatusText) {
+        updateStatusText.textContent = `Could not check for updates (${err})`;
+      }
+      if (notifyToast) {
+        showAppToast("Could not reach GitHub Releases");
+      }
+    } finally {
+      if (!silent && btnCheckUpdate) {
+        btnCheckUpdate.disabled = false;
+        btnCheckUpdate.textContent = "Check for Updates";
+      }
+    }
+  }
+
+  if (btnCheckUpdate) {
+    btnCheckUpdate.addEventListener("click", () => runUpdateCheck(false));
+  }
+  if (btnInstallUpdate) {
+    btnInstallUpdate.addEventListener("click", async () => {
+      if (!invoke || !latestDownloadUrl) return;
+      btnInstallUpdate.disabled = true;
+      btnInstallUpdate.textContent = "Downloading...";
+      if (updateProgressWrap) updateProgressWrap.classList.remove("hidden");
+      if (updateProgressFill) updateProgressFill.style.width = "0%";
+      if (updateProgressPct) updateProgressPct.textContent = "0%";
+      if (updateProgressLabel) updateProgressLabel.textContent = `Downloading Solenne v${latestVersionStr}...`;
+      try {
+        await invoke("download_and_install_pc_update", {
+          downloadUrl: latestDownloadUrl,
+          version: latestVersionStr || "latest",
+        });
+        if (updateProgressLabel) updateProgressLabel.textContent = "Launching installer...";
+        showAppToast("Launching installer...");
+      } catch (err) {
+        btnInstallUpdate.disabled = false;
+        btnInstallUpdate.textContent = "Download & Install";
+        if (updateProgressLabel) updateProgressLabel.textContent = `Install failed: ${err}`;
+        showAppToast("Update download failed");
+      }
+    });
+  }
+
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event.listen("update_download_progress", (ev) => {
+      const p = ev?.payload;
+      if (!p) return;
+      const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+      if (updateProgressWrap) updateProgressWrap.classList.remove("hidden");
+      if (updateProgressFill) updateProgressFill.style.width = `${pct}%`;
+      if (updateProgressPct) updateProgressPct.textContent = `${pct}%`;
+      if (updateProgressLabel && p.total > 0) {
+        const mbDone = (p.downloaded / (1024 * 1024)).toFixed(1);
+        const mbTot = (p.total / (1024 * 1024)).toFixed(1);
+        updateProgressLabel.textContent = `Downloading v${latestVersionStr} (${mbDone} / ${mbTot} MB)`;
+      }
+    });
+  }
+
+  if (btnOpenRelease) {
+    btnOpenRelease.addEventListener("click", () => {
+      if (invoke && latestReleaseUrl) {
+        invoke("open_external_url", { url: latestReleaseUrl }).catch(() => {});
+      }
+    });
+  }
+
   // Boot
   async function init() {
     if (!invoke) return;
@@ -2596,7 +2806,7 @@ document.getElementById("btnOpenFaceStudio")?.addEventListener("click", () => {
       wrap.className = "face-thumb-wrap";
       const chk = document.createElement("span");
       chk.className = "face-check";
-      chk.textContent = "✓";
+      chk.textContent = "On";
       wrap.appendChild(chk);
       if (isCustom) {
         const delBtn = document.createElement("span");

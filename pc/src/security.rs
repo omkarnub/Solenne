@@ -191,7 +191,7 @@ impl SecurityState {
                 last_connected_ms: *self.last_connected.get(tok).unwrap_or(&0),
             })
             .collect();
-        list.sort_by(|a, b| b.last_connected_ms.cmp(&a.last_connected_ms));
+        list.sort_by_key(|a| std::cmp::Reverse(a.last_connected_ms));
         list
     }
 

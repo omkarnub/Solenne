@@ -18,7 +18,6 @@ pub struct ObsSnapshot {
     pub recording_ms: u64,
     pub streaming: bool,
     pub current_scene: String,
-    pub scenes: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -64,7 +63,6 @@ pub fn snapshot() -> ObsSnapshot {
             recording_ms: rec_ms,
             streaming: g.streaming,
             current_scene: g.current_scene.clone(),
-            scenes: g.scenes.clone(),
         }
     } else {
         ObsSnapshot::default()

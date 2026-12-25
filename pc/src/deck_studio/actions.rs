@@ -493,9 +493,12 @@ pub fn execute_button(
                 }
             }
             "calculator" => {
-                if new_window {
-                    open_windows_app("calc.exe")?;
-                } else if !crate::system_telemetry::smart_toggle_app_window("CalculatorApp.exe", "Calculator") {
+                if new_window
+                    || !crate::system_telemetry::smart_toggle_app_window(
+                        "CalculatorApp.exe",
+                        "Calculator",
+                    )
+                {
                     open_windows_app("calc.exe")?;
                 }
             }

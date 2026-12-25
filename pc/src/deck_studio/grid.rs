@@ -13,10 +13,6 @@ pub fn make_uid(prefix: &str) -> String {
     format!("{prefix}-{:x}-{:x}", nanos & 0xFFFF_FFFF, r & 0xFFFF)
 }
 
-pub fn is_slider_action(action: &str) -> bool {
-    matches!(action, "widget_brightness" | "widget_volume")
-}
-
 pub fn parse_size(size: &str) -> (i32, i32) {
     let lower = size.trim().to_lowercase();
     if let Some((a, b)) = lower.split_once('x') {

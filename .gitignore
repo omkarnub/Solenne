@@ -14,4 +14,10 @@ face-studio/assets/fonts/
 pc/frontend/face-studio/
 android/app/src/main/assets/face-viewer/
 pc/frontend/fonts/user/
-
+android/keystore.properties
+*.apk
+*.aab
+*.zip
+*.exe
+pc/bundle-resources/*
+!pc/bundle-resources/.gitkeep

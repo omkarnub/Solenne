@@ -457,7 +457,7 @@ pub fn spawn_audio_thread(
 
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let clsid = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C457_9291_692E);
+        let clsid = GUID::from_u128(0xBCDE_0395_E52F_467C_8E3D_C457_9291_692E);
         let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&clsid, None, CLSCTX_ALL) {
             Ok(e) => e,
             Err(e) => {

@@ -22,10 +22,10 @@ const TAB_CLOSE_GRACE: Duration = Duration::from_millis(1800);
 
 #[derive(Debug)]
 pub enum MediaEvent {
-    SessionsChanged,
-    MediaChanged,
-    PlaybackChanged,
-    TimelineChanged,
+    Sessions,
+    Media,
+    Playback,
+    Timeline,
 }
 
 #[derive(Debug)]
@@ -86,21 +86,21 @@ impl ActiveSession {
     ) -> windows::core::Result<Self> {
         let tx_m = tx.clone();
         let media_token = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx_m.send(MediaEvent::MediaChanged);
+            let _ = tx_m.send(MediaEvent::Media);
             Ok(())
         }))?;
 
         let tx_p = tx.clone();
         let playback_token =
             session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_p.send(MediaEvent::PlaybackChanged);
+                let _ = tx_p.send(MediaEvent::Playback);
                 Ok(())
             }))?;
 
         let tx_t = tx.clone();
         let timeline_token =
             session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_t.send(MediaEvent::TimelineChanged);
+                let _ = tx_t.send(MediaEvent::Timeline);
                 Ok(())
             }))?;
 
@@ -806,13 +806,13 @@ pub async fn run_media_loop(
 
     let tx_s = tx.clone();
     let _s_tok = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = tx_s.send(MediaEvent::SessionsChanged);
+        let _ = tx_s.send(MediaEvent::Sessions);
         Ok(())
     }))?;
 
     let tx_c = tx.clone();
     let _c_tok = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = tx_c.send(MediaEvent::SessionsChanged);
+        let _ = tx_c.send(MediaEvent::Sessions);
         Ok(())
     }))?;
 
@@ -895,7 +895,7 @@ pub async fn run_media_loop(
                     }
                 } else {
                     // Session appears closed or missing -> check if another live session exists
-                    let best = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()).filter(|s| is_session_alive(s));
+                    let best = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()).filter(is_session_alive);
                     if let Some(session) = best {
                         let same = active.as_ref().map(|c| c.session == session).unwrap_or(false);
                         if !same {
@@ -934,7 +934,7 @@ pub async fn run_media_loop(
             }
             Some(evt) = rx.recv() => {
                 match evt {
-                    MediaEvent::SessionsChanged => {
+                    MediaEvent::Sessions => {
                         let next = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default());
                         let same_session = match (&active, &next) {
                             (Some(cur), Some(n)) => cur.session == *n,
@@ -973,7 +973,7 @@ pub async fn run_media_loop(
                             closing_since.get_or_insert_with(Instant::now);
                         }
                     }
-                    MediaEvent::MediaChanged => {
+                    MediaEvent::Media => {
                         // NEVER detach `active` here — Brave briefly emits empty props during Next/Prev/Seek!
                         if let Some(ref cur) = active {
                             let _ = publish_session_state(
@@ -986,7 +986,7 @@ pub async fn run_media_loop(
                             ).await;
                         }
                     }
-                    MediaEvent::PlaybackChanged | MediaEvent::TimelineChanged => {
+                    MediaEvent::Playback | MediaEvent::Timeline => {
                         // NEVER detach `active` here — Brave briefly emits Stopped during Next/Prev/Seek!
                         if let Some(ref cur) = active {
                             match build_playback_msg(&cur.session) {
@@ -1039,7 +1039,7 @@ pub async fn run_media_loop(
                     }
                 }
                 if matches!(cmd, MediaCommand::RefreshFilter) {
-                    let _ = tx.send(MediaEvent::SessionsChanged);
+                    let _ = tx.send(MediaEvent::Sessions);
                     continue;
                 }
                 // If active was dropped earlier, try re-acquiring before executing command

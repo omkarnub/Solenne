@@ -1,6 +1,6 @@
 [package]
 name = "solenne-pc"
-version = "0.7.9"
+version = "1.0.0"
 edition = "2021"
 
 [build-dependencies]
@@ -8,8 +8,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
 window-vibrancy = "0.5"
-discord-rich-presence = "0.2"
 ureq = { version = "2", features = ["json"] }
 lofty = "0.22"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
@@ -49,3 +49,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

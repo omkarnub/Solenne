@@ -457,17 +457,17 @@ impl FullTelemetryCollector {
 
 fn query_recycle_bin_stats() -> (u64, u64) {
     #[repr(C)]
-    struct SHQUERYRBINFO {
+    struct ShQueryRbInfo {
         cb_size: u32,
         i64_size: i64,
         i64_num_items: i64,
     }
     #[link(name = "shell32")]
     extern "system" {
-        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_info: *mut SHQUERYRBINFO) -> i32;
+        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_info: *mut ShQueryRbInfo) -> i32;
     }
-    let mut info = SHQUERYRBINFO {
-        cb_size: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+    let mut info = ShQueryRbInfo {
+        cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
         i64_size: 0,
         i64_num_items: 0,
     };
@@ -753,10 +753,12 @@ pub fn smart_toggle_app_window(target: &str, label: &str) -> bool {
         if !target_stem.is_empty() && !proc_norm.is_empty() && proc_norm == target_stem {
             return true;
         }
-        if !label_norm.is_empty() && !proc_norm.is_empty() {
-            if proc_norm == label_norm || (label_norm.len() >= 4 && proc_norm.contains(&label_norm)) {
-                return true;
-            }
+        if !label_norm.is_empty()
+            && !proc_norm.is_empty()
+            && (proc_norm == label_norm
+                || (label_norm.len() >= 4 && proc_norm.contains(&label_norm)))
+        {
+            return true;
         }
         if !label_first_word.is_empty() && !proc_norm.is_empty() && proc_norm == label_first_word {
             return true;
