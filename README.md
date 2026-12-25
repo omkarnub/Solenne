@@ -40,7 +40,9 @@ No cloud accounts, no subscriptions, no background bloat.
 <br />
 
 <div align="center">
-  <img src="docs/media/showcase/hero-ecosystem.png" width="100%" alt="Solenne Windows 11 companion paired with Android landscape desk dock" />
+  <img src="docs/media/showcase/hero-ecosystem.png" width="100%" alt="Windows 11 desktop paired with Solenne Android landscape desk dock" />
+  <br />
+  <sub><em>Your Windows 11 desktop stays clean and distraction-free while Solenne runs silently in the tray and drives your desk dock.</em></sub>
 </div>
 
 <br />
@@ -72,6 +74,18 @@ No cloud accounts, no subscriptions, no background bloat.
 <div align="center">
   <img src="docs/media/features-strip.svg" width="100%" alt="Core features: Ambient Desk Clock, Music and Synced Lyrics, Tactile Touch Deck, Live PC Telemetry, Featherweight Daemon, Built-In Studios" />
 </div>
+
+<br />
+
+### Complete Feature Breakdown
+
+| Area | Included Capabilities |
+| :--- | :--- |
+| **Ambient Desk Clock** | 38 curated presets &amp; live procedural HTML/WebGL shaders (Weather Sky, Topography, Ink Ridges, Orb, Gradient Waves &amp; 24h ambient scenes) &middot; live weather card (condition, temp, high/low, humidity, wind) &middot; Night Clock pure-black mode &amp; red-tint night mode &middot; pixel-shift burn-in protection &middot; poster mode &amp; auto-dimming &middot; auto-start on charge or PC connect &middot; Android Screen Saver support &middot; Lite Visuals battery-saver mode |
+| **Music &amp; Synced Lyrics** | 5 switchable layouts (**Dock**, **Split Lyrics**, **Pure Lyrics**, **Typography**, **MV**) &middot; Canvas bleed, Minimal, Vinyl &amp; Cassette cover styles &middot; optional animated artwork &middot; word- &amp; line-synced lyrics (`smooth`, `karaoke`, `character`, `sharp`) &middot; romanization (`off` / `below` / `replace`) &middot; tap-to-seek, focus spotlight, GPU blur on inactive lines &amp; beat pulse &middot; per-track sync offset (`&plusmn;2000ms`), custom `.ttf`/`.otf` fonts &amp; dynamic album colors &middot; local `.lrc` sidecar &amp; PC folder indexing &middot; **SponsorBlock** intro/skit/outro offset sync &middot; edge volume/brightness gestures, double-tap seek &amp; pause-when-muted |
+| **Touch Deck &amp; Extra Screens** | Customizable `8&times;3` grid (`1&times;1` to `4&times;1` / `2&times;2` tiles) &middot; multi-page layouts &amp; profiles (*Music*, *Study*, *Gaming*, custom) &middot; live Master Volume &amp; Brightness sliders &middot; media keys, mic mute, app launchers with active-state dots, websites, custom commands &amp; multi-step **macros** with delays &middot; optional Sleep / Restart / Shut Down actions with confirmation guards &middot; **Focus Suite** (Pomodoro presets `25/5`, `50/10` &amp; lap stopwatch) &middot; **Numpad** &middot; **PC Telemetry** (CPU, RAM, GPU, VRAM, network &amp; disk) |
+| **Windows PC Companion** | 3 monochrome themes (**Dark `#262626`**, **Creamy Light `#FAF6EE`**, **Clear Glass Acrylic** with adjustable clarity tint) &middot; Windows Media Control (SMTC) with source filter &amp; ignored-app list &middot; built-in **Deck Studio** (drag-and-drop editor, installed-app scanner, undo/redo) &middot; standalone **Face Studio** (5-step composer supporting images, GIF, MP4 &amp; HTML scenes) &middot; **OBS Studio** state &amp; control sync &middot; event-driven global hotkeys (`GetMessageW`) &middot; on-connect / on-disconnect automation hooks (switch profile, set volume, pause, mute, lock) &middot; native Win32 clipboard &amp; zero-flash tray boot |
+| **Connectivity &amp; Security** | Local-first only — zero cloud, zero accounts, zero telemetry &middot; encrypted TLS WebSocket (`wss://:9443`) with pinned certificate fingerprint &amp; paired token auth &middot; QR code &amp; 6-digit PIN pairing &middot; Wi-Fi auto-discovery (`mDNS`) &middot; **Auto-USB (ADB)** reverse-port bridge |
 
 <br />
 
