@@ -1003,7 +1003,11 @@ async fn handle_client(
                                         .unwrap_or(false)
                                     }
                                     "lock_pc" => {
-                                        let allowed = crate::pc_settings::PcSettings::load().deck_power_actions_enabled;
+                                        let allowed = tokio::task::spawn_blocking(|| {
+                                            crate::pc_settings::PcSettings::load().deck_power_actions_enabled
+                                        })
+                                        .await
+                                        .unwrap_or(false);
                                         if allowed {
                                             tokio::task::spawn_blocking(|| {
                                                 crate::deck_controls::handle_deck_system_command("lock_pc")
@@ -1186,8 +1190,26 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let msgs = tokio::task::spawn_blocking(|| {
+        use std::io::Read;
+        const MAX_FACES_DECK_BYTES: u64 = 64 * 1024 * 1024;
         let deck_path = SecurityState::data_dir().join("faces_deck.json");
-        let Ok(faces_json) = std::fs::read_to_string(&deck_path) else {
+        let Ok(file) = std::fs::File::open(&deck_path) else {
+            return Vec::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        if meta.len() > MAX_FACES_DECK_BYTES {
+            return Vec::new();
+        }
+        let mut buf = Vec::with_capacity(meta.len().min(1024 * 1024) as usize);
+        if file.take(MAX_FACES_DECK_BYTES + 1).read_to_end(&mut buf).is_err() {
+            return Vec::new();
+        }
+        if buf.len() as u64 > MAX_FACES_DECK_BYTES {
+            return Vec::new();
+        }
+        let Ok(faces_json) = String::from_utf8(buf) else {
             return Vec::new();
         };
         if !faces_json.trim().starts_with('[') {

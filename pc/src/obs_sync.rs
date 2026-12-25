@@ -165,8 +165,9 @@ pub fn spawn_obs_sync_task(mut client_active_rx: watch::Receiver<bool>) {
 
                         match op {
                             0 => {
-                                // If OBS requires authentication, skip silently so we don't spam failed auths.
+                                // Surface OBS authentication requirement instead of silently breaking.
                                 if d.get("authentication").is_some() {
+                                    eprintln!("[OBS] OBS WebSocket requires authentication; disable password auth to enable sync.");
                                     break;
                                 }
                                 let identify = json!({

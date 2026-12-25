@@ -132,10 +132,50 @@ internal object SolenneSecurityUtils {
         if (!"https".equals(uri.scheme, ignoreCase = true)) return false
         val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: return false
         if (uri.userInfo != null) return false
+        if (isBlockedLiteralIp(host)) return false
         if (allowedHostSuffixes.isEmpty()) return true
         return allowedHostSuffixes.any { suffix ->
             val clean = suffix.lowercase(Locale.ROOT)
             host == clean || host.endsWith(".$clean")
+        }
+    }
+
+    private fun isBlockedLiteralIp(host: String): Boolean {
+        val clean = host.trim('[', ']')
+        if (clean == "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local")) return true
+        val looksIp = clean.contains(':') || clean.all { it.isDigit() || it == '.' }
+        if (!looksIp) return false
+        val addr = runCatching { java.net.InetAddress.getByName(clean) }.getOrNull() ?: return true
+        return addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress ||
+            (addr is java.net.Inet6Address && (addr.address[0].toInt() and 0xfe) == 0xfc)
+    }
+
+    fun executeWithSafeRedirects(
+        client: okhttp3.OkHttpClient,
+        initialRequest: okhttp3.Request,
+        allowedHostSuffixes: Set<String>,
+        maxRedirects: Int = 3,
+    ): Response? {
+        var currentReq = initialRequest
+        var hops = 0
+        while (true) {
+            if (!isSafeHttpsUrl(currentReq.url.toString(), allowedHostSuffixes)) return null
+            val resp = client.newCall(currentReq).execute()
+            val code = resp.code
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val loc = resp.header("Location")
+                resp.close()
+                if (loc.isNullOrBlank() || hops >= maxRedirects) return null
+                val nextUrl = currentReq.url.resolve(loc)?.toString() ?: return null
+                if (!isSafeHttpsUrl(nextUrl, allowedHostSuffixes)) return null
+                val nextMethod = if (code == 303 && currentReq.method != "GET" && currentReq.method != "HEAD") "GET" else currentReq.method
+                val nextBody = if (nextMethod == "GET" && currentReq.method != "GET") null else currentReq.body
+                currentReq = currentReq.newBuilder().url(nextUrl).method(nextMethod, nextBody).build()
+                hops++
+                continue
+            }
+            return resp
         }
     }
 
@@ -193,12 +233,13 @@ internal object SolenneSecurityUtils {
 }
 
 internal object SolenneSecureOverlayGuard {
-    private val activeTags = HashSet<String>()
+    private val activeTagsByWindow = java.util.WeakHashMap<android.view.Window, MutableSet<String>>()
 
     fun acquire(window: android.view.Window?, tag: String) {
         if (window == null) return
-        synchronized(activeTags) {
-            if (activeTags.add(tag)) {
+        synchronized(activeTagsByWindow) {
+            val tags = activeTagsByWindow.getOrPut(window) { HashSet() }
+            if (tags.add(tag) && tags.size == 1) {
                 window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
@@ -206,9 +247,11 @@ internal object SolenneSecureOverlayGuard {
 
     fun release(window: android.view.Window?, tag: String) {
         if (window == null) return
-        synchronized(activeTags) {
-            activeTags.remove(tag)
-            if (activeTags.isEmpty()) {
+        synchronized(activeTagsByWindow) {
+            val tags = activeTagsByWindow[window] ?: return
+            tags.remove(tag)
+            if (tags.isEmpty()) {
+                activeTagsByWindow.remove(window)
                 window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             }
         }

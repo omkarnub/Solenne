@@ -17,6 +17,7 @@ pub const TOKEN_TTL_MS: i64 = 90 * 24 * 60 * 60 * 1000; // 90 days
 pub const PAIRING_TTL_SECS: u64 = 120;
 pub const MAX_DEVICE_NAME_CHARS: usize = 64;
 const MAX_TRACKED_FAIL_IPS: usize = 256;
+#[allow(dead_code)]
 const GLOBAL_FAIL_CEILING: u32 = 30;
 const PER_IP_FAIL_THRESHOLD: u32 = 5;
 
@@ -133,10 +134,15 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
 
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp_path)?;
+        // Restrict temp file ACL before writing sensitive bytes.
+        if let Err(e) = restrict_path_to_current_user(&tmp_path, false) {
+            eprintln!("[Security] Warning: failed to restrict temp file ACL {}: {e}", tmp_path.display());
+        }
+        let mut file = file;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
@@ -151,7 +157,9 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     for attempt in 0..5 {
         match fs::rename(&tmp_path, path) {
             Ok(()) => {
-                restrict_path_to_current_user(path, false);
+                if let Err(e) = restrict_path_to_current_user(path, false) {
+                    return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, e));
+                }
                 return Ok(());
             }
             Err(e) if attempt < 4 && e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -384,10 +392,9 @@ mod win_sec {
         }
     }
 
-    pub fn restrict_path_to_current_user(path: &Path, is_dir: bool) {
-        let Some(sid) = current_user_sid_string() else {
-            return;
-        };
+    pub fn restrict_path_to_current_user(path: &Path, is_dir: bool) -> Result<(), String> {
+        let sid = current_user_sid_string()
+            .ok_or_else(|| "Failed to resolve current user SID for ACL".to_string())?;
         let inherit = if is_dir { "OICI" } else { "" };
         let sddl = format!("D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)");
         let sddl_w: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
@@ -407,16 +414,16 @@ mod win_sec {
             ) == 0
                 || sd.is_null()
             {
-                return;
+                return Err("ConvertStringSecurityDescriptorToSecurityDescriptorW failed".into());
             }
             let mut present = 0i32;
             let mut defaulted = 0i32;
             let mut dacl: *mut c_void = std::ptr::null_mut();
-            if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0
+            let res = if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) != 0
                 && present != 0
                 && !dacl.is_null()
             {
-                let _ = SetNamedSecurityInfoW(
+                let status = SetNamedSecurityInfoW(
                     path_w.as_mut_ptr(),
                     SE_FILE_OBJECT,
                     DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
@@ -425,8 +432,16 @@ mod win_sec {
                     dacl,
                     std::ptr::null_mut(),
                 );
-            }
+                if status == 0 {
+                    Ok(())
+                } else {
+                    Err(format!("SetNamedSecurityInfoW failed with Win32 error {status}"))
+                }
+            } else {
+                Err("GetSecurityDescriptorDacl failed".into())
+            };
             let _ = LocalFree(sd);
+            res
         }
     }
 }
@@ -453,14 +468,15 @@ pub fn dpapi_unprotect_bytes(wrapped: &[u8]) -> std::io::Result<Vec<u8>> {
     }
 }
 
-pub fn restrict_path_to_current_user(path: &Path, is_dir: bool) {
+pub fn restrict_path_to_current_user(path: &Path, is_dir: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        win_sec::restrict_path_to_current_user(path, is_dir);
+        win_sec::restrict_path_to_current_user(path, is_dir)
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (path, is_dir);
+        Ok(())
     }
 }
 
@@ -575,12 +591,13 @@ impl SecurityState {
         let _ = rustls::crypto::CryptoProvider::install_default((*crypto_provider).clone());
         let dir = Self::try_data_dir()?;
         fs::create_dir_all(&dir)?;
-        restrict_path_to_current_user(&dir, true);
+        restrict_path_to_current_user(&dir, true)
+            .map_err(|e| format!("Failed to restrict Solenne data directory ACL: {e}"))?;
 
         let cert_path = dir.join("server.der");
         let key_path = dir.join("server.key.der");
 
-        let (cert_der_bytes, key_der_bytes) = if cert_path.exists() && key_path.exists() {
+        let (cert_der_bytes, mut key_der_bytes) = if cert_path.exists() && key_path.exists() {
             let cert_bytes = fs::read(&cert_path)?;
             let raw_key = fs::read(&key_path)?;
             let plain_key = if raw_key.starts_with(DPAPI_MAGIC) {
@@ -591,8 +608,10 @@ impl SecurityState {
                 atomic_write_bytes(&key_path, &protected)?;
                 raw_key
             };
-            restrict_path_to_current_user(&cert_path, false);
-            restrict_path_to_current_user(&key_path, false);
+            restrict_path_to_current_user(&cert_path, false)
+                .map_err(|e| format!("Failed to restrict cert ACL: {e}"))?;
+            restrict_path_to_current_user(&key_path, false)
+                .map_err(|e| format!("Failed to restrict private key ACL: {e}"))?;
             (cert_bytes, plain_key)
         } else {
             let mut params = CertificateParams::new(vec![
@@ -617,7 +636,12 @@ impl SecurityState {
         let cert_fp = sha256_hex(&cert_der_bytes);
 
         let cert_der = CertificateDer::from(cert_der_bytes);
-        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der_bytes));
+        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der_bytes.clone()));
+        // Zeroize plaintext private key bytes in RAM once copied into PrivateKeyDer.
+        for b in &mut key_der_bytes {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 
         let tls_config = rustls::ServerConfig::builder_with_provider(crypto_provider)
             .with_safe_default_protocol_versions()?
@@ -751,10 +775,9 @@ impl SecurityState {
 
     fn record_failure(&mut self, peer_ip: IpAddr) {
         let now = Instant::now();
+        // Per-IP exponential backoff prevents one rogue LAN client from globally
+        // locking out legitimate pairing attempts.
         self.global_failures = self.global_failures.saturating_add(1);
-        if self.global_failures >= GLOBAL_FAIL_CEILING {
-            self.global_locked_until = Some(now + Duration::from_secs(30));
-        }
 
         // Evict stale entries before inserting a new IP.
         if !self.ip_failures.contains_key(&peer_ip) && self.ip_failures.len() >= MAX_TRACKED_FAIL_IPS {
@@ -845,6 +868,9 @@ impl SecurityState {
             return Err("Invalid pairing code.");
         }
         let sas = compute_pairing_sas(&self.cert_fp, server_nonce, client_nonce, trimmed);
+        // Consume the 6-digit code immediately on match so at most 1 pending approval
+        // can be created per issued code.
+        self.active_code = None;
         Ok(sas)
     }
 
@@ -888,12 +914,18 @@ impl SecurityState {
             }
         }
         let device_id = matched_id?;
-        let (name, expires_at_ms) = {
+        let (name, expires_at_ms, should_flush) = {
             let rec = self.devices.get_mut(&device_id)?;
-            rec.last_connected_ms = now;
-            (rec.name.clone(), rec.expires_at_ms)
+            let elapsed_ms = now.saturating_sub(rec.last_connected_ms);
+            let flush = elapsed_ms >= 60_000;
+            if flush {
+                rec.last_connected_ms = now;
+            }
+            (rec.name.clone(), rec.expires_at_ms, flush)
         };
-        self.save_tokens();
+        if should_flush {
+            self.save_tokens();
+        }
         Some(AuthSuccess {
             device_id,
             name,
@@ -989,7 +1021,9 @@ pub fn is_private_or_loopback(ip: IpAddr) -> bool {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 mapped.is_loopback() || mapped.is_private() || mapped.is_link_local()
             } else {
-                v6.is_loopback() || v6.is_unicast_link_local()
+                let seg0 = v6.segments()[0];
+                let is_ula = (seg0 & 0xfe00) == 0xfc00;
+                v6.is_loopback() || v6.is_unicast_link_local() || is_ula
             }
         }
     }

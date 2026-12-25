@@ -1116,31 +1116,45 @@ pub fn run_custom_webhook(raw_spec: &str) -> Result<(), String> {
     };
 
     let (host, port) = validate_webhook_url(url)?;
-    if ACTIVE_WEBHOOKS.load(Ordering::Relaxed) >= MAX_CONCURRENT_WEBHOOKS {
+    if ACTIVE_WEBHOOKS
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+            (c < MAX_CONCURRENT_WEBHOOKS).then_some(c + 1)
+        })
+        .is_err()
+    {
         return Err("Too many webhooks currently running".into());
     }
 
     let url_owned = url.to_string();
     let method_owned = method.to_string();
-    ACTIVE_WEBHOOKS.fetch_add(1, Ordering::Relaxed);
     std::thread::spawn(move || {
         struct DropDec;
         impl Drop for DropDec {
             fn drop(&mut self) {
-                ACTIVE_WEBHOOKS.fetch_sub(1, Ordering::Relaxed);
+                ACTIVE_WEBHOOKS.fetch_sub(1, Ordering::AcqRel);
             }
         }
         let _guard = DropDec;
 
-        // Resolve DNS and block any private/loopback/link-local/metadata addresses.
+        // Resolve DNS once and pin the validated SocketAddrs so ureq cannot re-resolve
+        // to a private/loopback/link-local/metadata address (DNS rebinding / TOCTOU SSRF).
         let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
             return;
         };
-        let resolved: Vec<_> = addrs.collect();
+        let resolved: Vec<std::net::SocketAddr> = addrs.collect();
         if resolved.is_empty() || resolved.iter().any(|sa| is_blocked_webhook_ip(sa.ip())) {
             return;
         }
+        struct PinnedResolver {
+            addrs: Vec<std::net::SocketAddr>,
+        }
+        impl ureq::Resolver for PinnedResolver {
+            fn resolve(&self, _netloc: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+                Ok(self.addrs.clone())
+            }
+        }
         let agent = ureq::AgentBuilder::new()
+            .resolver(PinnedResolver { addrs: resolved })
             .https_only(true)
             .redirects(0)
             .timeout(Duration::from_secs(6))

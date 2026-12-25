@@ -59,7 +59,9 @@ SFM.Background = (() => {
     rafCount++;
     return origRAF(function() {
       if (paused) {
-        pendingCallbacks.push(cb);
+        if (pendingCallbacks.length < 128 && !pendingCallbacks.includes(cb)) {
+          pendingCallbacks.push(cb);
+        }
         return;
       }
       cb(stepVirtual());
@@ -232,6 +234,7 @@ SFM.Background = (() => {
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  let messageListenerBound = false;
   function init({ iframe, stage, onMissingAssets, onPlaybackInfo, onPickSelector }) {
     iframeEl = iframe;
     stageEl = stage;
@@ -239,6 +242,8 @@ SFM.Background = (() => {
     onPlaybackInfoCb = onPlaybackInfo;
     onPickSelectorCb = onPickSelector;
 
+    if (messageListenerBound) return;
+    messageListenerBound = true;
     window.addEventListener("message", (ev) => {
       if (!iframeEl || ev.source !== iframeEl.contentWindow) return;
       const msg = ev.data;
@@ -403,9 +408,11 @@ SFM.Background = (() => {
         return { missing: [cfg.entryPath] };
       }
       if (location.protocol === "file:") {
-        iframeEl.removeAttribute("srcdoc");
-        iframeEl.src = encodeURI(cfg.entryPath);
-        return { missing: [] };
+        iframeEl.removeAttribute("src");
+        iframeEl.srcdoc = `<!doctype html><html><body style="margin:0;background:#11131a;color:#94a3b8;font:13px sans-serif;display:grid;place-items:center;height:100vh;text-align:center;padding:20px;">
+          <div>Direct file:// loading is disabled for security.<br>Open via the local server launcher or upload the .html file.</div>
+        </body></html>`;
+        return { missing: [cfg.entryPath] };
       }
       try {
         const res = await fetch(cfg.entryPath);

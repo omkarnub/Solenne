@@ -29,7 +29,23 @@
   }
 
   function isSafeCustomFontUrl(url) {
-    return typeof url === "string" && /^\/custom-fonts\/[A-Za-z0-9._%\- ]+\.(?:ttf|otf)$/i.test(url);
+    if (typeof url !== "string" || !url.length || url.length > 512) return false;
+    if (/[\s"'\\()<>%;{}\x00-\x1f\x7f]/.test(url) || url.includes("..")) return false;
+    return /^\/custom-fonts\/[A-Za-z0-9._-]+\.(?:ttf|otf|woff2?)$/i.test(url);
+  }
+
+  function isSafeFontName(name) {
+    if (SFM.Security && typeof SFM.Security.isSafeFontName === "function") {
+      return SFM.Security.isSafeFontName(name);
+    }
+    return typeof name === "string" && /^[a-zA-Z0-9 _-]{1,64}$/.test(name);
+  }
+
+  function safeFontId(id) {
+    if (SFM.Security && typeof SFM.Security.safeId === "function") {
+      return SFM.Security.safeId(id, "custom");
+    }
+    return (typeof id === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(id)) ? id : `custom_${Date.now()}`;
   }
 
   function bytesToBase64(bytes) {
@@ -179,7 +195,7 @@
       x: state.widget.x, y: state.widget.y, w: orient === "portrait" ? Math.max(76, state.widget.w) : state.widget.w,
       h: orient === "portrait" ? 13 : state.widget.h,
       rotation: 0, opacity: 1, blendMode: "normal",
-      material: "frosted", appearance: "dark", tintColor: "#0a0e16", tintOpacity: 0.34,
+      material: "frost", appearance: "dark", tintColor: "#0a0e16", tintOpacity: 0.34,
       cornerRadius: 4.4, borderWidth: 0.2, borderColor: "#ffffff", borderOpacity: 0.16,
       shadowStrength: 0.32, textColor: "#ffffff", fontId: "outfit", fontVariant: "500",
       padding: 2.0, fontSize: 3.4, dataRequirements: [widgetType]
@@ -606,7 +622,7 @@
       if (dt) {
         state.date = Object.assign({}, state.date, {
           enabled: true,
-          format: dt.dateFormat || "EEE_MMM_d",
+          format: dt.format || dt.dateFormat || "EEE_MMM_d",
           fontId: dt.fontId || "outfit",
           fontSize: Number(dt.fontSize) || 3.6,
           x: Number(dt.x) || 50,
@@ -723,15 +739,21 @@
   populateFonts($("wzDateFont"));
   fetch("/api/custom-fonts", { headers: fsHeaders() }).then((r) => (r.ok ? r.json() : [])).then(async (list) => {
     if (!Array.isArray(list) || !list.length) return;
+    const MAX_FETCH_FONT_BYTES = 10 * 1024 * 1024;
     for (const cf of list) {
-      if (!cf || !isSafeCustomFontUrl(cf.url) || !cf.name) continue;
+      if (!cf || !isSafeCustomFontUrl(cf.url) || !isSafeFontName(cf.name)) continue;
+      const fid = safeFontId(cf.id);
       try {
-        const ff = new FontFace(cf.name, `url("${cf.url}")`);
+        const res = await fetch(cf.url, { headers: fsHeaders() });
+        if (!res.ok) continue;
+        const buf = await res.arrayBuffer();
+        if (!buf.byteLength || buf.byteLength > MAX_FETCH_FONT_BYTES) continue;
+        const ff = new FontFace(cf.name, buf);
         await ff.load();
         document.fonts.add(ff);
-        if (Array.isArray(SFM.BUILTIN_FONTS) && !SFM.BUILTIN_FONTS.some((b) => b.id === cf.id)) {
+        if (Array.isArray(SFM.BUILTIN_FONTS) && !SFM.BUILTIN_FONTS.some((b) => b.id === fid)) {
           SFM.BUILTIN_FONTS.push({
-            id: cf.id,
+            id: fid,
             name: cf.name,
             family: `'${cf.name}', sans-serif`,
             tag: "User · Custom",
@@ -796,12 +818,17 @@
       if (isHtml) {
         const text = typeof reader.result === "string" ? reader.result : "";
         const b64 = bytesToBase64(new TextEncoder().encode(text));
+        const safeName = (SFM.Security && typeof SFM.Security.isSafeRelPath === "function" && SFM.Security.isSafeRelPath(file.name))
+          ? file.name
+          : "index.html";
+        const filesMap = Object.create(null);
+        filesMap[safeName] = { mime: "text/html", base64: b64 };
         state.bg = Object.assign({}, state.bg, {
           sourceType: "uploaded",
-          entryPath: file.name,
-          displayName: file.name,
+          entryPath: safeName,
+          displayName: safeName,
           dataUrl: null,
-          files: { [file.name]: { mime: "text/html", base64: b64 } }
+          files: filesMap
         });
       } else {
         const rawUrl = reader.result;

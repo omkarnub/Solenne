@@ -29,8 +29,21 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
     private val http = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build()
+
+    private val allowedArtworkHosts = setOf(
+        "mzstatic.com",
+        "apple.com",
+        "dzcdn.net",
+        "googleusercontent.com",
+        "ggpht.com",
+        "ytimg.com",
+        "scdn.co",
+        "spotifycdn.com",
+        "sndcdn.com",
+    )
 
     private val labelChannels = setOf(
         "t series", "tseries", "zee music company", "zee music", "sony music india",
@@ -104,7 +117,7 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
 
     override suspend fun downloadHighResUrl(url: String, trackId: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || trackId.isBlank()) return@withContext null
-        if (!SolenneSecurityUtils.isSafeHttpsUrl(url)) return@withContext null
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(url, allowedArtworkHosts)) return@withContext null
         val cacheFile = cacheFileForTrack(trackId) ?: return@withContext null
         tryDownloadAndCache(url, cacheFile)
     }
@@ -361,10 +374,10 @@ class ItunesArtworkProvider(context: Context) : ArtworkProvider {
     }
 
     private fun downloadBytes(url: String): ByteArray? {
-        if (!SolenneSecurityUtils.isSafeHttpsUrl(url)) return null
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(url, allowedArtworkHosts)) return null
         val req = Request.Builder().url(url).build()
         return runCatching {
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, allowedArtworkHosts, maxRedirects = 3)?.use { resp ->
                 if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedBytes(resp, SolenneSecurityUtils.MAX_IMAGE_BYTES)
             }
         }.getOrNull()

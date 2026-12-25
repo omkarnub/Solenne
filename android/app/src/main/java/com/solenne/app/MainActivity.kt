@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.*
@@ -129,7 +130,9 @@ class MainActivity : ComponentActivity() {
         window.decorView.filterTouchesWhenObscured = true
         enableImmersiveMode()
         updateChargingState(null)
-        Thread { SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext) }.start()
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext)
+        }
 
         settingsStore = SettingsStore(applicationContext)
         client = SolenneClient(applicationContext)
@@ -209,6 +212,8 @@ class MainActivity : ComponentActivity() {
                                         onPair = { host, code -> client.pair(host, code) },
                                         onPairUri = { rawUri -> client.pairWithUri(rawUri) },
                                         onRescan = { client.rescanForPc() },
+                                        onConfirmSas = { client.confirmPairingSas() },
+                                        onRejectSas = { client.rejectPairingSas() },
                                     )
                                 } else {
                                     SolennePagedWorkspace(
@@ -362,6 +367,8 @@ fun PairingScreen(
     onPair: (String, String) -> Unit,
     onRescan: () -> Unit,
     onPairUri: (String) -> Unit = {},
+    onConfirmSas: () -> Unit = {},
+    onRejectSas: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val hostActivity = context as? android.app.Activity
@@ -428,11 +435,37 @@ fun PairingScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "If this exact code appears on your PC, click Approve.",
+                    text = if (ui.pairSasConfirmed) {
+                        "Code confirmed. Waiting for PC approval..."
+                    } else {
+                        "Confirm this exact code matches your PC before pairing."
+                    },
                     color = Color(0xFFB4BAC4),
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                 )
+                if (!ui.pairSasConfirmed) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TextButton(onClick = onRejectSas) {
+                            Text("Cancel", color = Color(0xFFFF6B6B), fontSize = 13.sp)
+                        }
+                        FrostedGlassButton(
+                            onClick = onConfirmSas,
+                            shape = RoundedCornerShape(10.dp),
+                            topAlpha = 0.28f,
+                            bottomAlpha = 0.14f,
+                            modifier = Modifier.height(38.dp),
+                        ) {
+                            Text(
+                                "Codes Match · Confirm",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
 

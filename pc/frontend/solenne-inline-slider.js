@@ -273,8 +273,9 @@
       },
     });
 
+    let txtObs = null;
     if (externalReadout) {
-      const txtObs = new MutationObserver(() => {
+      txtObs = new MutationObserver(() => {
         readoutEl.textContent = externalReadout.textContent.trim();
         const nw = readoutEl.getBoundingClientRect().width;
         if (Math.abs(nw - readoutWidth) > 2) {
@@ -338,6 +339,10 @@
 
     const ro = new ResizeObserver(measure);
     ro.observe(root);
+    root.__solenneSliderCleanup = () => {
+      try { ro.disconnect(); } catch (_) {}
+      try { if (txtObs) txtObs.disconnect(); } catch (_) {}
+    };
     requestAnimationFrame(measure);
   }
 
@@ -349,6 +354,15 @@
     enhanceAll(document);
     const mo = new MutationObserver((mutations) => {
       for (const m of mutations) {
+        for (const node of m.removedNodes) {
+          if (node.nodeType !== 1) continue;
+          if (typeof node.__solenneSliderCleanup === "function") node.__solenneSliderCleanup();
+          if (node.querySelectorAll) {
+            node.querySelectorAll(".sis-root").forEach((el) => {
+              if (typeof el.__solenneSliderCleanup === "function") el.__solenneSliderCleanup();
+            });
+          }
+        }
         for (const node of m.addedNodes) {
           if (node.nodeType !== 1) continue;
           if (node.matches && node.matches('input[type="range"]')) enhanceSlider(node);

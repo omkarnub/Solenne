@@ -160,10 +160,29 @@
     return snap;
   }
 
+  function sweepAssetVault() {
+    const referenced = new Set();
+    const scanSnap = (raw) => {
+      try {
+        const snap = JSON.parse(raw);
+        const p = snap && snap.preset;
+        if (p && p.background && p.background.__filesRef) referenced.add(p.background.__filesRef);
+        if (p && p.background && p.background.__dataRef) referenced.add(p.background.__dataRef);
+        if (p && p.__fontsRef) referenced.add(p.__fontsRef);
+      } catch (_) {}
+    };
+    for (const r of undoStack) scanSnap(r);
+    for (const r of redoStack) scanSnap(r);
+    for (const k of Array.from(assetVault.keys())) {
+      if (!referenced.has(k)) assetVault.delete(k);
+    }
+  }
+
   function pushUndo() {
     undoStack.push(stashAssets(preset));
     if (undoStack.length > 50) undoStack.shift();
     redoStack = [];
+    sweepAssetVault();
     scheduleAutosave();
   }
 
@@ -196,15 +215,31 @@
 
   /* Custom Fonts Registration */
   const loadedCustomFontIds = new Set();
+  const MAX_CUSTOM_FONT_BYTES = 10 * 1024 * 1024;       // 10 MiB per font
+  const MAX_TOTAL_CUSTOM_FONT_BYTES = 40 * 1024 * 1024; // 40 MiB total decoded
+  let totalCustomFontBytes = 0;
   async function registerCustomFonts() {
     for (const cf of (preset.customFonts || [])) {
-      if (loadedCustomFontIds.has(cf.id)) continue;
+      if (!cf || !SFM.Security.isSafeFontName(cf.name)) continue;
+      const fontId = SFM.Security.safeId(cf.id, "custom");
+      if (loadedCustomFontIds.has(fontId)) continue;
+      if (typeof cf.base64 !== "string" || !cf.base64.length) continue;
+      const estBytes = Math.ceil((cf.base64.length * 3) / 4);
+      if (estBytes > MAX_CUSTOM_FONT_BYTES || totalCustomFontBytes + estBytes > MAX_TOTAL_CUSTOM_FONT_BYTES) {
+        console.warn("Skipping oversized custom font:", cf.name);
+        continue;
+      }
       try {
         const bytes = SFM.Zip.base64ToBytes(cf.base64);
+        if (bytes.byteLength > MAX_CUSTOM_FONT_BYTES || totalCustomFontBytes + bytes.byteLength > MAX_TOTAL_CUSTOM_FONT_BYTES) {
+          console.warn("Skipping oversized custom font after decode:", cf.name);
+          continue;
+        }
         const face = new FontFace(cf.name, bytes.buffer);
         await face.load();
         document.fonts.add(face);
-        loadedCustomFontIds.add(cf.id);
+        loadedCustomFontIds.add(fontId);
+        totalCustomFontBytes += bytes.byteLength;
       } catch (err) {
         console.warn("Font load error:", cf.name, err);
       }

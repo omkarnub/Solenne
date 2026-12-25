@@ -11,35 +11,40 @@ static ALLOWED_HWNDS: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
 static NVIDIA_SMI_MISSING: AtomicBool = AtomicBool::new(false);
 
 fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Option<String> {
+    const MAX_STDOUT_BYTES: u64 = 1024 * 1024; // 1 MiB cap
     cmd.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    // Drain stdout concurrently on a helper thread to prevent pipe buffer deadlocks.
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.take(MAX_STDOUT_BYTES).read_to_end(&mut out);
+        out
+    });
     let deadline = Instant::now() + timeout;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let stdout = child.stdout.take()?;
-                let mut out = Vec::new();
-                stdout.take(256 * 1024).read_to_end(&mut out).ok()?;
-                return Some(String::from_utf8_lossy(&out).into_owned());
-            }
+            Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return None;
+                    break None;
                 }
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                break None;
             }
         }
+    };
+    let out = reader.join().ok()?;
+    if !status?.success() {
+        return None;
     }
+    Some(String::from_utf8_lossy(&out).into_owned())
 }
 
 pub fn is_allowed_window_hwnd(hwnd_raw: isize) -> bool {
@@ -208,11 +213,33 @@ struct GpuSample {
     power_w: Option<f32>,
 }
 
+fn resolve_nvidia_smi_path() -> Option<std::path::PathBuf> {
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let sys32 = sys_root.join("System32").join("nvidia-smi.exe");
+    if sys32.is_file() {
+        return Some(sys32);
+    }
+    let pf = std::env::var_os("ProgramFiles")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files"));
+    let nvsmi = pf.join("NVIDIA Corporation").join("NVSMI").join("nvidia-smi.exe");
+    if nvsmi.is_file() {
+        return Some(nvsmi);
+    }
+    None
+}
+
 fn sample_nvidia_gpu() -> GpuSample {
     if NVIDIA_SMI_MISSING.load(Ordering::Relaxed) {
         return GpuSample::default();
     }
-    let mut cmd = Command::new("nvidia-smi");
+    let Some(smi_path) = resolve_nvidia_smi_path() else {
+        NVIDIA_SMI_MISSING.store(true, Ordering::Relaxed);
+        return GpuSample::default();
+    };
+    let mut cmd = Command::new(smi_path);
     cmd.args([
         "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,name",
         "--format=csv,noheader,nounits",

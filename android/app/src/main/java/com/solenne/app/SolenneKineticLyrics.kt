@@ -971,7 +971,49 @@ object SolenneOnPhoneVideoDownloader {
         )
     }
 
+    private fun openValidatedVideoConnection(
+        rawUrl: String,
+        stream: ResolvedH264Stream,
+        rangeHeader: String?,
+        readTimeoutMs: Int,
+    ): HttpURLConnection? {
+        val allowedHosts = setOf("googlevideo.com", "youtube.com")
+        var currentUrl = rawUrl
+        var hops = 0
+        while (hops <= 3) {
+            if (!SolenneSecurityUtils.isSafeHttpsUrl(currentUrl, allowedHosts)) return null
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 8000
+                readTimeout = readTimeoutMs
+                setRequestProperty("User-Agent", stream.userAgent)
+                if (rangeHeader != null) setRequestProperty("Range", rangeHeader)
+                if (stream.sendOrigin) {
+                    setRequestProperty("Origin", "https://www.youtube.com")
+                    setRequestProperty("Referer", "https://www.youtube.com/")
+                }
+            }
+            val code = runCatching { conn.responseCode }.getOrElse {
+                conn.disconnect()
+                return null
+            }
+            if (code in setOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank() || hops >= 3) return null
+                currentUrl = runCatching { URL(URL(currentUrl), loc).toString() }.getOrNull() ?: return null
+                hops++
+                continue
+            }
+            return conn
+        }
+        return null
+    }
+
     private fun downloadStreamToFile(stream: ResolvedH264Stream, dest: File): Boolean {
+        val allowedHosts = setOf("googlevideo.com", "youtube.com")
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(stream.url, allowedHosts)) return false
         val buf = ByteArray(32 * 1024)
         var totalWritten = 0L
 
@@ -981,20 +1023,22 @@ object SolenneOnPhoneVideoDownloader {
                     var offset = 0L
                     while (offset < stream.contentLength) {
                         val end = min(offset + CHUNK_BYTES - 1L, stream.contentLength - 1L)
-                        val conn = (URL(stream.url).openConnection() as HttpURLConnection).apply {
-                            requestMethod = "GET"
-                            connectTimeout = 8000
-                            readTimeout = 15000
-                            setRequestProperty("User-Agent", stream.userAgent)
-                            setRequestProperty("Range", "bytes=$offset-$end")
-                            if (stream.sendOrigin) {
-                                setRequestProperty("Origin", "https://www.youtube.com")
-                                setRequestProperty("Referer", "https://www.youtube.com/")
-                            }
-                        }
+                        val conn = openValidatedVideoConnection(
+                            stream.url,
+                            stream,
+                            rangeHeader = "bytes=$offset-$end",
+                            readTimeoutMs = 15000,
+                        ) ?: return false
                         try {
                             val code = conn.responseCode
                             if (code != 200 && code != 206) return false
+                            if (code == 206) {
+                                val cr = conn.getHeaderField("Content-Range") ?: return false
+                                val match = Regex("""^bytes\s+(\d+)-(\d+)/(\d+|\*)$""", RegexOption.IGNORE_CASE).find(cr.trim())
+                                    ?: return false
+                                val startByte = match.groupValues[1].toLongOrNull() ?: return false
+                                if (startByte != offset) return false
+                            }
                             var chunkRead = 0L
                             conn.inputStream.use { inp ->
                                 while (true) {
@@ -1016,16 +1060,12 @@ object SolenneOnPhoneVideoDownloader {
                     }
                     totalWritten == stream.contentLength
                 } else {
-                    val conn = (URL(stream.url).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 8000
-                        readTimeout = 20000
-                        setRequestProperty("User-Agent", stream.userAgent)
-                        if (stream.sendOrigin) {
-                            setRequestProperty("Origin", "https://www.youtube.com")
-                            setRequestProperty("Referer", "https://www.youtube.com/")
-                        }
-                    }
+                    val conn = openValidatedVideoConnection(
+                        stream.url,
+                        stream,
+                        rangeHeader = null,
+                        readTimeoutMs = 20000,
+                    ) ?: return false
                     try {
                         if (conn.responseCode !in 200..299) return false
                         conn.inputStream.use { inp ->
@@ -1304,7 +1344,10 @@ fun SolenneLocalFileVideoPlayer(
                 var videoH = 9
 
                 fun startPlayer(surface: Surface) {
-                    runCatching { playerRef?.release() }
+                    runCatching {
+                        playerRef?.setSurface(null)
+                        playerRef?.release()
+                    }
                     prepared = false
                     videoCompleted = false
                     val mp = MediaPlayer()
@@ -1314,14 +1357,16 @@ fun SolenneLocalFileVideoPlayer(
                         mp.setVolume(0f, 0f)
                         mp.isLooping = false
                         mp.setDataSource(videoFile.absolutePath)
-                        mp.setOnVideoSizeChangedListener { _, w, h ->
+                        mp.setOnVideoSizeChangedListener { cbMp, w, h ->
+                            if (playerRef !== cbMp) return@setOnVideoSizeChangedListener
                             if (w > 0 && h > 0) {
                                 videoW = w
                                 videoH = h
                                 post { applyCenterCropTransform(this, videoW, videoH) }
                             }
                         }
-                        mp.setOnCompletionListener {
+                        mp.setOnCompletionListener { cbMp ->
+                            if (playerRef !== cbMp) return@setOnCompletionListener
                             videoCompleted = true
                         }
                         mp.setOnPreparedListener { readyMp ->
@@ -1353,7 +1398,8 @@ fun SolenneLocalFileVideoPlayer(
                                 }
                             }
                         }
-                        mp.setOnInfoListener { _, what, _ ->
+                        mp.setOnInfoListener { cbMp, what, _ ->
+                            if (playerRef !== cbMp) return@setOnInfoListener false
                             if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                                 post { latestOnReady() }
                             }
@@ -1380,6 +1426,7 @@ fun SolenneLocalFileVideoPlayer(
 
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        activeSurface?.release()
                         val s = Surface(st)
                         activeSurface = s
                         startPlayer(s)

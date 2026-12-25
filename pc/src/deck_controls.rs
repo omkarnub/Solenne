@@ -1186,6 +1186,7 @@ fn toggle_night_light() -> bool {
     let ps = r#"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate'
 $data = (Get-ItemProperty -Path $key -Name Data -ErrorAction Stop).Data
+if (-not $data -or $data.Length -lt 21) { exit 1 }
 if ($data[18] -eq 0x15) {
     $newData = New-Object byte[] ($data.Length - 2)
     [Array]::Copy($data, 0, $newData, 0, 18)

@@ -67,7 +67,7 @@ class LyricsProvider(
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(3500, TimeUnit.MILLISECONDS)
         .callTimeout(4500, TimeUnit.MILLISECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
@@ -188,7 +188,6 @@ class LyricsProvider(
 
             j1.cancel(); j2.cancel(); j3.cancel()
             lpDeferred.cancel(); lrcDeferred.cancel(); simpDeferred.cancel()
-            ch.close()
             bestSynced ?: bestPlain ?: bestInstrumental
         }
 
@@ -271,7 +270,6 @@ class LyricsProvider(
             }
         }
         jobs.forEach { it.cancel() }
-        ch.close()
         winner
     }
 
@@ -339,6 +337,8 @@ class LyricsProvider(
 
     private fun parseTtml(raw: String, source: String): LyricsResult? {
         if (raw.length > SolenneSecurityUtils.MAX_LYRICS_IMPORT_BYTES) return null
+        val upper = raw.uppercase(java.util.Locale.ROOT)
+        if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) return null
         return runCatching {
             val factory = org.xmlpull.v1.XmlPullParserFactory.newInstance().apply {
                 isNamespaceAware = false
@@ -594,7 +594,14 @@ class LyricsProvider(
             for (p in result.plain) plainArr.put(p)
             obj.put("plain", plainArr)
 
-            file.writeText(obj.toString(), Charsets.UTF_8)
+            val tmp = File(file.parentFile ?: return@runCatching, "${file.name}.tmp")
+            tmp.writeText(obj.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                if (!tmp.renameTo(file)) {
+                    tmp.delete()
+                }
+            }
 
             // Keep disk cache tidy (max 250 tracks)
             val dir = diskCacheDir
@@ -1346,7 +1353,15 @@ object TrackLyricsOffsetStore {
                 }
                 for ((k, v) in map) obj.put(k, v)
             }
-            File(context.filesDir, "track_lyrics_offsets.json").writeText(obj.toString(), Charsets.UTF_8)
+            val target = File(context.filesDir, "track_lyrics_offsets.json")
+            val tmp = File(context.filesDir, "track_lyrics_offsets.json.tmp")
+            tmp.writeText(obj.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) {
+                    tmp.delete()
+                }
+            }
         }
     }
 

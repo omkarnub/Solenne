@@ -32,7 +32,12 @@ struct ServerConfig {
     fs_token: String,
     bridge_token: String,
     bridge_port: u16,
+    boot_delivered: std::sync::atomic::AtomicBool,
+    font_write_lock: std::sync::Mutex<()>,
+    upload_conns: Arc<AtomicUsize>,
 }
+
+const MAX_CONCURRENT_FONT_UPLOADS: usize = 2;
 
 struct ConnGuard(Arc<AtomicUsize>);
 
@@ -827,6 +832,17 @@ enum SaveFontError {
     Internal(&'static str),
 }
 
+fn save_custom_font_in_dir_locked(
+    dir: &Path,
+    body_str: &str,
+    lock: &std::sync::Mutex<()>,
+) -> Result<String, SaveFontError> {
+    let _guard = lock
+        .lock()
+        .map_err(|_| SaveFontError::Internal("font write lock poisoned"))?;
+    save_custom_font_in_dir(dir, body_str)
+}
+
 fn save_custom_font_in_dir(dir: &Path, body_str: &str) -> Result<String, SaveFontError> {
     let obj = parse_json_object(body_str)
         .map_err(|_| SaveFontError::BadRequest("invalid json"))?;
@@ -1323,6 +1339,16 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
             write_http_response(&mut stream, "403 Forbidden", "text/plain", &csp, b"", false);
             return;
         }
+        // Single-use bootstrap delivery: after the first GET returns the tokens,
+        // subsequent requests cannot harvest them.
+        if method == "GET"
+            && cfg
+                .boot_delivered
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            write_http_response(&mut stream, "403 Forbidden", "text/plain", &csp, b"", false);
+            return;
+        }
         let js = build_boot_script(&cfg.fs_token, cfg.bridge_port, &cfg.bridge_token);
         write_http_response(
             &mut stream,
@@ -1384,6 +1410,19 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 );
                 return;
             };
+            let Some(_upload_guard) =
+                try_acquire_conn(&cfg.upload_conns, MAX_CONCURRENT_FONT_UPLOADS)
+            else {
+                write_http_response(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "application/json",
+                    &csp,
+                    br#"{"error":"upload busy"}"#,
+                    true,
+                );
+                return;
+            };
             let body_deadline = Instant::now() + BODY_TIMEOUT;
             let mut body = Vec::with_capacity(clen.min(64 * 1024));
             let initial = &hdr_buf[he..];
@@ -1441,7 +1480,7 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 );
                 return;
             };
-            match save_custom_font_in_dir(&cfg.fonts_dir, body_str) {
+            match save_custom_font_in_dir_locked(&cfg.fonts_dir, body_str, &cfg.font_write_lock) {
                 Ok(resp) => {
                     write_http_response(
                         &mut stream,
@@ -1549,8 +1588,21 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 return;
             }
         };
-        match fs::read(&font_path) {
-            Ok(body) => write_http_response(
+        let font_file = match fs::File::open(&font_path) {
+            Ok(f) => f,
+            Err(_) => {
+                write_http_response(&mut stream, "404 Not Found", "text/plain", &csp, b"", false);
+                return;
+            }
+        };
+        let meta_len = font_file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+        if meta_len > MAX_FONT_BYTES as u64 {
+            write_http_response(&mut stream, "413 Payload Too Large", "text/plain", &csp, b"", false);
+            return;
+        }
+        let mut body = Vec::with_capacity(meta_len as usize);
+        match font_file.take((MAX_FONT_BYTES as u64) + 1).read_to_end(&mut body) {
+            Ok(_) if body.len() <= MAX_FONT_BYTES => write_http_response(
                 &mut stream,
                 "200 OK",
                 content_type(&font_path),
@@ -1558,9 +1610,8 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
                 &body,
                 method == "GET",
             ),
-            Err(_) => {
-                write_http_response(&mut stream, "404 Not Found", "text/plain", &csp, b"", false);
-            }
+            Ok(_) => write_http_response(&mut stream, "413 Payload Too Large", "text/plain", &csp, b"", false),
+            Err(_) => write_http_response(&mut stream, "404 Not Found", "text/plain", &csp, b"", false),
         }
         return;
     }
@@ -1626,11 +1677,30 @@ fn open_app_window(url: &str) {
 }
 
 fn main() {
-    // Capture bridge token before spawning any threads, then scrub from process environment.
-    let bridge_token = env::var("SOLENNE_BRIDGE_TOKEN")
-        .ok()
-        .map(|t| t.trim().to_string())
-        .filter(|t| is_valid_hex_token(t))
+    // Read bridge token from inherited stdin pipe first (avoids env var exposure),
+    // falling back to SOLENNE_BRIDGE_TOKEN for standalone manual launches.
+    let stdin_token = {
+        use std::io::{self, IsTerminal};
+        if !io::stdin().is_terminal() {
+            let mut line = String::new();
+            let _ = io::stdin().take(256).read_to_string(&mut line);
+            let t = line.lines().next().unwrap_or("").trim().to_string();
+            if is_valid_hex_token(&t) {
+                Some(t)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let bridge_token = stdin_token
+        .or_else(|| {
+            env::var("SOLENNE_BRIDGE_TOKEN")
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| is_valid_hex_token(t))
+        })
         .unwrap_or_default();
     env::remove_var("SOLENNE_BRIDGE_TOKEN");
 
@@ -1680,6 +1750,9 @@ fn main() {
         fs_token,
         bridge_token,
         bridge_port,
+        boot_delivered: std::sync::atomic::AtomicBool::new(false),
+        font_write_lock: std::sync::Mutex::new(()),
+        upload_conns: Arc::new(AtomicUsize::new(0)),
     });
     let active_conns = Arc::new(AtomicUsize::new(0));
 
@@ -1755,6 +1828,9 @@ mod tests {
             fs_token: cfg.fs_token.clone(),
             bridge_token: cfg.bridge_token.clone(),
             bridge_port: cfg.bridge_port,
+            boot_delivered: std::sync::atomic::AtomicBool::new(false),
+            font_write_lock: std::sync::Mutex::new(()),
+            upload_conns: Arc::new(AtomicUsize::new(0)),
         };
         if cfg_val.port == 0 {
             cfg_val.port = port;
@@ -1781,6 +1857,9 @@ mod tests {
             fs_token: "a".repeat(64),
             bridge_token: "b".repeat(64),
             bridge_port: 9555,
+            boot_delivered: std::sync::atomic::AtomicBool::new(false),
+            font_write_lock: std::sync::Mutex::new(()),
+            upload_conns: Arc::new(AtomicUsize::new(0)),
         })
     }
 

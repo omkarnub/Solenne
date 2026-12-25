@@ -106,10 +106,9 @@ impl LocalLyricsIndex {
                     .and_then(|s| s.to_str())
                     .unwrap_or_default();
                 let sidecar_lrc = path.with_extension("lrc");
-                let lrc_path = if sidecar_lrc.is_file() {
-                    Some(sidecar_lrc)
-                } else {
-                    None
+                let lrc_path = match fs::symlink_metadata(&sidecar_lrc) {
+                    Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Some(sidecar_lrc),
+                    _ => None,
                 };
 
                 let (mut title, mut artist) = read_basic_tags(&path);
@@ -208,13 +207,21 @@ impl LocalLyricsIndex {
 
         let entry = &self.entries[best_idx?];
 
-        // 1. Prefer sidecar/standalone .lrc if present
+        // 1. Prefer sidecar/standalone .lrc if present (skip symlinks/reparse points and cap reads)
         if let Some(ref lrc) = entry.lrc_path {
-            if let Ok(meta) = fs::metadata(lrc) {
-                if meta.len() <= MAX_LRC_BYTES {
-                    if let Ok(raw) = fs::read_to_string(lrc) {
-                        if let Some(res) = classify_lyrics_text(&raw, "Local .lrc", "Local .lrc") {
-                            return Some(res);
+            if let Ok(sym_meta) = fs::symlink_metadata(lrc) {
+                if sym_meta.is_file() && !sym_meta.file_type().is_symlink() && sym_meta.len() <= MAX_LRC_BYTES {
+                    if let Ok(file) = fs::File::open(lrc) {
+                        use std::io::Read;
+                        let mut buf = Vec::new();
+                        if file.take(MAX_LRC_BYTES + 1).read_to_end(&mut buf).is_ok()
+                            && (buf.len() as u64) <= MAX_LRC_BYTES
+                        {
+                            if let Ok(raw) = String::from_utf8(buf) {
+                                if let Some(res) = classify_lyrics_text(&raw, "Local .lrc", "Local .lrc") {
+                                    return Some(res);
+                                }
+                            }
                         }
                     }
                 }

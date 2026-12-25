@@ -1094,14 +1094,23 @@
     renderLogsList(state.logs || []);
   }
 
-  async function saveSettingsPatch(patch) {
-    if (!invoke || !currentState) return;
-    const nextSettings = {
-      ...currentState.settings,
-      ...patch,
-    };
-    const next = await invoke("update_pc_settings", { settings: nextSettings });
-    renderState(next);
+  let settingsSaveChain = Promise.resolve();
+  function saveSettingsPatch(patch) {
+    if (!invoke || !currentState) return Promise.resolve();
+    settingsSaveChain = settingsSaveChain.then(async () => {
+      if (!invoke || !currentState) return;
+      const nextSettings = {
+        ...currentState.settings,
+        ...patch,
+      };
+      try {
+        const next = await invoke("update_pc_settings", { settings: nextSettings });
+        renderState(next);
+      } catch (err) {
+        console.error("[Solenne] Failed to save settings patch:", err);
+      }
+    });
+    return settingsSaveChain;
   }
 
   // Sidebar navigation
@@ -1955,8 +1964,10 @@
     "spirited away train", "yanagibashi canal", "shiganshina", "24h", "24_hour",
   ];
 
+  let cachedIdbPromise = null;
   function openIdb() {
-    return new Promise((resolve) => {
+    if (cachedIdbPromise) return cachedIdbPromise;
+    cachedIdbPromise = new Promise((resolve) => {
       if (typeof indexedDB === "undefined") {
         resolve(null);
         return;
@@ -1971,9 +1982,17 @@
           db.createObjectStore("meta", { keyPath: "key" });
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => { cachedIdbPromise = null; };
+        resolve(db);
+      };
+      req.onerror = () => {
+        cachedIdbPromise = null;
+        resolve(null);
+      };
     });
+    return cachedIdbPromise;
   }
 
   async function readIdbPresets() {
@@ -2004,6 +2023,11 @@
         resolve(new Set());
       }
     });
+  }
+
+  function isSafeImageDataUrl(url) {
+    if (typeof url !== "string" || !url) return false;
+    return /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/.test(url.trim());
   }
 
   function badgeFor(p) {
@@ -2082,7 +2106,7 @@
         wrap.appendChild(delBtn);
       }
 
-      if (p.thumbnailDataUrl) {
+      if (isSafeImageDataUrl(p.thumbnailDataUrl)) {
         const img = document.createElement("img");
         img.className = "face-thumb";
         img.src = p.thumbnailDataUrl;

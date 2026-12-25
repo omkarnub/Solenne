@@ -130,4 +130,12 @@ class SolenneSecurityTest {
         assertNotNull(SolenneSecurityUtils.isCanonicalChildFile(root, "v4_$hashed.jpg"))
         assertNull(SolenneSecurityUtils.isCanonicalChildFile(root, "v3_$evilId.jpg"))
     }
+
+    @Test
+    fun shouldAcceptPairOk_requiresExplicitSasTapForManualPairing() {
+        assertTrue(shouldAcceptPairOk(isQrPinned = true, isManualCode = false, sasVerified = false))
+        assertFalse(shouldAcceptPairOk(isQrPinned = false, isManualCode = true, sasVerified = false))
+        assertTrue(shouldAcceptPairOk(isQrPinned = false, isManualCode = true, sasVerified = true))
+        assertFalse(shouldAcceptPairOk(isQrPinned = false, isManualCode = false, sasVerified = false))
+    }
 }

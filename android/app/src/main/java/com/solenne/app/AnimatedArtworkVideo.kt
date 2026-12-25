@@ -108,12 +108,14 @@ private class VideoPlayerHolder(private val file: File) {
             mp.setSurface(surf)
             mp.isLooping = true
             mp.setVolume(0f, 0f)
-            mp.setOnVideoSizeChangedListener { _, w, h ->
+            mp.setOnVideoSizeChangedListener { cbMp, w, h ->
+                if (player !== cbMp) return@setOnVideoSizeChangedListener
                 videoW = w
                 videoH = h
                 updateTransform(textureView, textureView.width.coerceAtLeast(viewW), textureView.height.coerceAtLeast(viewH))
             }
-            mp.setOnInfoListener { _, what, _ ->
+            mp.setOnInfoListener { cbMp, what, _ ->
+                if (player !== cbMp) return@setOnInfoListener false
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                     onFirstFrame()
                     true

@@ -116,6 +116,17 @@ SFM.Presets = (() => {
     return clean;
   }
 
+  const ALLOWED_ALIGN = new Set(["left", "center", "right", "justify"]);
+  const ALLOWED_MATERIALS = new Set(["frost", "regular", "clear", "solid", "none"]);
+  const ALLOWED_APPEARANCES = new Set(["dark", "light", "auto"]);
+  const ALLOWED_BLEND_MODES = new Set([
+    "normal", "multiply", "screen", "overlay", "darken", "lighten",
+    "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion"
+  ]);
+  const ALLOWED_WIDGET_TYPES = new Set([
+    "weather", "battery", "music", "system", "calendar", "stats", "focus", "custom", "nowplaying", "alarm", "steps"
+  ]);
+
   function sanitizeLayer(raw) {
     if (!raw || typeof raw !== "object") return null;
     if (!ALLOWED_LAYER_TYPES.has(raw.type)) return null;
@@ -131,6 +142,28 @@ SFM.Presets = (() => {
     clean.rotation = SFM.Security.safeNum(clean.rotation, 0, -360, 360);
     clean.opacity = SFM.Security.safeNum(clean.opacity, 1, 0, 1);
     if (clean.fontSize != null) clean.fontSize = SFM.Security.safeNum(clean.fontSize, 12, 0.5, 120);
+    if (clean.align != null) {
+      clean.align = (typeof clean.align === "string" && ALLOWED_ALIGN.has(clean.align)) ? clean.align : "center";
+    }
+    if (clean.material != null) {
+      const m = clean.material === "frosted" ? "frost" : clean.material;
+      clean.material = (typeof m === "string" && ALLOWED_MATERIALS.has(m)) ? m : "frost";
+    }
+    if (clean.appearance != null) {
+      clean.appearance = (typeof clean.appearance === "string" && ALLOWED_APPEARANCES.has(clean.appearance)) ? clean.appearance : "dark";
+    }
+    if (clean.blendMode != null) {
+      clean.blendMode = (typeof clean.blendMode === "string" && ALLOWED_BLEND_MODES.has(clean.blendMode)) ? clean.blendMode : "normal";
+    }
+    if (clean.widgetType != null) {
+      clean.widgetType = (typeof clean.widgetType === "string" && ALLOWED_WIDGET_TYPES.has(clean.widgetType)) ? clean.widgetType : "weather";
+    }
+    if (typeof clean.variant === "string") clean.variant = clean.variant.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+    if (typeof clean.fontVariant === "string") clean.fontVariant = clean.fontVariant.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32);
+    if (typeof clean.fontId === "string") clean.fontId = SFM.Security.safeId(clean.fontId, "outfit");
+    if (typeof clean.content === "string") clean.content = clean.content.slice(0, 240);
+    if (typeof clean.format === "string") clean.format = clean.format.slice(0, 64);
+    if (typeof clean.dateFormat === "string") clean.dateFormat = clean.dateFormat.slice(0, 64);
     if (clean.textColor != null) clean.textColor = SFM.Security.safeColor(clean.textColor, "#ffffff");
     if (clean.borderColor != null) clean.borderColor = SFM.Security.safeColor(clean.borderColor, "#ffffff");
     if (clean.tintColor != null) clean.tintColor = SFM.Security.safeColor(clean.tintColor, "#ffffff");
@@ -445,20 +478,33 @@ SFM.Presets = (() => {
 
   /* Import legacy JSON from old solenne_clock_studio.html */
   function importLegacyJson(jsonObj) {
+    const safeRoot = stripProtoDeep(jsonObj);
+    if (!safeRoot || typeof safeRoot !== "object") return [];
     const out = [];
-    const facesMap = jsonObj.faces || (jsonObj.clock ? { imported: jsonObj } : {});
-    for (const [fid, cfg] of Object.entries(facesMap)) {
-      const p = SFM.createDefaultPreset(cfg.name || fid);
+    const facesMap = (safeRoot.faces && typeof safeRoot.faces === "object")
+      ? safeRoot.faces
+      : (safeRoot.clock ? { imported: safeRoot } : {});
+    for (const [fid, rawCfg] of Object.entries(facesMap)) {
+      if (FORBIDDEN_KEYS.has(fid) || !rawCfg || typeof rawCfg !== "object") continue;
+      const cfg = stripProtoDeep(rawCfg);
+      const safeName = typeof cfg.name === "string" && cfg.name.trim()
+        ? cfg.name.trim().slice(0, 64)
+        : String(fid).slice(0, 64);
+      const p = SFM.createDefaultPreset(safeName);
       const clock = SFM.createClockLayer("layer_clock");
-      if (cfg.clockFont) clock.fontId = cfg.clockFont;
-      if (cfg.clockVariant) clock.fontVariant = cfg.clockVariant;
-      if (cfg.clockLayout) clock.layout = cfg.clockLayout;
-      if (cfg.clockColor) clock.effects.fillColor = cfg.clockColor;
-      if (cfg.clockX != null) clock.x = Number(cfg.clockX);
-      if (cfg.clockY != null) clock.y = Number(cfg.clockY);
-      if (cfg.clockSize != null) clock.fontSize = Math.max(8, Math.min(42, Number(cfg.clockSize) * 0.25));
-      p.layouts.portrait.layers = [SFM.createDateLayer("layer_date"), clock];
-      p.layouts.landscape.layers = JSON.parse(JSON.stringify(p.layouts.portrait.layers));
+      if (typeof cfg.clockFont === "string") clock.fontId = SFM.Security.safeId(cfg.clockFont, "font");
+      if (typeof cfg.clockVariant === "string") clock.fontVariant = cfg.clockVariant.slice(0, 32);
+      if (typeof cfg.clockLayout === "string") clock.layout = cfg.clockLayout.slice(0, 32);
+      if (cfg.clockColor != null) clock.effects.fillColor = SFM.Security.safeColor(cfg.clockColor, "#ffffff");
+      if (cfg.clockX != null) clock.x = SFM.Security.safeNum(cfg.clockX, 50, -50, 150);
+      if (cfg.clockY != null) clock.y = SFM.Security.safeNum(cfg.clockY, 50, -50, 150);
+      if (cfg.clockSize != null) {
+        clock.fontSize = SFM.Security.safeNum(Number(cfg.clockSize) * 0.25, clock.fontSize, 8, 42);
+      }
+      const dateLayer = sanitizeLayer(SFM.createDateLayer("layer_date"));
+      const clockLayer = sanitizeLayer(clock);
+      p.layouts.portrait.layers = [dateLayer, clockLayer].filter(Boolean);
+      p.layouts.landscape.layers = p.layouts.portrait.layers.map((l) => sanitizeLayer(JSON.parse(JSON.stringify(l)))).filter(Boolean);
       p.tags = ["imported-v1"];
       out.push(p);
     }

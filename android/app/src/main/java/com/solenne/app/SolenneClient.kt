@@ -300,6 +300,12 @@ internal fun verifyAssetDigestMatches(hash: String, dataBytes: ByteArray): Boole
     }
 }
 
+internal fun shouldAcceptPairOk(
+    isQrPinned: Boolean,
+    isManualCode: Boolean,
+    sasVerified: Boolean,
+): Boolean = isQrPinned || (isManualCode && sasVerified)
+
 data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,
@@ -309,6 +315,7 @@ data class SolenneUiState(
     val discoveredHost: String = "",
     val errorText: String? = null,
     val pairPendingSas: String? = null,
+    val pairSasConfirmed: Boolean = false,
     val track: TrackInfo? = null,
     val playback: PlaybackInfo = PlaybackInfo(),
     val thumb: Bitmap? = null,
@@ -410,6 +417,8 @@ class SolenneClient(
         val serverNonce = AtomicReference<String?>(null)
         val expectedSas = AtomicReference<String?>(null)
         val sasVerified = AtomicBoolean(false)
+        val pendingPairOk = AtomicReference<JSONObject?>(null)
+        val pendingPairOkSocket = AtomicReference<WebSocket?>(null)
         val authed = AtomicBoolean(false)
     }
 
@@ -440,7 +449,7 @@ class SolenneClient(
     private var batteryReceiver: BroadcastReceiver? = null
     @Volatile private var lastSentBatteryPct: Int? = null
     @Volatile private var lastSentBatteryCharging: Boolean? = null
-    private var backoffMs = 1000L
+    @Volatile private var backoffMs = 1000L
 
     private fun generateClientNonceHex(): String {
         val bytes = ByteArray(16)
@@ -888,10 +897,13 @@ class SolenneClient(
             reconnectJob?.cancel()
             lanScanJob?.cancel()
             pingJob?.cancel()
+            thumbJob?.cancel()
             artworkJob?.cancel()
             animatedJob?.cancel()
             lyricsJob?.cancel()
             sponsorBlockJob?.cancel()
+            artworkProvider.cancelInFlight()
+            sponsorBlockProvider.cancelInFlight()
             activeAttempt?.onAuthResult?.complete(false)
             activeAttempt = null
             connSeqGen.incrementAndGet().also { activeConnSeq = it }
@@ -1099,6 +1111,23 @@ class SolenneClient(
         val req = Request.Builder().url("wss://$host:$port").build()
         _state.update { it.copy(statusText = "Connecting to $host...") }
 
+        val handshakeJob = scope.launch {
+            delay(10_000L)
+            if (attempt.authed.get() || attempt.seq != activeConnSeq || stopped) return@launch
+            // Do not kill an active manual SAS prompt while the user is verifying the code.
+            if (attempt.expectedSas.get() != null) return@launch
+            val staleSock: WebSocket?
+            synchronized(connLock) {
+                if (attempt.seq != activeConnSeq) return@launch
+                staleSock = ws
+                ws = null
+                isConnecting = false
+            }
+            staleSock?.close(1000, "handshake_timeout")
+            attempt.onAuthResult?.complete(false)
+            _state.update { it.copy(isConnected = false, statusText = "Connection timed out") }
+        }
+
         val socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (stopped || attempt.seq != activeConnSeq) {
@@ -1240,7 +1269,10 @@ class SolenneClient(
                         socket.close(1008, "pin_mismatch")
                         return
                     }
-                    val token = synchronized(connLock) { currentPairing?.token } ?: return
+                    val token = synchronized(connLock) { currentPairing?.token } ?: run {
+                        socket.close(1008, "no_token")
+                        return
+                    }
                     val req = JSONObject()
                         .put("type", "auth")
                         .put("token", token)
@@ -1256,75 +1288,57 @@ class SolenneClient(
                 val serverSas = obj.optString("sas", "").trim().uppercase(Locale.ROOT)
                 if (!SolenneSecurityUtils.constantTimeEqualsAscii(expected, serverSas)) {
                     attempt.sasVerified.set(false)
+                    attempt.pendingPairOk.set(null)
+                    attempt.pendingPairOkSocket.set(null)
                     socket.close(1008, "sas_mismatch")
                     _state.update {
                         it.copy(
                             pairPendingSas = null,
+                            pairSasConfirmed = false,
                             errorText = "MITM detected / verification code mismatch. Pairing aborted.",
                             statusText = "Pairing aborted",
                         )
                     }
                     return
                 }
-                attempt.sasVerified.set(true)
-                val msg = obj.optString("message", "Confirm the verification code matches your PC and click Approve.")
+                // Do NOT auto-set sasVerified: require an explicit human tap on the phone.
                 _state.update {
                     it.copy(
                         pairPendingSas = expected,
+                        pairSasConfirmed = attempt.sasVerified.get(),
                         errorText = null,
-                        statusText = msg,
+                        statusText = "Verify this code matches your PC, then tap Codes Match.",
                     )
                 }
             }
             "pair_ok" -> {
                 val isQrPinned = attempt.pairSecret != null && attempt.pinnedFp != null
-                val isManualVerified = attempt.pairCode != null && attempt.pairSecret == null && attempt.sasVerified.get()
-                if (!isQrPinned && !isManualVerified) {
+                val isManualCode = attempt.pairCode != null && attempt.pairSecret == null
+                if (!shouldAcceptPairOk(isQrPinned, isManualCode, attempt.sasVerified.get())) {
+                    if (isManualCode && attempt.expectedSas.get() != null) {
+                        // Buffer pair_ok until the user explicitly confirms the SAS code on the phone.
+                        attempt.pendingPairOk.set(obj)
+                        attempt.pendingPairOkSocket.set(socket)
+                        _state.update {
+                            it.copy(
+                                pairPendingSas = attempt.expectedSas.get(),
+                                pairSasConfirmed = false,
+                                statusText = "PC approved. Confirm the verification code matches your PC.",
+                            )
+                        }
+                        return
+                    }
                     socket.close(1008, "unverified_pair_ok")
                     _state.update {
                         it.copy(
                             pairPendingSas = null,
+                            pairSasConfirmed = false,
                             errorText = "Verification code was not confirmed. Pairing aborted.",
                         )
                     }
                     return
                 }
-                val token = obj.optString("token", "").trim()
-                val fp = attempt.observedFp.get()?.lowercase(Locale.ROOT)
-                if (!SolenneSecurityUtils.isValidHex64(token) || fp.isNullOrBlank() || !SolenneSecurityUtils.isValidHex64(fp)) {
-                    socket.close(1008, "invalid_pair_ok")
-                    return
-                }
-                val deviceId = obj.optString("device_id", "")
-                val expiresAtMs = obj.optLong("expires_at_ms", 0L)
-                val saved = SavedPairing(
-                    host = attempt.host,
-                    token = token,
-                    certFp = fp,
-                    deviceId = deviceId,
-                    expiresAtMs = expiresAtMs,
-                )
-                attempt.authed.set(true)
-                synchronized(connLock) {
-                    currentPairing = saved
-                    isConnecting = false
-                }
-                scope.launch { store.save(saved) }
-                attempt.onAuthResult?.complete(true)
-                _state.update {
-                    it.copy(
-                        isPaired = true,
-                        isConnected = true,
-                        isManuallyDisconnected = false,
-                        connectedHost = attempt.host,
-                        discoveredHost = attempt.host,
-                        pairPendingSas = null,
-                        errorText = null,
-                        statusText = "Connected",
-                    )
-                }
-                sendDeviceStatus(socket = socket, force = true)
-                startPingLoop(socket)
+                finalizePairOk(attempt, socket, obj)
             }
             "ack" -> {
                 if (obj.optString("ref_type") == "auth") {
@@ -1409,6 +1423,109 @@ class SolenneClient(
                 if (!attempt.authed.get()) return
                 handleAuthedDataMessage(obj, text)
             }
+        }
+    }
+
+    private fun finalizePairOk(attempt: ConnectionAttempt, socket: WebSocket, obj: JSONObject) {
+        val token = obj.optString("token", "").trim()
+        val fp = attempt.observedFp.get()?.lowercase(Locale.ROOT)
+        if (!SolenneSecurityUtils.isValidHex64(token) || fp.isNullOrBlank() || !SolenneSecurityUtils.isValidHex64(fp)) {
+            socket.close(1008, "invalid_pair_ok")
+            return
+        }
+        val deviceId = obj.optString("device_id", "")
+        val expiresAtMs = obj.optLong("expires_at_ms", 0L)
+        val saved = SavedPairing(
+            host = attempt.host,
+            token = token,
+            certFp = fp,
+            deviceId = deviceId,
+            expiresAtMs = expiresAtMs,
+        )
+        scope.launch {
+            val persisted = store.save(saved)
+            if (!persisted) {
+                socket.close(1011, "storage_failed")
+                attempt.authed.set(false)
+                synchronized(connLock) {
+                    if (attempt.seq == activeConnSeq) isConnecting = false
+                }
+                attempt.onAuthResult?.complete(false)
+                _state.update {
+                    it.copy(
+                        isPaired = false,
+                        isConnected = false,
+                        pairPendingSas = null,
+                        pairSasConfirmed = false,
+                        errorText = "Failed to securely save pairing credentials. Please try again.",
+                        statusText = "Pairing failed",
+                    )
+                }
+                return@launch
+            }
+            if (stopped || attempt.seq != activeConnSeq) return@launch
+            attempt.authed.set(true)
+            synchronized(connLock) {
+                currentPairing = saved
+                isConnecting = false
+            }
+            attempt.onAuthResult?.complete(true)
+            _state.update {
+                it.copy(
+                    isPaired = true,
+                    isConnected = true,
+                    isManuallyDisconnected = false,
+                    connectedHost = attempt.host,
+                    discoveredHost = attempt.host,
+                    pairPendingSas = null,
+                    pairSasConfirmed = false,
+                    errorText = null,
+                    statusText = "Connected",
+                )
+            }
+            sendDeviceStatus(socket = socket, force = true)
+            startPingLoop(socket)
+        }
+    }
+
+    fun confirmPairingSas() {
+        val attempt = synchronized(connLock) { activeAttempt } ?: return
+        if (attempt.pairCode == null || attempt.pairSecret != null) return
+        if (attempt.expectedSas.get() == null) return
+        attempt.sasVerified.set(true)
+        _state.update {
+            it.copy(
+                pairSasConfirmed = true,
+                statusText = "Code confirmed. Waiting for PC approval...",
+            )
+        }
+        val buffered = attempt.pendingPairOk.getAndSet(null)
+        val bufferedSock = attempt.pendingPairOkSocket.getAndSet(null)
+        if (buffered != null && bufferedSock != null && attempt.seq == activeConnSeq) {
+            finalizePairOk(attempt, bufferedSock, buffered)
+        }
+    }
+
+    fun rejectPairingSas() {
+        val attempt: ConnectionAttempt?
+        val sock: WebSocket?
+        synchronized(connLock) {
+            attempt = activeAttempt
+            sock = ws
+            isConnecting = false
+        }
+        attempt?.sasVerified?.set(false)
+        attempt?.pendingPairOk?.set(null)
+        attempt?.pendingPairOkSocket?.set(null)
+        attempt?.onAuthResult?.complete(false)
+        sock?.close(1008, "sas_rejected")
+        _state.update {
+            it.copy(
+                pairPendingSas = null,
+                pairSasConfirmed = false,
+                errorText = "Pairing cancelled because the verification code was rejected.",
+                statusText = "Pairing cancelled",
+            )
         }
     }
 
@@ -2665,12 +2782,20 @@ class SolenneClient(
                     if (manualDisconnect || !appInForeground || stopped) return
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         val cb = object : NsdManager.ServiceInfoCallback {
-                            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+                            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                                synchronized(connLock) { serviceInfoCallbacks.remove(this) }
+                                runCatching { mgr.unregisterServiceInfoCallback(this) }
+                            }
                             override fun onServiceUpdated(info: NsdServiceInfo) {
                                 handleResolvedService(info)
                             }
-                            override fun onServiceLost() {}
-                            override fun onServiceInfoCallbackUnregistered() {}
+                            override fun onServiceLost() {
+                                synchronized(connLock) { serviceInfoCallbacks.remove(this) }
+                                runCatching { mgr.unregisterServiceInfoCallback(this) }
+                            }
+                            override fun onServiceInfoCallbackUnregistered() {
+                                synchronized(connLock) { serviceInfoCallbacks.remove(this) }
+                            }
                         }
                         synchronized(connLock) {
                             if (serviceInfoCallbacks.size < 16) {

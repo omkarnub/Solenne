@@ -9,6 +9,7 @@ const ROOT = path.resolve(__dirname, "..");
 const CORE = path.join(ROOT, "faces-core");
 const PC_OUT = path.join(ROOT, "pc", "frontend", "face-studio");
 const ANDROID_OUT = path.join(ROOT, "android", "app", "src", "main", "assets", "face-viewer");
+const FACE_STUDIO_JS_OUT = path.join(ROOT, "face-studio", "assets", "js");
 
 const checkOnly = process.argv.includes("--check");
 
@@ -114,18 +115,36 @@ function syncOrCheck(target, outRoot) {
   return diffs;
 }
 
+function syncFaceStudioJs() {
+  const srcDir = path.join(CORE, "js");
+  if (!fs.existsSync(srcDir) || !fs.existsSync(FACE_STUDIO_JS_OUT)) return [];
+  const diffs = [];
+  for (const rel of listFiles(FACE_STUDIO_JS_OUT)) {
+    const src = path.join(srcDir, rel);
+    const dst = path.join(FACE_STUDIO_JS_OUT, rel);
+    if (!fs.existsSync(src) || fs.lstatSync(src).isSymbolicLink()) continue;
+    if (sha256(src) !== sha256(dst)) {
+      diffs.push({ kind: "modified", rel: `js/${rel}` });
+      if (!checkOnly) fs.copyFileSync(src, dst);
+    }
+  }
+  return diffs;
+}
+
 const pcDiffs = syncOrCheck("pc", PC_OUT);
 const androidDiffs = syncOrCheck("android", ANDROID_OUT);
+const fsJsDiffs = syncFaceStudioJs();
 
 if (checkOnly) {
-  if (pcDiffs.length || androidDiffs.length) {
+  if (pcDiffs.length || androidDiffs.length || fsJsDiffs.length) {
     console.error("[sync-faces] DRIFT DETECTED:");
     for (const d of pcDiffs) console.error(`  pc (${d.kind}): ${d.rel}`);
     for (const d of androidDiffs) console.error(`  android (${d.kind}): ${d.rel}`);
+    for (const d of fsJsDiffs) console.error(`  face-studio (${d.kind}): ${d.rel}`);
     console.error("Run: node scripts/sync-faces.mjs");
     process.exit(1);
   }
-  console.log("[sync-faces] OK — pc/frontend/face-studio and android face-viewer match faces-core.");
+  console.log("[sync-faces] OK — pc/frontend/face-studio, face-studio/assets/js, and android face-viewer match faces-core.");
 } else {
-  console.log(`[sync-faces] Synced faces-core -> pc (${pcDiffs.length} updated) & android (${androidDiffs.length} updated).`);
+  console.log(`[sync-faces] Synced faces-core -> pc (${pcDiffs.length} updated), face-studio/assets/js (${fsJsDiffs.length} updated) & android (${androidDiffs.length} updated).`);
 }

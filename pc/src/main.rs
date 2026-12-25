@@ -2134,15 +2134,30 @@ async fn check_pc_update() -> Result<PcUpdateInfo, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let store_msix = is_packaged_msix();
     tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        const MAX_UPDATE_JSON_BYTES: u64 = 1024 * 1024;
         let ua = format!("Solenne-PC/{current}");
+        let agent = ureq::AgentBuilder::new()
+            .https_only(true)
+            .redirects(3)
+            .timeout(std::time::Duration::from_secs(15))
+            .build();
         let fetch_json = |url: &str| -> Result<serde_json::Value, String> {
-            let resp = ureq::get(url)
+            let resp = agent
+                .get(url)
                 .set("Accept", "application/vnd.github+json")
                 .set("User-Agent", &ua)
-                .timeout(std::time::Duration::from_secs(15))
                 .call()
                 .map_err(|e| format!("GitHub request failed: {e}"))?;
-            resp.into_json::<serde_json::Value>()
+            let mut body = Vec::new();
+            resp.into_reader()
+                .take(MAX_UPDATE_JSON_BYTES + 1)
+                .read_to_end(&mut body)
+                .map_err(|e| format!("Failed reading GitHub response: {e}"))?;
+            if body.len() as u64 > MAX_UPDATE_JSON_BYTES {
+                return Err("GitHub release metadata exceeds size cap".into());
+            }
+            serde_json::from_slice::<serde_json::Value>(&body)
                 .map_err(|e| format!("Invalid GitHub JSON: {e}"))
         };
 
@@ -2179,6 +2194,7 @@ async fn check_pc_update() -> Result<PcUpdateInfo, String> {
         let release_url = release_obj
             .get("html_url")
             .and_then(|v| v.as_str())
+            .filter(|u| u.starts_with("https://"))
             .unwrap_or("https://github.com/omkarnub/Solenne/releases")
             .to_string();
         let release_notes = release_obj
@@ -2318,10 +2334,12 @@ async fn download_and_install_pc_update(
         return Err("Refusing to fetch checksum/signature from untrusted URL".to_string());
     }
 
-    let target_asset_name = asset_name
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
-        .unwrap_or_else(|| url_asset.to_string());
+    if let Some(provided) = asset_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+        if provided != url_asset {
+            return Err("Update asset_name does not match download URL filename".to_string());
+        }
+    }
+    let target_asset_name = url_asset.to_string();
 
     let safe_ver: String = version
         .chars()
@@ -2331,7 +2349,8 @@ async fn download_and_install_pc_update(
     let run_dir = update_cache_root().join(format!("run-{}", security::random_hex(12)));
     std::fs::create_dir_all(&run_dir)
         .map_err(|e| format!("Cannot create private update directory: {e}"))?;
-    security::restrict_path_to_current_user(&run_dir, true);
+    security::restrict_path_to_current_user(&run_dir, true)
+        .map_err(|e| format!("Cannot lock down update directory ACL: {e}"))?;
     let dest = run_dir.join(format!(
         "Solenne-Update-{}.{ext}",
         if safe_ver.is_empty() { "latest" } else { &safe_ver }
@@ -2422,7 +2441,11 @@ async fn download_and_install_pc_update(
                 cleanup();
                 format!("Cannot create installer file: {e}")
             })?;
-        security::restrict_path_to_current_user(&dest_dl, false);
+        if let Err(e) = security::restrict_path_to_current_user(&dest_dl, false) {
+            drop(file);
+            cleanup();
+            return Err(format!("Cannot lock down installer file ACL: {e}"));
+        }
         let mut hasher = Sha256::new();
 
         let mut buf = [0u8; 65536];
@@ -2614,14 +2637,20 @@ fn launch_face_studio(
 
     for bin in candidates {
         if bin.is_file() {
+            use std::io::Write;
             use std::os::windows::process::CommandExt;
             let mut cmd = std::process::Command::new(&bin);
-            cmd.env("SOLENNE_BRIDGE_TOKEN", bridge_token)
+            cmd.stdin(std::process::Stdio::piped())
                 .creation_flags(0x0800_0000);
             if bridge_port > 0 {
                 cmd.env("SOLENNE_BRIDGE_PORT", bridge_port.to_string());
             }
-            if cmd.spawn().is_ok() {
+            if let Ok(mut child) = cmd.spawn() {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(bridge_token.as_bytes());
+                    let _ = stdin.write_all(b"\n");
+                    let _ = stdin.flush();
+                }
                 push_log(
                     logs,
                     "info",
@@ -2652,6 +2681,11 @@ fn custom_faces_path() -> std::path::PathBuf {
 }
 
 fn read_custom_faces_vec() -> Vec<serde_json::Value> {
+    let _guard = CUSTOM_FACES_LOCK.lock().ok();
+    read_custom_faces_vec_unlocked()
+}
+
+fn read_custom_faces_vec_unlocked() -> Vec<serde_json::Value> {
     let path = custom_faces_path();
     std::fs::read_to_string(&path)
         .ok()
@@ -2687,7 +2721,7 @@ fn upsert_custom_face_on_disk(face_json: &str) -> Result<serde_json::Value, Stri
     let _guard = CUSTOM_FACES_LOCK
         .lock()
         .map_err(|_| "Custom faces lock poisoned".to_string())?;
-    let mut list = read_custom_faces_vec();
+    let mut list = read_custom_faces_vec_unlocked();
     list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
     list.insert(0, face.clone());
     write_custom_faces_vec(&list)?;
@@ -2702,7 +2736,7 @@ fn delete_custom_face_on_disk(id: &str) -> Result<(), String> {
     let _guard = CUSTOM_FACES_LOCK
         .lock()
         .map_err(|_| "Custom faces lock poisoned".to_string())?;
-    let mut list = read_custom_faces_vec();
+    let mut list = read_custom_faces_vec_unlocked();
     list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(clean_id));
     write_custom_faces_vec(&list)?;
     // Also prune the deleted face from faces_deck.json so stale entries are not pushed later.
@@ -2780,12 +2814,19 @@ fn broadcast_faces_payload(
     logs: &Arc<StdRwLock<Vec<LogEntry>>>,
     faces_json: &str,
 ) -> Result<usize, String> {
+    if faces_json.len() > MAX_CUSTOM_FACES_BYTES {
+        return Err("Faces deck payload exceeds 64 MiB limit".to_string());
+    }
+    let parsed = serde_json::from_str::<Vec<serde_json::Value>>(faces_json)
+        .map_err(|e| format!("Invalid faces deck JSON array: {e}"))?;
+    let count = parsed.len();
+    let _guard = CUSTOM_FACES_LOCK
+        .lock()
+        .map_err(|_| "Custom faces lock poisoned".to_string())?;
     let dir = SecurityState::data_dir();
     security::atomic_write_bytes(&dir.join("faces_deck.json"), faces_json.as_bytes())
         .map_err(|e| format!("Failed to write faces_deck.json: {e}"))?;
-    let count = serde_json::from_str::<Vec<serde_json::Value>>(faces_json)
-        .map(|v| v.len())
-        .unwrap_or(0);
+    drop(_guard);
     // Notify authenticated phones; server.rs streams the deck off-lock via spawn_blocking.
     let receivers = broadcast_tx.send(ServerMessage::FacesDeckUpdated).unwrap_or(0);
     let _ = app.emit(
@@ -2871,6 +2912,7 @@ async fn handle_bridge_connection<F>(
     mut stream: tokio::net::TcpStream,
     expected_token: &str,
     bound_port: u16,
+    upload_sem: Arc<tokio::sync::Semaphore>,
     on_push_face: F,
     on_faces_updated: Arc<dyn Fn() + Send + Sync>,
 ) where
@@ -3072,6 +3114,23 @@ async fn handle_bridge_connection<F>(
     }
 
     let expected_len = content_len.unwrap_or(0);
+    let _upload_permit = if expected_len > 0 || method == "POST" {
+        match upload_sem.try_acquire_owned() {
+            Ok(p) => Some(p),
+            Err(_) => {
+                write_bridge_response(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    r#"{"error":"upload busy"}"#,
+                    allow_origin,
+                )
+                .await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let mut body_bytes = Vec::<u8>::new();
     let initial_body = &hdr_buf[he..];
     if initial_body.len() > BRIDGE_MAX_BODY_BYTES {
@@ -3132,53 +3191,78 @@ async fn handle_bridge_connection<F>(
         }
     }
 
-    let body_str = String::from_utf8_lossy(&body_bytes);
+    let Ok(body_str) = std::str::from_utf8(&body_bytes) else {
+        write_bridge_response(
+            &mut stream,
+            "400 Bad Request",
+            r#"{"error":"invalid utf-8 body"}"#,
+            allow_origin,
+        )
+        .await;
+        return;
+    };
+    let body_owned = body_str.to_string();
     let (status, resp_body) = match (method, path) {
         ("GET", "/api/custom-faces") => {
-            let list = read_custom_faces_vec();
+            let list = tokio::task::spawn_blocking(read_custom_faces_vec)
+                .await
+                .unwrap_or_default();
             (
                 "200 OK",
                 serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()),
             )
         }
-        ("POST", "/api/custom-faces") => match upsert_custom_face_on_disk(&body_str) {
-            Ok(_) => {
-                on_faces_updated();
-                ("200 OK", r#"{"ok":true}"#.to_string())
-            }
-            Err(e) => (
-                "400 Bad Request",
-                serde_json::json!({"ok": false, "error": e}).to_string(),
-            ),
-        },
-        ("POST", "/api/push-face") => match upsert_custom_face_on_disk(&body_str) {
-            Ok(face) => {
-                on_faces_updated();
-                let arr_json =
-                    serde_json::to_string(&vec![face]).unwrap_or_else(|_| "[]".into());
-                match on_push_face(&arr_json) {
-                    Ok(receivers) => (
-                        "200 OK",
-                        serde_json::json!({"ok": true, "receivers": receivers}).to_string(),
-                    ),
-                    Err(e) => (
-                        "500 Internal Server Error",
-                        serde_json::json!({"ok": false, "error": e}).to_string(),
-                    ),
+        ("POST", "/api/custom-faces") => {
+            let res = tokio::task::spawn_blocking(move || upsert_custom_face_on_disk(&body_owned))
+                .await
+                .unwrap_or_else(|e| Err(format!("task failed: {e}")));
+            match res {
+                Ok(_) => {
+                    on_faces_updated();
+                    ("200 OK", r#"{"ok":true}"#.to_string())
                 }
+                Err(e) => (
+                    "400 Bad Request",
+                    serde_json::json!({"ok": false, "error": e}).to_string(),
+                ),
             }
-            Err(e) => (
-                "400 Bad Request",
-                serde_json::json!({"ok": false, "error": e}).to_string(),
-            ),
-        },
+        }
+        ("POST", "/api/push-face") => {
+            let res = tokio::task::spawn_blocking(move || upsert_custom_face_on_disk(&body_owned))
+                .await
+                .unwrap_or_else(|e| Err(format!("task failed: {e}")));
+            match res {
+                Ok(face) => {
+                    on_faces_updated();
+                    let arr_json =
+                        serde_json::to_string(&vec![face]).unwrap_or_else(|_| "[]".into());
+                    match on_push_face(&arr_json) {
+                        Ok(receivers) => (
+                            "200 OK",
+                            serde_json::json!({"ok": true, "receivers": receivers}).to_string(),
+                        ),
+                        Err(e) => (
+                            "500 Internal Server Error",
+                            serde_json::json!({"ok": false, "error": e}).to_string(),
+                        ),
+                    }
+                }
+                Err(e) => (
+                    "400 Bad Request",
+                    serde_json::json!({"ok": false, "error": e}).to_string(),
+                ),
+            }
+        }
         ("DELETE", p) if p.starts_with("/api/custom-faces/") => {
             let raw_id = p.trim_start_matches("/api/custom-faces/");
             let id = percent_decode_uri_component(raw_id);
             if id.trim().is_empty() {
                 ("400 Bad Request", r#"{"ok":false,"error":"empty id"}"#.to_string())
             } else {
-                match delete_custom_face_on_disk(&id) {
+                let res = tokio::task::spawn_blocking(move || delete_custom_face_on_disk(&id))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("task failed: {e}")));
+                match res {
                     Ok(_) => {
                         on_faces_updated();
                         ("200 OK", r#"{"ok":true}"#.to_string())
@@ -3219,6 +3303,7 @@ fn spawn_face_studio_bridge(
         let bound_port = bridge_port.load(Ordering::Relaxed);
         let token_arc = Arc::new(bridge_token);
         let conn_sem = Arc::new(tokio::sync::Semaphore::new(8));
+        let upload_sem = Arc::new(tokio::sync::Semaphore::new(2));
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 continue;
@@ -3232,6 +3317,7 @@ fn spawn_face_studio_bridge(
             let bcast_c = broadcast_tx.clone();
             let logs_c = logs.clone();
             let tok_c = token_arc.clone();
+            let up_sem_c = upload_sem.clone();
             tauri::async_runtime::spawn(async move {
                 let _permit = permit;
                 let on_updated: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -3241,6 +3327,7 @@ fn spawn_face_studio_bridge(
                     stream,
                     &tok_c,
                     bound_port,
+                    up_sem_c,
                     |arr_json| broadcast_faces_payload(&app_c, &bcast_c, &logs_c, arr_json),
                     on_updated,
                 )
@@ -4381,7 +4468,15 @@ mod tests {
         let srv = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let cb: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-            handle_bridge_connection(stream, &token, 0, |_| Ok(0), cb).await;
+            handle_bridge_connection(
+                stream,
+                &token,
+                0,
+                Arc::new(tokio::sync::Semaphore::new(2)),
+                |_| Ok(0),
+                cb,
+            )
+            .await;
         });
 
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();

@@ -274,6 +274,9 @@ SFM.Zip = (() => {
         throw new Error(`ZIP archive exceeds total uncompressed size limit (${MAX_TOTAL_BYTES} bytes).`);
       }
 
+      if (Object.prototype.hasOwnProperty.call(files, name)) {
+        throw new Error(`Duplicate ZIP entry rejected: ${name}`);
+      }
       files[name] = extracted;
     }
 

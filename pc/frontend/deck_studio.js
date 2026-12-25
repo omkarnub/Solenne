@@ -869,8 +869,9 @@
   function buildAppItemEl(app) {
     const el = document.createElement("div");
     el.className = "ds-lib-item";
-    const ico = app.icon_data_url
-      ? `<img src="${escapeHtml(app.icon_data_url)}" alt="" />`
+    const safeIconUrl = isSafeImageDataUrl(app.icon_data_url) ? app.icon_data_url : "";
+    const ico = safeIconUrl
+      ? `<img src="${escapeHtml(safeIconUrl)}" alt="" />`
       : svgIcon("app");
     el.innerHTML = `
       <div class="ds-lib-ico">${ico}</div>
@@ -885,7 +886,7 @@
       size: "1x1",
       action: "open_app",
       target: app.target,
-      icon_data_url: app.icon_data_url || "",
+      icon_data_url: safeIconUrl,
     });
     return el;
   }
@@ -1741,8 +1742,12 @@
     if (!deckState) {
       loadDeckFromRust();
     } else if (guiState?.settings) {
-      // Keep sliders live-updated when master volume changes
-      renderGrid();
+      // Only re-render when the Deck view is visible and not mid-drag
+      const deckView = document.getElementById("view-deck");
+      const isHidden = !deckView || deckView.classList.contains("hidden") || deckView.offsetParent === null;
+      if (!isHidden && !dragCtx) {
+        renderGrid();
+      }
     }
   };
 

@@ -420,8 +420,18 @@ fun SolenneFacesPage(
                                 view: WebView?,
                                 request: WebResourceRequest?,
                             ): WebResourceResponse? {
-                                val uri = request?.url ?: return null
-                                return assetLoader.shouldInterceptRequest(uri)
+                                val uri = request?.url
+                                val intercepted = uri?.let { assetLoader.shouldInterceptRequest(it) }
+                                if (intercepted != null) return intercepted
+                                // Block all outbound/external network fetches from the faces WebView.
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Forbidden",
+                                    emptyMap(),
+                                    java.io.ByteArrayInputStream(ByteArray(0)),
+                                )
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {

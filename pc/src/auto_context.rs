@@ -320,7 +320,8 @@ impl AutoContextEngine {
         if let Ok(mut g) = shared().write() {
             if mtime.is_some() && mtime != g.config_mtime {
                 if let Ok(raw) = fs::read_to_string(&p) {
-                    if let Ok(cfg) = serde_json::from_str::<AutoContextConfig>(&raw) {
+                    if let Ok(mut cfg) = serde_json::from_str::<AutoContextConfig>(&raw) {
+                        cfg.debounce_ms = cfg.debounce_ms.clamp(250, 2500);
                         g.config = cfg;
                         g.config_mtime = mtime;
                         g.force_reeval = true;

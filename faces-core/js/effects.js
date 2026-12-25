@@ -506,7 +506,8 @@ SFM.Effects = (() => {
       case "word_clock": {
         const hw = numberToWords(hVal);
         const mw = d.getMinutes() === 0 ? "O'CLOCK" : numberToWords(d.getMinutes());
-        html = `<div class="clk-text-run clk-word" style="font-size:42%;line-height:1.1;text-align:${layer.align}"><div>${escapeHtml(hw)}</div><div style="opacity:0.68">${escapeHtml(mw)}</div></div>`;
+        const safeAlign = ["left", "center", "right", "justify"].includes(layer.align) ? layer.align : "center";
+        html = `<div class="clk-text-run clk-word" style="font-size:42%;line-height:1.1;text-align:${safeAlign}"><div>${escapeHtml(hw)}</div><div style="opacity:0.68">${escapeHtml(mw)}</div></div>`;
         break;
       }
       case "inline_slim": {

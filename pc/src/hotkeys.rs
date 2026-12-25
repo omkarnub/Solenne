@@ -156,7 +156,7 @@ where
     let (tx, rx) = std_mpsc::channel::<HotkeyConfig>();
     let (tid_tx, tid_rx) = std_mpsc::sync_channel::<u32>(1);
 
-    std::thread::Builder::new()
+    let spawn_res = std::thread::Builder::new()
         .name("solenne-hotkeys".into())
         .spawn(move || unsafe {
             let mut msg = MSG::default();
@@ -187,8 +187,10 @@ where
                     _ => {}
                 }
             }
-        })
-        .ok();
+        });
+    if let Err(e) = spawn_res {
+        eprintln!("[Hotkeys] Failed to spawn hotkey thread: {e}");
+    }
 
     let thread_id = tid_rx.recv().unwrap_or(0);
     HotkeyController { tx, thread_id }
