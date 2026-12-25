@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "identifier": "com.solenne.pc",
   "build": {
-    "frontendDist": "frontend"
+    "frontendDist": "frontend-dist",
+    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File ./pc/stage-frontend.ps1"
   },
   "app": {
     "withGlobalTauri": true,

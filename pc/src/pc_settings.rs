@@ -702,7 +702,7 @@ fn has_uri_scheme(s: &str) -> bool {
 }
 
 /// Opens a file, app, or URL directly via Win32 ShellExecuteW (safe against cmd.exe metacharacters like `&` or `|`).
-fn shell_execute_open(target: &str) -> Result<(), String> {
+pub fn shell_execute_open(target: &str) -> Result<(), String> {
     #[link(name = "shell32")]
     extern "system" {
         fn ShellExecuteW(

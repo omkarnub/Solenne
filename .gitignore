@@ -21,3 +21,4 @@ android/keystore.properties
 *.exe
 pc/bundle-resources/*
 !pc/bundle-resources/.gitkeep
+pc/frontend-dist/

@@ -9,7 +9,7 @@ $BundleDir = Join-Path $PcDir "bundle-resources"
 $FsOutDir = Join-Path $BundleDir "face-studio"
 $AdbOutDir = Join-Path $BundleDir "adb"
 
-Write-Host "[1/3] Building standalone Face Studio (--release)..." -ForegroundColor Cyan
+Write-Host "[1/4] Building standalone Face Studio (--release)..." -ForegroundColor Cyan
 Push-Location $FaceStudioDir
 cargo build --release
 $FsExit = $LASTEXITCODE
@@ -26,7 +26,7 @@ if (Test-Path $FsAssetsDst) { Remove-Item -Recurse -Force $FsAssetsDst }
 Copy-Item -Recurse -Force $FsAssetsSrc $FsAssetsDst
 Write-Host "      Bundled Face Studio + assets." -ForegroundColor Green
 
-Write-Host "[2/3] Staging minimal ADB (for zero-setup Wired USB)..." -ForegroundColor Cyan
+Write-Host "[2/4] Staging minimal ADB (for zero-setup Wired USB)..." -ForegroundColor Cyan
 $AdbCandidates = @(
     (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"),
     "C:\platform-tools\adb.exe"
@@ -49,7 +49,13 @@ if ($AdbExe) {
     Write-Warning "adb.exe not found on this PC — Wired USB will still work if Android Platform Tools are installed."
 }
 
-Write-Host "[3/3] Building Solenne PC NSIS Installer..." -ForegroundColor Cyan
+Write-Host "[3/4] Staging slim frontend into pc/frontend-dist/..." -ForegroundColor Cyan
+& (Join-Path $PcDir "stage-frontend.ps1")
+if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+    throw "Frontend staging failed with exit code $LASTEXITCODE"
+}
+
+Write-Host "[4/4] Building Solenne PC NSIS Installer..." -ForegroundColor Cyan
 Push-Location $PcDir
 $HasCargoTauri = $false
 try {

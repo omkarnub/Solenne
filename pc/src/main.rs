@@ -1631,13 +1631,8 @@ fn open_external_url(url: String) -> Result<(), String> {
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
         return Err("Only http/https URLs are allowed".to_string());
     }
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new("cmd")
-        .args(["/C", "start", "", trimmed])
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .map_err(|e| format!("Failed to open URL: {e}"))?;
-    Ok(())
+    pc_settings::shell_execute_open(trimmed)
+        .map_err(|e| format!("Failed to open URL: {e}"))
 }
 
 fn spawn_or_focus_face_studio(app: &AppHandle, _theme_mode: &str, _glass_tint: u8) -> Result<(), String> {
