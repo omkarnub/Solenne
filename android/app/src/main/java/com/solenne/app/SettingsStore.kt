@@ -89,6 +89,16 @@ data class SolenneSettings(
     val faceNowPlayingLineEnabled: Boolean = true, // Bare Track · Artist caption on Clock Faces
     val autoSwitchToMusicOnPlay: Boolean = true,  // Smoothly fade to Music whenever playback starts or is detected
     val keepScreenOnUnplugged: Boolean = false,   // Only keep screen awake when charging unless user enables this
+    val hapticsEnabled: Boolean = true,
+    val homeThemeMode: String = "dark",
+    val onboardingCompleted: Boolean = false,
+    val autoStartOnCharge: Boolean = false,
+    val autoStartOnPcConnect: Boolean = true,
+    val keepScreenOnMode: String = "always",
+    val connectionMode: String = "auto",
+    val oledBurnInProtection: Boolean = true,
+    val defaultDockScreen: String = "last",
+    val lastDockPageId: String = "clock",
 
     // Swipeable Screens & Scratchpad (v6.0)
     val enabledPages: String = SolennePage.DEFAULT_CSV,
@@ -202,6 +212,16 @@ class SettingsStore(private val context: Context) {
         val FACE_NOW_PLAYING_LINE = booleanPreferencesKey("ui_face_now_playing_line")
         val AUTO_SWITCH_TO_MUSIC_ON_PLAY = booleanPreferencesKey("ui_auto_switch_to_music_on_play")
         val KEEP_SCREEN_ON_UNPLUGGED = booleanPreferencesKey("ui_keep_screen_on_unplugged")
+        val HAPTICS_ENABLED = booleanPreferencesKey("ui_haptics_enabled")
+        val HOME_THEME_MODE = stringPreferencesKey("ui_home_theme_mode")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("ui_onboarding_completed")
+        val AUTO_START_ON_CHARGE = booleanPreferencesKey("ui_auto_start_on_charge")
+        val AUTO_START_ON_PC_CONNECT = booleanPreferencesKey("ui_auto_start_on_pc_connect")
+        val KEEP_SCREEN_ON_MODE = stringPreferencesKey("ui_keep_screen_on_mode")
+        val CONNECTION_MODE = stringPreferencesKey("ui_connection_mode")
+        val OLED_BURN_IN_PROTECTION = booleanPreferencesKey("ui_oled_burn_in_protection")
+        val DEFAULT_DOCK_SCREEN = stringPreferencesKey("ui_default_dock_screen")
+        val LAST_DOCK_PAGE_ID = stringPreferencesKey("ui_last_dock_page_id")
         val ENABLED_PAGES = stringPreferencesKey("ui_enabled_pages")
         val SCRATCHPAD_NOTE = stringPreferencesKey("ui_scratchpad_note")
         val CW_FACE = stringPreferencesKey("cw_face_local")
@@ -341,6 +361,16 @@ class SettingsStore(private val context: Context) {
             faceNowPlayingLineEnabled = p[Keys.FACE_NOW_PLAYING_LINE] ?: true,
             autoSwitchToMusicOnPlay = p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] ?: true,
             keepScreenOnUnplugged = p[Keys.KEEP_SCREEN_ON_UNPLUGGED] ?: false,
+            hapticsEnabled = p[Keys.HAPTICS_ENABLED] ?: true,
+            homeThemeMode = p[Keys.HOME_THEME_MODE] ?: "dark",
+            onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
+            autoStartOnCharge = p[Keys.AUTO_START_ON_CHARGE] ?: false,
+            autoStartOnPcConnect = p[Keys.AUTO_START_ON_PC_CONNECT] ?: true,
+            keepScreenOnMode = p[Keys.KEEP_SCREEN_ON_MODE] ?: "always",
+            connectionMode = p[Keys.CONNECTION_MODE] ?: "auto",
+            oledBurnInProtection = p[Keys.OLED_BURN_IN_PROTECTION] ?: true,
+            defaultDockScreen = p[Keys.DEFAULT_DOCK_SCREEN] ?: "last",
+            lastDockPageId = p[Keys.LAST_DOCK_PAGE_ID] ?: "clock",
             enabledPages = p[Keys.ENABLED_PAGES]?.takeIf { it.isNotBlank() } ?: SolennePage.DEFAULT_CSV,
             scratchpadNote = p[Keys.SCRATCHPAD_NOTE] ?: "",
             clockFaceLocal = p[Keys.CW_FACE] ?: "",
@@ -456,6 +486,16 @@ class SettingsStore(private val context: Context) {
             p[Keys.FACE_NOW_PLAYING_LINE] = s.faceNowPlayingLineEnabled
             p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] = s.autoSwitchToMusicOnPlay
             p[Keys.KEEP_SCREEN_ON_UNPLUGGED] = s.keepScreenOnUnplugged
+            p[Keys.HAPTICS_ENABLED] = s.hapticsEnabled
+            p[Keys.HOME_THEME_MODE] = s.homeThemeMode
+            p[Keys.ONBOARDING_COMPLETED] = s.onboardingCompleted
+            p[Keys.AUTO_START_ON_CHARGE] = s.autoStartOnCharge
+            p[Keys.AUTO_START_ON_PC_CONNECT] = s.autoStartOnPcConnect
+            p[Keys.KEEP_SCREEN_ON_MODE] = s.keepScreenOnMode
+            p[Keys.CONNECTION_MODE] = s.connectionMode
+            p[Keys.OLED_BURN_IN_PROTECTION] = s.oledBurnInProtection
+            p[Keys.DEFAULT_DOCK_SCREEN] = s.defaultDockScreen
+            p[Keys.LAST_DOCK_PAGE_ID] = s.lastDockPageId
             p[Keys.ENABLED_PAGES] = s.enabledPages.ifBlank { SolennePage.DEFAULT_CSV }
             p[Keys.SCRATCHPAD_NOTE] = s.scratchpadNote
             p[Keys.CW_FACE] = s.clockFaceLocal

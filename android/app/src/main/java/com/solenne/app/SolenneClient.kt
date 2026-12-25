@@ -309,10 +309,15 @@ internal fun shouldAcceptPairOk(
 data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,
+    val isConnecting: Boolean = false,
     val isManuallyDisconnected: Boolean = false,
     val connectedHost: String = "",
+    val connectionTransport: String = "",
     val statusText: String = "Searching for PC...",
     val discoveredHost: String = "",
+    val discoveredName: String = "",
+    val usbTunnelAvailable: Boolean = false,
+    val selectedFaceId: String = "",
     val errorText: String? = null,
     val pairPendingSas: String? = null,
     val pairSasConfirmed: Boolean = false,
@@ -619,6 +624,37 @@ class SolenneClient(
             pairCode = "",
             pairSecret = parsed.secret,
         )
+    }
+
+    @Volatile private var connectionMode: String = "auto"
+
+    fun setConnectionMode(mode: String) {
+        val clean = when (mode) {
+            "wireless", "wired", "auto" -> mode
+            else -> "auto"
+        }
+        connectionMode = clean
+        if (clean == "wired") {
+            _state.update { it.copy(connectionTransport = "wired") }
+        } else if (clean == "wireless") {
+            _state.update { it.copy(connectionTransport = "wireless") }
+        }
+    }
+
+    fun selectFace(faceId: String) {
+        _state.update { it.copy(selectedFaceId = faceId) }
+    }
+
+    fun deleteFace(faceId: String) {
+        _state.update { st ->
+            val next = st.facesDeck.filterNot { it.id == faceId }
+            val nextSel = if (st.selectedFaceId == faceId) next.firstOrNull()?.id.orEmpty() else st.selectedFaceId
+            st.copy(facesDeck = next, selectedFaceId = nextSel)
+        }
+    }
+
+    fun restoreStarterFaces() {
+        sendCommand("restore_starter_faces")
     }
 
     fun disconnectManually() {

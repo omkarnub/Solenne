@@ -1,7 +1,5 @@
 package com.solenne.app
 
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.IntentFilter
@@ -15,7 +13,6 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.*
@@ -33,7 +30,6 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,6 +49,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -68,21 +65,20 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -95,44 +91,63 @@ class MainActivity : ComponentActivity() {
     private lateinit var client: SolenneClient
     private lateinit var settingsStore: SettingsStore
     private var hwVolumeEnabled: Boolean = true
-    private var keepScreenOnUnplugged: Boolean = false
-    private var isDeviceCharging: Boolean = false
-    private var powerReceiver: BroadcastReceiver? = null
     private var userBrightness: Float? = null
     private var isIdleDimmedState: Boolean = false
-    private var hasPassedFirstStart: Boolean = false
+    private val externalDockLaunchNonce = mutableIntStateOf(0)
+    private val externalDockLaunchReason = mutableStateOf("")
 
-    private fun updateKeepScreenOnFlag() {
-        val shouldKeepAwake = isDeviceCharging || keepScreenOnUnplugged
-        if (shouldKeepAwake) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    private fun applyLockScreenWake(enabled: Boolean) {
+        setShowWhenLocked(enabled)
+        setTurnScreenOn(enabled)
+    }
+
+    private fun applySmoothWindowFade() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                overrideActivityTransition(
+                    OVERRIDE_TRANSITION_OPEN,
+                    android.R.anim.fade_in,
+                    android.R.anim.fade_out,
+                )
+                overrideActivityTransition(
+                    OVERRIDE_TRANSITION_CLOSE,
+                    android.R.anim.fade_in,
+                    android.R.anim.fade_out,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+            }
         }
     }
 
-    private fun updateChargingState(intent: Intent?) {
-        val src = intent ?: runCatching {
-            registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull() ?: return
-        val status = src.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-        val plugged = src.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-        isDeviceCharging = plugged != 0 ||
-            status == BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == BatteryManager.BATTERY_STATUS_FULL
-        updateKeepScreenOnFlag()
+    fun sleepAndDismissDock() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val lp = window.attributes
+        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
+        applyLockScreenWake(false)
+        applySmoothWindowFade()
+        moveTaskToBack(true)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        window.setBackgroundDrawableResource(android.R.color.black)
-        window.decorView.filterTouchesWhenObscured = true
-        enableImmersiveMode()
-        updateChargingState(null)
-        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext)
+        applyLockScreenWake(true)
+        applySmoothWindowFade()
+        val startInDock = intent?.getBooleanExtra(EXTRA_START_DOCK, false) == true
+        if (startInDock) {
+            externalDockLaunchReason.value = intent?.getStringExtra(EXTRA_START_REASON).orEmpty()
+            externalDockLaunchNonce.intValue += 1
         }
+        requestedOrientation = if (startInDock) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        window.setBackgroundDrawableResource(android.R.color.black)
+        enableImmersiveMode()
+        Thread { SolenneOnPhoneVideoDownloader.runStartupMaintenance(applicationContext) }.start()
 
         settingsStore = SettingsStore(applicationContext)
         client = SolenneClient(applicationContext)
@@ -170,76 +185,78 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         val storedSettings = storedSettingsOrNull
                         if (storedSettings != null) {
-                            var liveSettings by remember { mutableStateOf(storedSettings) }
-                            LaunchedEffect(storedSettings) { liveSettings = storedSettings }
+                            var liveSettings by remember { mutableStateOf(storedSettings.copy(lyricsOffsetMs = 0)) }
+                            var startupOffsetResetDone by remember { mutableStateOf(false) }
+                            LaunchedEffect(Unit) {
+                                if (storedSettings.lyricsOffsetMs != 0) {
+                                    settingsStore.update { it.copy(lyricsOffsetMs = 0) }
+                                }
+                                startupOffsetResetDone = true
+                            }
+                            LaunchedEffect(storedSettings, startupOffsetResetDone) {
+                                if (startupOffsetResetDone) {
+                                    liveSettings = storedSettings
+                                }
+                            }
 
                             LaunchedEffect(
                                 liveSettings.highResArtEnabled,
+                                liveSettings.animatedArtEnabled,
                                 liveSettings.hwVolumeKeysEnabled,
                                 liveSettings.softVolumeFadeEnabled,
-                                liveSettings.keepScreenOnUnplugged,
-                                liveSettings.onlineLyricsEnabled,
-                                liveSettings.sponsorBlockEnabled,
-                                liveSettings.mvLookupEnabled,
+                                liveSettings.connectionMode,
                             ) {
                                 client.highResEnabled = liveSettings.highResArtEnabled
-                                client.softVolumeFadeEnabled = liveSettings.softVolumeFadeEnabled
-                                client.onlineLyricsEnabled = liveSettings.onlineLyricsEnabled
-                                client.sponsorBlockEnabled = liveSettings.sponsorBlockEnabled
-                                client.mvLookupEnabled = liveSettings.mvLookupEnabled
-                                hwVolumeEnabled = liveSettings.hwVolumeKeysEnabled
-                                keepScreenOnUnplugged = liveSettings.keepScreenOnUnplugged
-                                updateKeepScreenOnFlag()
-                            }
-
-                            LaunchedEffect(liveSettings.animatedArtEnabled) {
                                 client.animatedArtEnabled = liveSettings.animatedArtEnabled
+                                client.softVolumeFadeEnabled = liveSettings.softVolumeFadeEnabled
+                                client.setConnectionMode(liveSettings.connectionMode)
                                 client.refreshAnimatedArtIfEnabled()
+                                hwVolumeEnabled = liveSettings.hwVolumeKeysEnabled
                             }
 
-                            AnimatedContent(
-                                targetState = ui.isPaired,
-                                transitionSpec = {
-                                    (fadeIn(tween(340, easing = AppleFluidEasing)) +
-                                        scaleIn(initialScale = 0.97f, animationSpec = tween(340, easing = AppleFluidEasing))) togetherWith
-                                        fadeOut(tween(220, easing = AppleFluidEasing))
-                                },
-                                label = "root_screen",
-                            ) { paired ->
-                                if (!paired) {
-                                    SolennePairScreen(
-                                        ui = ui,
-                                        onPair = { host, code -> client.pair(host, code) },
-                                        onPairUri = { rawUri -> client.pairWithUri(rawUri) },
-                                        onRescan = { client.rescanForPc() },
-                                        onConfirmSas = { client.confirmPairingSas() },
-                                        onRejectSas = { client.rejectPairingSas() },
-                                        isFirstTimeWalkthrough = true,
-                                    )
-                                } else {
-                                    SolennePagedWorkspace(
-                                        ui = ui,
-                                        settings = liveSettings,
-                                        client = client,
-                                        initialBrightness = getInitialScreenBrightness(),
-                                        onSetBrightness = { level -> setUserBrightness(level) },
-                                        onSetIdleDimmed = { dimmed -> setScreenDimmed(dimmed) },
-                                        onPreviewSettings = { next -> liveSettings = next },
-                                        onCommitSettings = { next ->
-                                            liveSettings = next
-                                            scope.launch { settingsStore.update { next } }
-                                        },
-                                    )
-                                }
+                            val workspaceAlpha by animateFloatAsState(
+                                targetValue = if (showLaunchSplash) 0f else 1f,
+                                animationSpec = tween(durationMillis = 480, easing = AppleFluidEasing),
+                                label = "startup_workspace_alpha",
+                            )
+                            val workspaceScale by animateFloatAsState(
+                                targetValue = if (showLaunchSplash) 0.975f else 1f,
+                                animationSpec = tween(durationMillis = 520, easing = AppleFluidEasing),
+                                label = "startup_workspace_scale",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        alpha = workspaceAlpha
+                                        scaleX = workspaceScale
+                                        scaleY = workspaceScale
+                                    },
+                            ) {
+                                SolennePagedWorkspace(
+                                    ui = ui,
+                                    settings = liveSettings,
+                                    client = client,
+                                    externalDockLaunchNonce = externalDockLaunchNonce.intValue,
+                                    externalDockLaunchReason = externalDockLaunchReason.value,
+                                    initialBrightness = getInitialScreenBrightness(),
+                                    onSetBrightness = { level -> setUserBrightness(level) },
+                                    onSetIdleDimmed = { dimmed -> setScreenDimmed(dimmed) },
+                                    onPreviewSettings = { next -> liveSettings = next },
+                                    onCommitSettings = { next ->
+                                        liveSettings = next
+                                        scope.launch { settingsStore.update { next } }
+                                    },
+                                )
                             }
                         }
 
-                        // Minimal Obsidian Launch Splash (dissolves cleanly once workspace is warm)
+                        // Minimal Obsidian Launch Splash (fades in smoothly and dissolves cleanly once workspace is warm)
                         AnimatedVisibility(
                             visible = showLaunchSplash,
-                            enter = EnterTransition.None,
-                            exit = fadeOut(tween(420, easing = AppleFluidEasing)) +
-                                scaleOut(targetScale = 1.03f, animationSpec = tween(420, easing = AppleFluidEasing)),
+                            enter = fadeIn(tween(320, easing = AppleFluidEasing)),
+                            exit = fadeOut(tween(520, easing = AppleFluidEasing)) +
+                                scaleOut(targetScale = 1.035f, animationSpec = tween(520, easing = AppleFluidEasing)),
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             SolenneLaunchSplash()
@@ -252,10 +269,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) enableImmersiveMode()
+        if (hasFocus) setImmersiveFullScreen(isImmersiveDesired)
     }
 
+    @Volatile private var isImmersiveDesired: Boolean = false
+
     private fun enableImmersiveMode() {
+        setImmersiveFullScreen(isImmersiveDesired)
+    }
+
+    fun setImmersiveFullScreen(enabled: Boolean) {
+        isImmersiveDesired = enabled
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val lp = window.attributes
         lp.layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -270,8 +294,14 @@ class MainActivity : ComponentActivity() {
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
 
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        if (enabled) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun getInitialScreenBrightness(): Float {
@@ -323,40 +353,30 @@ class MainActivity : ComponentActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
-    override fun onStart() {
-        super.onStart()
-        if (powerReceiver == null) {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context?, intent: Intent?) {
-                    updateChargingState(intent)
-                }
-            }
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED), Context.RECEIVER_NOT_EXPORTED)
-                } else {
-                    @Suppress("UnspecifiedRegisterReceiverFlag")
-                    registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                }
-                powerReceiver = receiver
-            }
-        }
-        updateChargingState(null)
-        if (hasPassedFirstStart) {
-            client.setAppInForeground(true)
-        } else {
-            hasPassedFirstStart = true
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_START_DOCK, false)) {
+            applyLockScreenWake(true)
+            applySmoothWindowFade()
+            externalDockLaunchReason.value = intent.getStringExtra(EXTRA_START_REASON).orEmpty()
+            externalDockLaunchNonce.intValue += 1
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        powerReceiver?.let { runCatching { unregisterReceiver(it) } }
-        powerReceiver = null
-        client.setAppInForeground(false)
+    override fun onResume() {
+        super.onResume()
+        SolenneAppLifecycle.isForeground = true
+    }
+
+    override fun onPause() {
+        SolenneAppLifecycle.isForeground = false
+        super.onPause()
     }
 
     override fun onDestroy() {
+        SolenneAppLifecycle.isForeground = false
+        SolenneAppLifecycle.isInDockMode = false
         super.onDestroy()
         client.stop()
     }
@@ -367,199 +387,120 @@ fun PairingScreen(
     ui: SolenneUiState,
     onPair: (String, String) -> Unit,
     onRescan: () -> Unit,
-    onPairUri: (String) -> Unit = {},
-    onConfirmSas: () -> Unit = {},
-    onRejectSas: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
+    onPairingComplete: (() -> Unit)? = null,
+    onGoHome: (() -> Unit)? = null,
+    isFirstTimeWalkthrough: Boolean = false,
+    homeThemeMode: String = "dark",
 ) {
-    val context = LocalContext.current
-    val hostActivity = context as? android.app.Activity
-    DisposableEffect(hostActivity) {
-        SolenneSecureOverlayGuard.acquire(hostActivity?.window, "pairing_screen")
-        onDispose {
-            SolenneSecureOverlayGuard.release(hostActivity?.window, "pairing_screen")
+    SolennePairScreen(
+        ui = ui,
+        onPair = onPair,
+        onRescan = onRescan,
+        onBack = onBack,
+        onPairingComplete = onPairingComplete,
+        onGoHome = onGoHome,
+        isFirstTimeWalkthrough = isFirstTimeWalkthrough,
+        homeThemeMode = homeThemeMode,
+    )
+}
+
+@Composable
+private fun SolennePcDisconnectedFrame(
+    isConnected: Boolean,
+    isConnecting: Boolean,
+    isLightTheme: Boolean,
+    onReconnect: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (isConnected) 1f else 0.14f,
+        animationSpec = tween(durationMillis = 360, easing = AppleFluidEasing),
+        label = "pc_disc_content_alpha",
+    )
+    val contentScale by animateFloatAsState(
+        targetValue = if (isConnected) 1f else 0.985f,
+        animationSpec = tween(durationMillis = 360, easing = AppleFluidEasing),
+        label = "pc_disc_content_scale",
+    )
+    val veilColor = if (isLightTheme) Color(0xFFFAF6EE).copy(alpha = 0.62f) else Color.Black.copy(alpha = 0.56f)
+    val primaryInk = if (isLightTheme) Color(0xFF231F1B) else Color(0xFFFAF9F5)
+    val secondaryInk = if (isLightTheme) Color(0xFF665F56) else Color(0xFF9A9A96)
+    val outlineColor = if (isLightTheme) Color(0xFFCBBFA9) else Color(0x38FFFFFF)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = contentAlpha
+                    scaleX = contentScale
+                    scaleY = contentScale
+                },
+        ) {
+            content()
         }
-    }
-
-    var host by remember { mutableStateOf(ui.discoveredHost) }
-    var code by remember { mutableStateOf("") }
-    var pairLink by remember { mutableStateOf("") }
-    var showLinkField by remember { mutableStateOf(false) }
-
-    LaunchedEffect(ui.discoveredHost) {
-        if (ui.discoveredHost.isNotEmpty() && host.isBlank()) {
-            host = ui.discoveredHost
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(28.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("Solenne", color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.6).sp)
-        Spacer(Modifier.height(8.dp))
-        Text("Open Solenne on your PC and enter the 6-digit pairing code, or paste a pairing link.", color = Color(0xFF8E8E93), fontSize = 14.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(24.dp))
 
         AnimatedVisibility(
-            visible = ui.pairPendingSas != null,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
+            visible = !isConnected,
+            enter = fadeIn(tween(300, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(220, easing = AppleFluidEasing)),
+            modifier = Modifier.fillMaxSize(),
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 18.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF14181F))
-                    .border(1.dp, Color(0x55FFFFFF), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .fillMaxSize()
+                    .background(veilColor),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "VERIFY MATCHING CODE ON PC",
-                    color = Color(0xFF9EA6B2),
-                    fontSize = 11.sp,
-                    letterSpacing = 1.4.sp,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = ui.pairPendingSas.orEmpty(),
-                    color = Color.White,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 2.sp,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (ui.pairSasConfirmed) {
-                        "Code confirmed. Waiting for PC approval..."
-                    } else {
-                        "Confirm this exact code matches your PC before pairing."
-                    },
-                    color = Color(0xFFB4BAC4),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                )
-                if (!ui.pairSasConfirmed) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TextButton(onClick = onRejectSas) {
-                            Text("Cancel", color = Color(0xFFFF6B6B), fontSize = 13.sp)
-                        }
-                        FrostedGlassButton(
-                            onClick = onConfirmSas,
-                            shape = RoundedCornerShape(10.dp),
-                            topAlpha = 0.28f,
-                            bottomAlpha = 0.14f,
-                            modifier = Modifier.height(38.dp),
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    SolenneMonitorIcon(
+                        color = secondaryInk,
+                        strokeWidthViewBox = 2f,
+                        modifier = Modifier.size(width = 44.dp, height = 34.dp),
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (isConnecting) "Reconnecting" else "PC not connected",
+                        color = primaryInk,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = (-0.2).sp,
+                    )
+                    Text(
+                        text = if (isConnecting) "Searching for your Windows PC" else "Waiting for connection on local Wi-Fi",
+                        color = secondaryInk,
+                        fontSize = 12.5.sp,
+                    )
+                    if (!isConnecting) {
+                        Spacer(Modifier.height(6.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(1.dp, outlineColor, RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { onReconnect() }
+                                .padding(horizontal = 18.dp),
                         ) {
                             Text(
-                                "Codes Match · Confirm",
-                                color = Color.White,
+                                text = "Reconnect",
+                                color = primaryInk,
                                 fontSize = 13.sp,
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                                fontWeight = FontWeight.Medium,
                             )
                         }
                     }
                 }
             }
         }
-
-        if (!showLinkField) {
-            OutlinedTextField(
-                value = host,
-                onValueChange = { host = it },
-                label = { Text("PC Address (Wi-Fi IP, or 127.0.0.1 for USB)", fontWeight = FontWeight.Normal) },
-                trailingIcon = {
-                    Text(
-                        text = "Scan",
-                        color = Color.White.copy(alpha = 0.72f),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Normal,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                host = ""
-                                onRescan()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6) },
-                label = { Text("6-digit Pairing Code", fontWeight = FontWeight.Normal) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(18.dp))
-            FrostedGlassButton(
-                onClick = { onPair(host, code) },
-                shape = RoundedCornerShape(14.dp),
-                topAlpha = 0.22f,
-                bottomAlpha = 0.10f,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) {
-                Text("Pair with PC", color = Color.White, fontWeight = FontWeight.Normal, fontSize = 15.sp)
-            }
-        } else {
-            OutlinedTextField(
-                value = pairLink,
-                onValueChange = { pairLink = it },
-                label = { Text("Pairing Link (solenne://pair?...)", fontWeight = FontWeight.Normal) },
-                trailingIcon = {
-                    Text(
-                        text = "Paste",
-                        color = Color.White.copy(alpha = 0.78f),
-                        fontSize = 12.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                val clipText = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                if (clipText.isNotEmpty()) pairLink = clipText
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(18.dp))
-            FrostedGlassButton(
-                onClick = { onPairUri(pairLink) },
-                shape = RoundedCornerShape(14.dp),
-                topAlpha = 0.22f,
-                bottomAlpha = 0.10f,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-            ) {
-                Text("Pair with Pinned Link", color = Color.White, fontWeight = FontWeight.Normal, fontSize = 15.sp)
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        TextButton(onClick = { showLinkField = !showLinkField }) {
-            Text(
-                text = if (showLinkField) "Use 6-digit code instead" else "Use QR / Pairing Link instead",
-                color = Color(0xFFA0A0A8),
-                fontSize = 12.5.sp,
-            )
-        }
-        AnimatedVisibility(visible = ui.errorText != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-            Text(ui.errorText ?: "", color = Color(0xFFFF6B6B), fontSize = 13.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(ui.statusText, color = Color(0xFF636366), fontSize = 12.sp, fontWeight = FontWeight.Normal, textAlign = TextAlign.Center)
     }
 }
 
@@ -586,7 +527,7 @@ private fun SolenneLaunchSplash() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF060607)),
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -599,29 +540,22 @@ private fun SolenneLaunchSplash() {
                 scaleY = s
             },
         ) {
-            // Minimal monochrome geometric mark
-            Canvas(modifier = Modifier.size(26.dp)) {
-                val sw = 1.5.dp.toPx()
-                val r = size.minDimension * 0.42f
-                drawCircle(
-                    color = Color(0xFFF5F5F7).copy(alpha = 0.90f),
-                    radius = r,
-                    style = Stroke(width = sw),
-                )
-                drawCircle(
-                    color = Color(0xFFF5F5F7).copy(alpha = 0.85f),
-                    radius = 2.2.dp.toPx(),
-                )
-            }
-            Spacer(Modifier.height(14.dp))
+            // Crisp 4-quadrant Solenne brand mark matching the system splash & app icon
+            Image(
+                painter = painterResource(id = R.drawable.ic_solenne_mark),
+                contentDescription = "Solenne",
+                colorFilter = ColorFilter.tint(Color.White),
+                modifier = Modifier.size(56.dp),
+            )
+            Spacer(Modifier.height(18.dp))
             Text(
                 text = "SOLENNE",
-                color = Color(0xFFF5F5F7).copy(alpha = 0.92f),
-                fontSize = 15.sp,
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 7.sp,
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Box(
                 modifier = Modifier
                     .width(34.dp)
@@ -639,6 +573,8 @@ fun SolennePagedWorkspace(
     ui: SolenneUiState,
     settings: SolenneSettings,
     client: SolenneClient,
+    externalDockLaunchNonce: Int = 0,
+    externalDockLaunchReason: String = "",
     initialBrightness: Float,
     onSetBrightness: (Float) -> Unit,
     onSetIdleDimmed: (Boolean) -> Unit,
@@ -647,21 +583,142 @@ fun SolennePagedWorkspace(
 ) {
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val enabledPages = remember(settings.enabledPages) { SolennePage.parseEnabled(settings.enabledPages) }
-    var inDockMode by remember { mutableStateOf(ui.isPaired && !ui.isManuallyDisconnected) }
+    val appContext = LocalContext.current
+    var isCharging by remember {
+        val sticky = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val plugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        mutableStateOf(plugged != 0)
+    }
+    DisposableEffect(appContext) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context?, intent: Intent?) {
+                val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+                isCharging = plugged != 0
+            }
+        }
+        appContext.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        onDispose {
+            try { appContext.unregisterReceiver(receiver) } catch (_: Throwable) {}
+        }
+    }
+
+    var showPairingModal by remember {
+        mutableStateOf(!settings.onboardingCompleted && !ui.isPaired)
+    }
+    // Existing paired users upgrading to v131 silently complete onboarding so auto-dock keeps working
+    LaunchedEffect(ui.isPaired, settings.onboardingCompleted, showPairingModal) {
+        if (ui.isPaired && !settings.onboardingCompleted && !showPairingModal) {
+            onCommitSettings(settings.copy(onboardingCompleted = true))
+        }
+    }
+    var inDockMode by remember {
+        mutableStateOf(
+            settings.onboardingCompleted && !showPairingModal && (
+                externalDockLaunchNonce > 0 ||
+                    (ui.isConnected && settings.autoStartOnPcConnect && !ui.isManuallyDisconnected) ||
+                    (isCharging && settings.autoStartOnCharge)
+                )
+        )
+    }
+    LaunchedEffect(inDockMode) {
+        SolenneAppLifecycle.isInDockMode = inDockMode
+    }
+    LaunchedEffect(settings.autoStartOnCharge, settings.autoStartOnPcConnect, settings.onboardingCompleted, showPairingModal) {
+        val canWakeFromBg = android.provider.Settings.canDrawOverlays(appContext)
+        SolenneAutoStartService.sync(
+            appContext,
+            settings.onboardingCompleted && !showPairingModal && canWakeFromBg && (settings.autoStartOnCharge || settings.autoStartOnPcConnect),
+        )
+    }
     var userExitedDock by remember { mutableStateOf(false) }
+    var launchedByPcAutoStart by remember { mutableStateOf(false) }
+    var sawPcConnectedInDock by remember { mutableStateOf(false) }
+    var prevCharging by remember { mutableStateOf(isCharging) }
+    LaunchedEffect(externalDockLaunchNonce) {
+        if (externalDockLaunchNonce > 0 && settings.onboardingCompleted && !showPairingModal) {
+            userExitedDock = false
+            launchedByPcAutoStart = (externalDockLaunchReason == "pc_connect")
+            sawPcConnectedInDock = ui.isConnected
+            inDockMode = true
+        }
+    }
     var showQuickSettings by remember { mutableStateOf(false) }
     val showSettings = !inDockMode || showQuickSettings
 
-    LaunchedEffect(ui.isConnected, ui.isManuallyDisconnected) {
-        if (ui.isConnected && !userExitedDock && !ui.isManuallyDisconnected) {
+    // Auto-Start on PC Connect: reserved for regular daily use after first-time onboarding completes
+    LaunchedEffect(
+        ui.isConnected,
+        ui.isManuallyDisconnected,
+        settings.autoStartOnPcConnect,
+        settings.onboardingCompleted,
+        showPairingModal,
+    ) {
+        if (!ui.isConnected) {
+            userExitedDock = false
+        } else {
+            if (inDockMode) sawPcConnectedInDock = true
+            if (
+                settings.onboardingCompleted &&
+                !showPairingModal &&
+                settings.autoStartOnPcConnect &&
+                !userExitedDock &&
+                !ui.isManuallyDisconnected &&
+                !inDockMode
+            ) {
+                launchedByPcAutoStart = true
+                sawPcConnectedInDock = true
+                inDockMode = true
+            }
+        }
+    }
+    // Auto-Start on Charge: reserved for regular daily use after first-time onboarding completes
+    LaunchedEffect(isCharging, settings.autoStartOnCharge, settings.onboardingCompleted, showPairingModal) {
+        if (!isCharging) {
+            userExitedDock = false
+        } else if (!prevCharging && settings.onboardingCompleted && !showPairingModal && settings.autoStartOnCharge) {
+            userExitedDock = false
+            launchedByPcAutoStart = false
             inDockMode = true
         }
+        prevCharging = isCharging
     }
     var musicChromeVisible by remember { mutableStateOf(true) }
     var isFacesEditing by remember { mutableStateOf(false) }
     val pagerScope = rememberCoroutineScope()
 
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { enabledPages.size })
+    val resolveDefaultDockPageIdx: () -> Int = {
+        val playingNow = ui.isConnected && ui.playback.state.equals("playing", ignoreCase = true)
+        val musicIdx = enabledPages.indexOf(SolennePage.MUSIC)
+        if (settings.autoSwitchToMusicOnPlay && playingNow && musicIdx >= 0) {
+            musicIdx
+        } else {
+            val targetId = if (settings.defaultDockScreen == "last") settings.lastDockPageId else settings.defaultDockScreen
+            val idx = enabledPages.indexOfFirst { it.id == targetId }
+            if (idx >= 0) idx else 0
+        }
+    }
+    val pagerState = rememberPagerState(
+        initialPage = resolveDefaultDockPageIdx(),
+        pageCount = { enabledPages.size },
+    )
+    var prevInDockMode by remember { mutableStateOf(inDockMode) }
+    var explicitDockTargetPending by remember { mutableStateOf(false) }
+    var startupMusicHandled by remember { mutableStateOf(false) }
+    var dockSessionStartMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(inDockMode) {
+        if (inDockMode && !prevInDockMode) {
+            dockSessionStartMs = System.currentTimeMillis()
+            startupMusicHandled = explicitDockTargetPending
+            if (!explicitDockTargetPending) {
+                val targetIdx = resolveDefaultDockPageIdx()
+                if (targetIdx in enabledPages.indices && pagerState.currentPage != targetIdx) {
+                    pagerState.scrollToPage(targetIdx)
+                }
+            }
+            explicitDockTargetPending = false
+        }
+        prevInDockMode = inDockMode
+    }
 
     LaunchedEffect(enabledPages.size) {
         if (pagerState.currentPage >= enabledPages.size) {
@@ -706,14 +763,70 @@ fun SolennePagedWorkspace(
             )
         }
     }
+    // Silky fade-in from obsidian whenever entering Dock Mode or waking via Auto-Start
+    LaunchedEffect(inDockMode, externalDockLaunchNonce) {
+        if (inDockMode) {
+            transitionVeil.snapTo(1f)
+            transitionVeil.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 540, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)),
+            )
+        }
+    }
+    // Auto-Sleep when PC turns off: if launched by PC-boot Auto-Start and PC stays offline for 8s,
+    // smoothly fade to black, dismiss Dock to background, and release screen wake so display sleeps.
+    LaunchedEffect(inDockMode, ui.isConnected, launchedByPcAutoStart, sawPcConnectedInDock, settings.autoStartOnPcConnect) {
+        if (inDockMode && launchedByPcAutoStart && sawPcConnectedInDock && settings.autoStartOnPcConnect && !ui.isConnected) {
+            delay(8_000L)
+            if (!ui.isConnected && inDockMode && launchedByPcAutoStart) {
+                transitionVeil.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 560, easing = AppleFluidEasing),
+                )
+                showQuickSettings = false
+                launchedByPcAutoStart = false
+                sawPcConnectedInDock = false
+                inDockMode = false
+                (appContext as? MainActivity)?.sleepAndDismissDock()
+                transitionVeil.snapTo(0f)
+            }
+        }
+    }
 
-    // Standby / Dock Mode: automatically switch to the user's selected Clock Face on PC lock or inactivity
+    // Track phone interaction & music state for smart inactivity detection
+    var lastDockTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var dockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(inDockMode, settings.dockModeEnabled, settings.dockIdleTimeoutSec) {
+        if (!inDockMode || !settings.dockModeEnabled || settings.dockIdleTimeoutSec <= 0) return@LaunchedEffect
+        lastDockTouchMs = System.currentTimeMillis()
+        while (true) {
+            dockNowMs = System.currentTimeMillis()
+            delay(5_000L)
+        }
+    }
+    LaunchedEffect(pagerState.currentPage) {
+        lastDockTouchMs = System.currentTimeMillis()
+    }
+    val dockPhoneIdleSec = ((dockNowMs - lastDockTouchMs).coerceAtLeast(0L) / 1000L).toInt()
+    val isMusicPlaying = ui.isConnected && ui.playback.state.equals("playing", ignoreCase = true)
+    val activePageForStandby = enabledPages.getOrElse(pagerState.currentPage) { enabledPages.first() }
+    val isActiveUtilityScreen = activePageForStandby == SolennePage.DECK ||
+        activePageForStandby == SolennePage.FOCUS ||
+        activePageForStandby == SolennePage.NUMPAD
+
+    // Standby / Dock Mode: switch to Clock Face ONLY on PC Lock or genuine idle (never while music plays or on Deck/Focus/Numpad)
     val standbyTriggered = settings.dockModeEnabled &&
         ui.facesDeck.isNotEmpty() &&
         ui.isConnected &&
         (
             (settings.dockDimOnPcLock && ui.pcLocked) ||
-            (settings.dockIdleTimeoutSec > 0 && ui.pcIdleSec >= settings.dockIdleTimeoutSec)
+            (
+                settings.dockIdleTimeoutSec > 0 &&
+                !isMusicPlaying &&
+                !isActiveUtilityScreen &&
+                ui.pcIdleSec >= settings.dockIdleTimeoutSec &&
+                dockPhoneIdleSec >= settings.dockIdleTimeoutSec
+            )
         )
     var pageBeforeStandby by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(standbyTriggered, enabledPages) {
@@ -736,40 +849,72 @@ fun SolennePagedWorkspace(
         }
     }
 
-    // Auto-Open Music on Play (toggleable): smoothly fades to Music whenever playback is detected
-    // on launch or starts playing on PC, without fighting manual swipes away from Music.
-    var musicAutoSwitchedToClock by remember { mutableStateOf(false) }
-    var handledAutoMusicForCurrentPlay by remember { mutableStateOf(false) }
-    val isMusicPlaying = ui.isConnected && ui.playback.state.equals("playing", ignoreCase = true)
+    // Remember last active Dock screen for "Last Used" default screen mode
+    val latestSettingsForPage by rememberUpdatedState(settings)
+    LaunchedEffect(pagerState.settledPage, inDockMode, standbyTriggered, pendingFadeTarget, enabledPages) {
+        if (inDockMode && !standbyTriggered && pendingFadeTarget == null) {
+            val settled = enabledPages.getOrNull(pagerState.settledPage) ?: return@LaunchedEffect
+            if (settled.id != latestSettingsForPage.lastDockPageId) {
+                onCommitSettings(latestSettingsForPage.copy(lastDockPageId = settled.id))
+            }
+        }
+    }
 
-    LaunchedEffect(isMusicPlaying) {
-        if (!isMusicPlaying) {
-            handledAutoMusicForCurrentPlay = false
+    // AMOLED burn-in protection: subtle +-3dp micro-orbit every 3 min in Dock Mode
+    var dockBurnInStep by remember { mutableIntStateOf(0) }
+    LaunchedEffect(inDockMode, settings.oledBurnInProtection, showQuickSettings, isFacesEditing) {
+        if (!inDockMode || !settings.oledBurnInProtection || showQuickSettings || isFacesEditing) {
+            dockBurnInStep = 0
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(180_000L)
+            dockBurnInStep = (dockBurnInStep + 1) % 8
+        }
+    }
+    val burnInOrbit = remember {
+        listOf(0f to 0f, 3f to 0f, 3f to 3f, 0f to 3f, -3f to 3f, -3f to 0f, -3f to -3f, 0f to -3f)
+    }
+    val targetBurnInDp = if (inDockMode && settings.oledBurnInProtection) burnInOrbit[dockBurnInStep % burnInOrbit.size] else (0f to 0f)
+    val burnInShiftX by animateFloatAsState(
+        targetValue = targetBurnInDp.first,
+        animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+        label = "oledShiftX",
+    )
+    val burnInShiftY by animateFloatAsState(
+        targetValue = targetBurnInDp.second,
+        animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+        label = "oledShiftY",
+    )
+
+    // Open Music on Startup (toggleable): only opens Music during initial Dock launch when audio
+    // is already playing (within the first 4s warm-up before any manual swipe). Never interrupts later!
+    var musicAutoSwitchedToClock by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState.isScrollInProgress, inDockMode) {
+        if (inDockMode && pagerState.isScrollInProgress) {
+            startupMusicHandled = true
         }
     }
     LaunchedEffect(
+        inDockMode,
         isMusicPlaying,
-        handledAutoMusicForCurrentPlay,
+        startupMusicHandled,
         settings.autoSwitchToMusicOnPlay,
         enabledPages,
         showSettings,
         isFacesEditing,
     ) {
-        if (!isMusicPlaying || showSettings || isFacesEditing) return@LaunchedEffect
+        if (!inDockMode || startupMusicHandled || !settings.autoSwitchToMusicOnPlay || showSettings || isFacesEditing) {
+            return@LaunchedEffect
+        }
+        if ((System.currentTimeMillis() - dockSessionStartMs) > 4_000L) {
+            startupMusicHandled = true
+            return@LaunchedEffect
+        }
+        if (!isMusicPlaying) return@LaunchedEffect
+        startupMusicHandled = true
         val musicIdx = enabledPages.indexOf(SolennePage.MUSIC)
-        val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
-        if (musicIdx < 0) return@LaunchedEffect
-
-        val activePageNow = enabledPages.getOrNull(pagerState.currentPage)
-        if (settings.autoSwitchToMusicOnPlay && !handledAutoMusicForCurrentPlay) {
-            handledAutoMusicForCurrentPlay = true
-            musicAutoSwitchedToClock = false
-            // Only auto-jump to Music from ambient Clock/Faces — NEVER hijack Deck, PC Stats, Focus, or other active tools!
-            if (activePageNow == SolennePage.CLOCK && pagerState.currentPage != musicIdx) {
-                requestSmoothFadeToPage(musicIdx)
-            }
-        } else if (musicAutoSwitchedToClock && pagerState.currentPage == clockIdx) {
-            musicAutoSwitchedToClock = false
+        if (musicIdx >= 0 && pagerState.currentPage != musicIdx) {
             requestSmoothFadeToPage(musicIdx)
         }
     }
@@ -782,7 +927,95 @@ fun SolennePagedWorkspace(
     val currentPage = enabledPages.getOrElse(pagerState.currentPage) { enabledPages.first() }
     val showBottomIndicator = enabledPages.size > 1 && (currentPage != SolennePage.MUSIC || musicChromeVisible)
 
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060607))) {
+    // Unified auto-hide HUD for Dock Mode (back-to-home arrow + minimal settings gear)
+    // Auto-hides after 3.8s so it never overlaps screen components; reappears only on an
+    // unconsumed tap on empty/non-interactive space (or when Music chrome wakes up).
+    var dockHudVisible by remember { mutableStateOf(true) }
+    var dockHudTouchNonce by remember { mutableIntStateOf(0) }
+    var dockBrightness by remember { mutableFloatStateOf(initialBrightness.coerceIn(0.02f, 1.0f)) }
+    LaunchedEffect(inDockMode) {
+        if (inDockMode) {
+            dockHudVisible = true
+            dockHudTouchNonce += 1
+        }
+    }
+    LaunchedEffect(musicChromeVisible) {
+        if (inDockMode && currentPage == SolennePage.MUSIC && musicChromeVisible) {
+            dockHudVisible = true
+            dockHudTouchNonce += 1
+        }
+    }
+    LaunchedEffect(dockHudVisible, dockHudTouchNonce, inDockMode, showQuickSettings) {
+        if (inDockMode && dockHudVisible && !showQuickSettings) {
+            delay(3800L)
+            dockHudVisible = false
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF060607))
+            .pointerInput(inDockMode, showQuickSettings, isFacesEditing) {
+                awaitPointerEventScope {
+                    var downPos: Offset? = null
+                    var downTime = 0L
+                    var downId: androidx.compose.ui.input.pointer.PointerId? = null
+                    var movedTooMuch = false
+                    var consumedDuringGesture = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        if (inDockMode && event.changes.any { it.pressed }) {
+                            lastDockTouchMs = System.currentTimeMillis()
+                        }
+                        if (!inDockMode || showQuickSettings || isFacesEditing) {
+                            downPos = null
+                            downId = null
+                            continue
+                        }
+                        val changes = event.changes
+                        if (changes.size > 1) {
+                            downPos = null
+                            downId = null
+                            continue
+                        }
+                        val change = changes.firstOrNull() ?: continue
+                        if (change.pressed && !change.previousPressed) {
+                            downPos = change.position
+                            downTime = change.uptimeMillis
+                            downId = change.id
+                            movedTooMuch = false
+                            consumedDuringGesture = change.isConsumed
+                        } else if (downId == change.id && change.pressed) {
+                            if (change.isConsumed) consumedDuringGesture = true
+                            val start = downPos
+                            if (start != null && (change.position - start).getDistance() > viewConfiguration.touchSlop) {
+                                movedTooMuch = true
+                            }
+                        } else if (downId == change.id && !change.pressed && change.previousPressed) {
+                            val start = downPos
+                            val elapsed = change.uptimeMillis - downTime
+                            val wasConsumed = consumedDuringGesture || change.isConsumed
+                            val isCleanEmptyTap = start != null &&
+                                !movedTooMuch &&
+                                !wasConsumed &&
+                                elapsed in 0L..420L &&
+                                (change.position - start).getDistance() <= viewConfiguration.touchSlop
+                            if (isCleanEmptyTap) {
+                                if (dockHudVisible) {
+                                    dockHudVisible = false
+                                } else {
+                                    dockHudVisible = true
+                                    dockHudTouchNonce += 1
+                                }
+                            }
+                            downPos = null
+                            downId = null
+                        }
+                    }
+                }
+            },
+    ) {
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = !isFacesEditing && pendingFadeTarget == null,
@@ -797,6 +1030,8 @@ fun SolennePagedWorkspace(
                     val s = 1f - (0.014f * transitionVeil.value)
                     scaleX = s
                     scaleY = s
+                    translationX = burnInShiftX.dp.toPx()
+                    translationY = burnInShiftY.dp.toPx()
                 },
         ) { pageIdx ->
             Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
@@ -823,8 +1058,16 @@ fun SolennePagedWorkspace(
                             requestSmoothFadeToPage(clockIdx)
                         }
                     },
-                    initialBrightness = initialBrightness,
-                    onSetBrightness = onSetBrightness,
+                    dockHudVisible = dockHudVisible,
+                    onWakeDockHud = {
+                        dockHudVisible = true
+                        dockHudTouchNonce += 1
+                    },
+                    initialBrightness = dockBrightness,
+                    onSetBrightness = { lvl ->
+                        dockBrightness = lvl.coerceIn(0.02f, 1.0f)
+                        onSetBrightness(dockBrightness)
+                    },
                     onSetIdleDimmed = onSetIdleDimmed,
                     onCommitSettings = onCommitSettings,
                 )
@@ -851,49 +1094,160 @@ fun SolennePagedWorkspace(
                     },
                     onEditModeChanged = { isFacesEditing = it },
                 )
-                SolennePage.DECK -> MonochromeDeckPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
-                    onTriggerDeck = { id, conf, newWin -> client.triggerDeckButton(id, conf, newWin) },
-                    onSelectProfile = { prof -> client.setDeckProfile(prof) },
-                    onSetVolume = { pct -> client.setVolume(pct) },
-                    onToggleMute = { client.toggleMute() },
-                    onToggleMicMute = { client.toggleMicMute() },
-                    onSetAppVolume = { id, pct -> client.setAppVolume(id, pct) },
-                    onToggleAppMute = { id -> client.toggleAppMute(id) },
-                    onSetMonitorBrightness = { target, pct, mode -> client.setMonitorBrightness(target, pct, mode) },
-                    onSwitchDisplayMode = { mode -> client.switchDisplayMode(mode) },
-                    onSystemToggle = { cmd -> client.sendDeckSystemCommand(cmd) },
-                    initialNote = settings.scratchpadNote,
-                    onSaveNote = { note -> onCommitSettings(settings.copy(scratchpadNote = note)) },
-                    onSendClipboardToPc = { txt -> client.setPcClipboard(txt) },
-                    onFocusWindow = { client.focusWindow(it) },
-                    onCloseWindow = { client.closeWindow(it) },
-                    onToggleAutoContext = { en -> client.setAutoContextEnabled(en) },
-                    onResumeAutoContext = { client.resumeAutoContext() },
-                    onOpenSettings = { showQuickSettings = true },
-                )
-                SolennePage.STATS -> PcStatsPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
-                    onRequestTopProcesses = { metric -> client.requestTopProcesses(metric) },
-                    onOpenSettings = { showQuickSettings = true },
-                )
+                SolennePage.DECK -> {
+                    val deckIsLight = !rememberHomePalette(settings.homeThemeMode).isDark
+                    SolennePcDisconnectedFrame(
+                        isConnected = ui.isConnected,
+                        isConnecting = ui.isConnecting,
+                        isLightTheme = deckIsLight,
+                        onReconnect = { client.reconnectNow() },
+                    ) {
+                        MonochromeDeckPage(
+                            isLandscape = isLandscape,
+                            ui = ui,
+                            onTriggerDeck = { id, conf, newWin -> client.triggerDeckButton(id, conf, newWin) },
+                            onSelectProfile = { prof -> client.setDeckProfile(prof) },
+                            onSetVolume = { pct -> client.setVolume(pct) },
+                            onToggleMute = { client.toggleMute() },
+                            onToggleMicMute = { client.toggleMicMute() },
+                            onSetAppVolume = { id, pct -> client.setAppVolume(id, pct) },
+                            onToggleAppMute = { id -> client.toggleAppMute(id) },
+                            onSetMonitorBrightness = { target, pct, mode -> client.setMonitorBrightness(target, pct, mode) },
+                            onSwitchDisplayMode = { mode -> client.switchDisplayMode(mode) },
+                            onSystemToggle = { cmd -> client.sendDeckSystemCommand(cmd) },
+                            initialNote = settings.scratchpadNote,
+                            onSaveNote = { note -> onCommitSettings(settings.copy(scratchpadNote = note)) },
+                            onSendClipboardToPc = { txt -> client.setPcClipboard(txt) },
+                            onFocusWindow = { client.focusWindow(it) },
+                            onCloseWindow = { client.closeWindow(it) },
+                            onToggleAutoContext = { en -> client.setAutoContextEnabled(en) },
+                            onResumeAutoContext = { client.resumeAutoContext() },
+                            homeThemeMode = settings.homeThemeMode,
+                            onOpenSettings = { showQuickSettings = true },
+                        )
+                    }
+                }
+                SolennePage.STATS -> {
+                    val statsIsLight = !rememberHomePalette(settings.homeThemeMode).isDark
+                    SolennePcDisconnectedFrame(
+                        isConnected = ui.isConnected,
+                        isConnecting = ui.isConnecting,
+                        isLightTheme = statsIsLight,
+                        onReconnect = { client.reconnectNow() },
+                    ) {
+                        PcStatsPage(
+                            isLandscape = isLandscape,
+                            ui = ui,
+                            onRequestTopProcesses = { metric -> client.requestTopProcesses(metric) },
+                            homeThemeMode = settings.homeThemeMode,
+                            onOpenSettings = { showQuickSettings = true },
+                        )
+                    }
+                }
                 SolennePage.FOCUS -> FocusPomodoroPage(
                     isLandscape = isLandscape,
                     ui = ui,
                     onSelectStudyProfile = { client.setDeckProfile("Study") },
                     onPauseMusic = { if (ui.playback.state == "playing") client.playPause() },
+                    homeThemeMode = settings.homeThemeMode,
                     onOpenSettings = { showQuickSettings = true },
                 )
-                SolennePage.NUMPAD -> QuickNumpadPage(
-                    isLandscape = isLandscape,
-                    ui = ui,
-                    onSendKey = { client.sendNumpadKey(it) },
-                    onOpenSettings = { showQuickSettings = true },
-                )
+                SolennePage.NUMPAD -> {
+                    val numpadIsLight = !rememberHomePalette(settings.homeThemeMode).isDark
+                    SolennePcDisconnectedFrame(
+                        isConnected = ui.isConnected,
+                        isConnecting = ui.isConnecting,
+                        isLightTheme = numpadIsLight,
+                        onReconnect = { client.reconnectNow() },
+                    ) {
+                        QuickNumpadPage(
+                            isLandscape = isLandscape,
+                            ui = ui,
+                            onSendKey = { client.sendNumpadKey(it) },
+                            homeThemeMode = settings.homeThemeMode,
+                            onOpenSettings = { showQuickSettings = true },
+                        )
+                    }
+                }
             }
             }
+        }
+
+        // Unified minimal Dock Mode top-left back-to-home arrow (ALL Dock screens including Clock Faces, auto-hides after 3.8s)
+        AnimatedVisibility(
+            visible = inDockMode && dockHudVisible && !showQuickSettings && !isFacesEditing,
+            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.90f),
+            exit = fadeOut(tween(260)) + scaleOut(tween(260), targetScale = 0.90f),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .zIndex(25f)
+                .padding(top = 12.dp, start = 12.dp),
+        ) {
+            val activeDockPage = enabledPages.getOrNull(pagerState.currentPage)
+            val deckPaletteIsLight = (
+                activeDockPage == SolennePage.DECK ||
+                    activeDockPage == SolennePage.STATS ||
+                    activeDockPage == SolennePage.FOCUS ||
+                    activeDockPage == SolennePage.NUMPAD
+                ) && !rememberHomePalette(settings.homeThemeMode).isDark
+            SolenneDockMinimalBackIcon(
+                darkInk = deckPaletteIsLight,
+                onClick = {
+                    userExitedDock = true
+                    showQuickSettings = false
+                    inDockMode = false
+                },
+            )
+        }
+
+        // Global left-edge vertical swipe for Volume across ALL Dock Mode screens
+        if (inDockMode && !showQuickSettings && !isFacesEditing && settings.edgeVolumeGestureEnabled) {
+            PosterLeftEdgeVolumeOverlay(
+                currentVolume = ui.volume,
+                isMuted = ui.isMuted,
+                accentColor = Color(0xFFFAF9F5),
+                onVolumeChange = { vol -> client.setVolume(vol) },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(vertical = 52.dp),
+            )
+        }
+
+        // Global right-edge vertical swipe for Brightness across ALL Dock Mode screens
+        if (inDockMode && !showQuickSettings && !isFacesEditing && settings.edgeBrightnessGestureEnabled) {
+            PosterRightEdgeBrightnessOverlay(
+                currentBrightness = dockBrightness,
+                onBrightnessChange = { lvl ->
+                    dockBrightness = lvl.coerceIn(0.02f, 1.0f)
+                    onSetBrightness(dockBrightness)
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(vertical = 52.dp),
+            )
+        }
+
+        // Unified minimal Dock Mode top-right settings gear (synced with Back arrow & Music Layout icon, auto-hides after 3.8s)
+        AnimatedVisibility(
+            visible = inDockMode && dockHudVisible && !showQuickSettings && !isFacesEditing,
+            enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.90f),
+            exit = fadeOut(tween(260)) + scaleOut(tween(260), targetScale = 0.90f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .zIndex(25f)
+                .padding(top = 12.dp, end = 12.dp),
+        ) {
+            val activeDockPage = enabledPages.getOrNull(pagerState.currentPage)
+            val deckPaletteIsLight = (
+                activeDockPage == SolennePage.DECK ||
+                    activeDockPage == SolennePage.STATS ||
+                    activeDockPage == SolennePage.FOCUS ||
+                    activeDockPage == SolennePage.NUMPAD
+                ) && !rememberHomePalette(settings.homeThemeMode).isDark
+            SolenneDockMinimalSettingsIcon(
+                darkInk = deckPaletteIsLight,
+                onClick = { showQuickSettings = true },
+            )
         }
 
         // Ultra-minimal bottom-center screen indicator (active line + inactive dots; zero card chrome)
@@ -957,15 +1311,29 @@ fun SolennePagedWorkspace(
         // Orientation follows Dock Mode (Landscape) vs Home Screen (Portrait); Quick Settings stays Landscape!
         val hostActivity = LocalContext.current as? android.app.Activity
         LaunchedEffect(inDockMode) {
+            (hostActivity as? MainActivity)?.setImmersiveFullScreen(inDockMode)
             hostActivity?.requestedOrientation = if (inDockMode) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
+        LaunchedEffect(inDockMode, isCharging, settings.keepScreenOnMode, hostActivity) {
+            val win = hostActivity?.window ?: return@LaunchedEffect
+            val keepOn = when (settings.keepScreenOnMode) {
+                "always" -> inDockMode
+                "charging" -> inDockMode && isCharging
+                else -> false
+            }
+            if (keepOn) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
         DisposableEffect(Unit) {
             onDispose {
-                hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
         BackHandler(enabled = showQuickSettings) { showQuickSettings = false }
@@ -973,8 +1341,10 @@ fun SolennePagedWorkspace(
         // PART 2: Compact Landscape Quick Settings Overlay inside Dock Mode (zero rotation!)
         AnimatedVisibility(
             visible = inDockMode && showQuickSettings,
-            enter = fadeIn(tween(180, easing = AppleFluidEasing)),
-            exit = fadeOut(tween(140, easing = AppleFluidEasing)),
+            enter = fadeIn(tween(220, easing = AppleFluidEasing)) +
+                scaleIn(initialScale = 0.94f, animationSpec = tween(240, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(170, easing = AppleFluidEasing)) +
+                scaleOut(targetScale = 0.96f, animationSpec = tween(170, easing = AppleFluidEasing)),
         ) {
             DockQuickSettingsOverlay(
                 ui = ui,
@@ -983,17 +1353,56 @@ fun SolennePagedWorkspace(
                 onExitDockMode = {
                     showQuickSettings = false
                     userExitedDock = true
+                    launchedByPcAutoStart = false
                     inDockMode = false
                 },
                 onClose = { showQuickSettings = false },
             )
         }
 
-        // PART 1: Dedicated Portrait Home Screen (PC Hub + Full Settings + Floating Dock Mode button)
+        val reducedMotion = rememberReducedMotion()
+        val completeOnboardingIfNeeded: () -> Unit = {
+            if (!settings.onboardingCompleted) {
+                onCommitSettings(settings.copy(onboardingCompleted = true))
+            }
+        }
+        val enterDockAfterPairing: () -> Unit = {
+            completeOnboardingIfNeeded()
+            val idx = resolveDefaultDockPageIdx()
+            if (idx in enabledPages.indices) {
+                explicitDockTargetPending = true
+                pagerScope.launch { pagerState.scrollToPage(idx) }
+            }
+            userExitedDock = false
+            launchedByPcAutoStart = false
+            showQuickSettings = false
+            inDockMode = true
+            showPairingModal = false
+        }
+        val goHomeAfterPairing: () -> Unit = {
+            completeOnboardingIfNeeded()
+            userExitedDock = true
+            launchedByPcAutoStart = false
+            showQuickSettings = false
+            inDockMode = false
+            showPairingModal = false
+        }
+
+        // PART 1: Dedicated Portrait Home Screen & Settings Hub
         AnimatedVisibility(
-            visible = !inDockMode,
-            enter = fadeIn(tween(220, easing = AppleFluidEasing)),
-            exit = fadeOut(tween(160, easing = AppleFluidEasing)),
+            visible = !inDockMode && !showPairingModal,
+            enter = if (reducedMotion) {
+                fadeIn(tween(140))
+            } else {
+                fadeIn(tween(260, easing = AppleFluidEasing)) +
+                    scaleIn(initialScale = 0.96f, animationSpec = tween(260, easing = AppleFluidEasing))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(120))
+            } else {
+                fadeOut(tween(220, easing = AppleFluidEasing)) +
+                    scaleOut(targetScale = 1.05f, animationSpec = tween(220, easing = AppleFluidEasing))
+            },
         ) {
             SolenneHomeScreen(
                 ui = ui,
@@ -1002,8 +1411,22 @@ fun SolennePagedWorkspace(
                 onImportLocalLyrics = { raw, name -> client.importLocalLyricsFile(raw, name) },
                 onPreview = onPreviewSettings,
                 onCommit = onCommitSettings,
-                onEnterDockMode = {
+                onEnterDockMode = { targetPage ->
+                    if (targetPage != null) {
+                        val idx = enabledPages.indexOf(targetPage)
+                        if (idx >= 0) {
+                            explicitDockTargetPending = true
+                            pagerScope.launch { pagerState.scrollToPage(idx) }
+                        }
+                    } else {
+                        val idx = resolveDefaultDockPageIdx()
+                        if (idx in enabledPages.indices) {
+                            explicitDockTargetPending = true
+                            pagerScope.launch { pagerState.scrollToPage(idx) }
+                        }
+                    }
                     userExitedDock = false
+                    launchedByPcAutoStart = false
                     showQuickSettings = false
                     inDockMode = true
                 },
@@ -1013,12 +1436,49 @@ fun SolennePagedWorkspace(
                 },
                 onReconnect = { client.reconnectNow() },
                 onUnpair = {
-                    userExitedDock = false
+                    userExitedDock = true
                     inDockMode = false
                     client.unpair()
                 },
-                onClearPushedFaces = { client.clearPushedFaces() },
-                onClearAllCaches = { client.clearAllCachesAndWebData() },
+                onOpenPairing = {
+                    showPairingModal = true
+                },
+                onPair = { host, code -> client.pair(host, code) },
+                onRescan = { client.rescanForPc() },
+                onSelectFace = { id -> client.selectFace(id) },
+                onDeleteFace = { id -> client.deleteFace(id) },
+                onRestoreStarterFaces = { client.restoreStarterFaces() },
+            )
+        }
+
+        // Pairing flow overlay triggered from "Pair your PC" pill or Settings -> Connection
+        AnimatedVisibility(
+            visible = showPairingModal,
+            enter = if (reducedMotion) {
+                fadeIn(tween(120))
+            } else {
+                fadeIn(tween(320, easing = AppleFluidEasing)) +
+                    scaleIn(initialScale = 0.965f, animationSpec = tween(360, easing = AppleFluidEasing))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(120))
+            } else {
+                fadeOut(tween(340, easing = AppleFluidEasing)) +
+                    scaleOut(targetScale = 1.035f, animationSpec = tween(360, easing = AppleFluidEasing))
+            },
+        ) {
+            PairingScreen(
+                ui = ui,
+                onPair = { host, code -> client.pair(host, code) },
+                onRescan = { client.rescanForPc() },
+                onBack = {
+                    completeOnboardingIfNeeded()
+                    showPairingModal = false
+                },
+                onPairingComplete = enterDockAfterPairing,
+                onGoHome = goHomeAfterPairing,
+                isFirstTimeWalkthrough = !settings.onboardingCompleted,
+                homeThemeMode = settings.homeThemeMode,
             )
         }
     }
@@ -1041,6 +1501,8 @@ fun MusicScreen(
     onOpenSettings: () -> Unit,
     onChromeVisibilityChanged: (Boolean) -> Unit,
     onSwitchToClockFace: () -> Unit = {},
+    dockHudVisible: Boolean = true,
+    onWakeDockHud: () -> Unit = {},
     initialBrightness: Float,
     onSetBrightness: (Float) -> Unit,
     onSetIdleDimmed: (Boolean) -> Unit,
@@ -1229,26 +1691,41 @@ fun MusicScreen(
         onChromeVisibilityChanged(!isPosterMode)
     }
 
-    // Idle Auto-Dim
-    LaunchedEffect(isPlaying, showSettings, settings.idleAutoDimSec, lastInteractionMs) {
-        if (isPlaying || showSettings || settings.idleAutoDimSec <= 0) {
+    // Smart Idle Auto-Dim (unified with Dock Mode: never dims while music is playing)
+    LaunchedEffect(
+        isPlaying,
+        showSettings,
+        settings.dockModeEnabled,
+        settings.dockDimOnPcLock,
+        settings.dockIdleTimeoutSec,
+        ui.isConnected,
+        ui.pcLocked,
+        lastInteractionMs,
+    ) {
+        if (!settings.dockModeEnabled || isPlaying || showSettings) {
             isIdleDimmed = false
             onSetIdleDimmed(false)
             return@LaunchedEffect
         }
+        if (settings.dockDimOnPcLock && ui.isConnected && ui.pcLocked) {
+            isIdleDimmed = true
+            onSetIdleDimmed(true)
+            return@LaunchedEffect
+        }
         isIdleDimmed = false
         onSetIdleDimmed(false)
-        delay(settings.idleAutoDimSec * 1000L)
+        if (settings.dockIdleTimeoutSec <= 0) return@LaunchedEffect
+        delay(settings.dockIdleTimeoutSec * 1000L)
         isIdleDimmed = true
         onSetIdleDimmed(true)
     }
 
     DisposableEffect(Unit) { onDispose { onSetIdleDimmed(false) } }
 
-    // Gentle Pixel Shift in Poster Mode (every 45s)
+    // Gentle Pixel Shift in Poster Mode (every 45s when AMOLED protection is on)
     var shiftStep by remember { mutableIntStateOf(0) }
-    LaunchedEffect(isPosterMode) {
-        if (!isPosterMode) {
+    LaunchedEffect(isPosterMode, settings.oledBurnInProtection) {
+        if (!isPosterMode || !settings.oledBurnInProtection) {
             shiftStep = 0
             return@LaunchedEffect
         }
@@ -1290,8 +1767,18 @@ fun MusicScreen(
         label = "gear_rot",
     )
 
+    val curDockHudVisible by rememberUpdatedState(dockHudVisible)
+    val curOnWakeDockHud by rememberUpdatedState(onWakeDockHud)
     val togglePoster: () -> Unit = {
-        if (settings.posterModeEnabled) isPosterMode = !isPosterMode
+        if (!isPosterMode && !curDockHudVisible) {
+            curOnWakeDockHud()
+        } else if (settings.posterModeEnabled) {
+            val nextPoster = !isPosterMode
+            isPosterMode = nextPoster
+            if (!nextPoster) curOnWakeDockHud()
+        } else {
+            curOnWakeDockHud()
+        }
     }
     val handlePlayPause: () -> Unit = { autoPausedByMute = false; onPlayPause() }
     val handleNext: () -> Unit = { lastSlideDir = 1; autoPausedByMute = false; onNext() }
@@ -1312,7 +1799,6 @@ fun MusicScreen(
             seekPinTargetMs = target
             seekPinAtElapsedMs = SystemClock.elapsedRealtime()
             seekPinBasePlaybackElapsed = ui.playback.receivedAtElapsedMs
-            lastValidPosMs = target
             livePosMsState.longValue = target
             onSeek(target)
         }
@@ -1435,10 +1921,18 @@ fun MusicScreen(
                     }
                 }
             }
-            .pointerInput(settings.posterModeEnabled) {
-                if (settings.posterModeEnabled) {
-                    detectTapGestures(onTap = { togglePoster() })
-                }
+            .pointerInput(settings.posterModeEnabled, dockHudVisible, isPosterMode) {
+                detectTapGestures(
+                    onTap = {
+                        if (!isPosterMode && !dockHudVisible) {
+                            onWakeDockHud()
+                        } else if (settings.posterModeEnabled) {
+                            togglePoster()
+                        } else {
+                            onWakeDockHud()
+                        }
+                    },
+                )
             },
     ) {
         val effectiveBgStyle = if (useIosSplitCanvas) "black" else "mesh"
@@ -1513,53 +2007,10 @@ fun MusicScreen(
         val curEffectiveLayoutMode by rememberUpdatedState(effectiveLayoutMode)
         val curIsLandscape by rememberUpdatedState(isLandscape)
 
-        // Main Music Surface (vertical swipe disabled over lyrics scroll zones so lyrics scrolling never conflicts)
+        // Main Music Surface (layout switching uses the dedicated auto-hide Layout icon)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(layoutSwipeThresholdPx) {
-                    var dragY = 0f
-                    var switched = false
-                    var allowLayoutSwipe = true
-                    detectVerticalDragGestures(
-                        onDragStart = { startOffset ->
-                            dragY = 0f
-                            switched = false
-                            val mode = curEffectiveLayoutMode
-                            allowLayoutSwipe = when (mode) {
-                                // Pure Lyrics: full screen is scrollable lyrics -> use auto-hide HUD pill
-                                3 -> false
-                                // Split Lyrics: only left album-art side swipes layouts (right side scrolls lyrics)
-                                2 -> if (curIsLandscape) {
-                                    startOffset.x < size.width * 0.38f
-                                } else {
-                                    startOffset.y < size.height * 0.35f
-                                }
-                                else -> true
-                            }
-                        },
-                        onDragCancel = {
-                            dragY = 0f
-                            switched = false
-                        },
-                        onDragEnd = {
-                            dragY = 0f
-                            switched = false
-                        },
-                        onVerticalDrag = { _, dragAmount ->
-                            if (allowLayoutSwipe && !switched) {
-                                dragY += dragAmount
-                                if (dragY <= -layoutSwipeThresholdPx) {
-                                    switched = true
-                                    curStepLayout(1)
-                                } else if (dragY >= layoutSwipeThresholdPx) {
-                                    switched = true
-                                    curStepLayout(-1)
-                                }
-                            }
-                        },
-                    )
-                }
                 .graphicsLayer {
                     scaleX = contentScale
                     scaleY = contentScale
@@ -1604,9 +2055,9 @@ fun MusicScreen(
                             onCommitSettings,
                         )
                         4 -> TypographyPosterLayout(
-                            isLandscape, isPosterMode, ui, effectiveSettings, isPlaying,
+                            isLandscape, isPosterMode, dockHudVisible, ui, effectiveSettings, isPlaying,
                             livePosMsState,
-                            accentColor, togglePoster, handlePlayPause, handleNext, handlePrev,
+                            accentColor, togglePoster, curOnWakeDockHud, handlePlayPause, handleNext, handlePrev,
                             onToggleShuffle, onCycleRepeat, handleSeek,
                             { onCommitSettings(settings.copy(showRemainingTime = !settings.showRemainingTime)) },
                         )
@@ -1652,25 +2103,6 @@ fun MusicScreen(
                 PlainStandByClock(sizeSp = settings.standbyClockSizeSp, use24Hour = settings.clock24Hour)
             }
 
-            // Invisible left-edge vertical slide volume gesture in Poster Mode + floating frosted HUD
-            if (isPosterMode && settings.edgeVolumeGestureEnabled) {
-                PosterLeftEdgeVolumeOverlay(
-                    currentVolume = ui.volume,
-                    isMuted = ui.isMuted,
-                    accentColor = accentColor,
-                    onVolumeChange = handleVolume,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-            }
-
-            // Invisible right-edge vertical slide brightness gesture in Poster Mode + floating frosted HUD
-            if (isPosterMode && settings.edgeBrightnessGestureEnabled) {
-                PosterRightEdgeBrightnessOverlay(
-                    currentBrightness = currentBrightness,
-                    onBrightnessChange = handleBrightness,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                )
-            }
 
             // Subtle transient layout label when swiping vertically between layouts
             AnimatedVisibility(
@@ -1695,14 +2127,15 @@ fun MusicScreen(
                 )
             }
 
-            // Minimal borderless Settings icon (no button container; layout switching is via vertical swipe)
+            // Minimal borderless Layout icon (auto-hides with Dock HUD; sits cleanly left of the top-right Settings gear)
             AnimatedVisibility(
-                visible = !isPosterMode,
-                enter = fadeIn(tween(260, easing = AppleFluidEasing)),
-                exit = fadeOut(tween(180, easing = AppleFluidEasing)),
+                visible = !isPosterMode && (dockHudVisible || showLayoutPicker),
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.90f),
+                exit = fadeOut(tween(260)) + scaleOut(tween(260), targetScale = 0.90f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(horizontal = if (isLandscape) 20.dp else 16.dp, vertical = if (isLandscape) 14.dp else 18.dp),
+                    .zIndex(25f)
+                    .padding(top = 12.dp, end = 54.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1713,18 +2146,14 @@ fun MusicScreen(
                         enter = fadeIn(tween(220, easing = AppleFluidEasing)),
                         exit = fadeOut(tween(180, easing = AppleFluidEasing)),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .border(0.6.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFFFBBF24)))
-                            Spacer(Modifier.width(6.dp))
-                            Text(ui.statusText, color = Color.White.copy(alpha = 0.72f), fontSize = 11.sp, fontWeight = FontWeight.Normal)
-                        }
+                        Text(
+                            text = "Disconnected",
+                            color = Color.White.copy(alpha = 0.54f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.3.sp,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
                     }
 
                     // Minimal borderless Layout icon (opens sleek SVG wireframe layout picker)
@@ -1792,25 +2221,7 @@ fun MusicScreen(
                         }
                     }
 
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onOpenSettings,
-                            ),
-                    ) {
-                        Icon(
-                            imageVector = SolenneIcons.Settings,
-                            contentDescription = "Settings",
-                            tint = Color.White.copy(alpha = 0.56f),
-                            modifier = Modifier
-                                .size(18.dp)
-                                .graphicsLayer { rotationZ = gearRotation },
-                        )
-                    }
+                    Spacer(Modifier.width(44.dp))
                 }
             }
 
@@ -3167,12 +3578,14 @@ private fun CenterShowcaseLayout(
 private fun TypographyPosterLayout(
     isLandscape: Boolean,
     isPosterMode: Boolean,
+    dockHudVisible: Boolean,
     ui: SolenneUiState,
     settings: SolenneSettings,
     isPlaying: Boolean,
     livePosMsState: State<Long>,
     accentColor: Color,
     onTogglePoster: () -> Unit,
+    onWakeDockHud: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -3186,7 +3599,7 @@ private fun TypographyPosterLayout(
     val activeTypoMode = if (settings.cinemaAnimMode in listOf("editorial", "collage", "flight", "studio", "cutout")) {
         settings.cinemaAnimMode
     } else {
-        "studio"
+        "editorial"
     }
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionNonce by remember { mutableIntStateOf(0) }
@@ -3223,10 +3636,11 @@ private fun TypographyPosterLayout(
                 if (isPosterMode) {
                     onTogglePoster()
                     bumpControls()
-                } else if (controlsVisible) {
-                    controlsVisible = false
-                } else {
+                } else if (!dockHudVisible || !controlsVisible) {
                     bumpControls()
+                    onWakeDockHud()
+                } else {
+                    controlsVisible = false
                 }
             },
             artworkBitmap = ui.displayArt ?: ui.blurredBg,
@@ -3327,28 +3741,21 @@ private fun MusicVideoLyricsLayout(
     val trackArtist = ui.track?.artist.orEmpty()
     val trackKey = "$trackArtist|$trackTitle"
 
-    var candidates by remember(trackKey, settings.mvLookupEnabled) {
-        mutableStateOf(
-            if (settings.mvLookupEnabled) SolenneMusicVideoMatcher.getCachedVideos(trackTitle, trackArtist)
-            else emptyList(),
-        )
+    var candidates by remember(trackKey) {
+        mutableStateOf(SolenneMusicVideoMatcher.getCachedVideos(trackTitle, trackArtist))
     }
     var selectedIdx by remember(trackKey) { mutableIntStateOf(0) }
     var reloadNonce by remember(trackKey, selectedIdx) { mutableIntStateOf(0) }
     var videoReady by remember(trackKey, selectedIdx, reloadNonce) { mutableStateOf(false) }
-    val activeVideo = if (settings.mvLookupEnabled) candidates.getOrNull(selectedIdx) else null
-    var sponsorSegments by remember(trackKey, activeVideo?.videoId, settings.sponsorBlockEnabled) {
+    val activeVideo = candidates.getOrNull(selectedIdx)
+    var sponsorSegments by remember(trackKey, activeVideo?.videoId) {
         mutableStateOf(
-            if (settings.sponsorBlockEnabled) {
-                activeVideo?.videoId?.let { SolenneMusicVideoMatcher.getCachedSponsorSegments(it) }.orEmpty()
-            } else {
-                emptyList()
-            },
+            activeVideo?.videoId?.let { SolenneMusicVideoMatcher.getCachedSponsorSegments(it) }.orEmpty()
         )
     }
 
-    LaunchedEffect(trackKey, settings.mvLookupEnabled) {
-        if (!settings.mvLookupEnabled || trackTitle.isBlank()) {
+    LaunchedEffect(trackKey) {
+        if (trackTitle.isBlank()) {
             candidates = emptyList()
             return@LaunchedEffect
         }
@@ -3358,9 +3765,9 @@ private fun MusicVideoLyricsLayout(
         }
     }
 
-    LaunchedEffect(activeVideo?.videoId, settings.sponsorBlockEnabled, settings.mvLookupEnabled) {
+    LaunchedEffect(activeVideo?.videoId) {
         val vid = activeVideo?.videoId
-        if (!settings.mvLookupEnabled || !settings.sponsorBlockEnabled || vid.isNullOrBlank()) {
+        if (vid.isNullOrBlank()) {
             sponsorSegments = emptyList()
             return@LaunchedEffect
         }
@@ -3378,13 +3785,8 @@ private fun MusicVideoLyricsLayout(
         mutableStateOf(localVideoFile != null)
     }
 
-    LaunchedEffect(activeVideo?.videoId, settings.mvLookupEnabled) {
+    LaunchedEffect(activeVideo?.videoId) {
         val vid = activeVideo?.videoId ?: return@LaunchedEffect
-        if (!settings.mvLookupEnabled) {
-            localVideoFile = null
-            phoneFetchAttempted = false
-            return@LaunchedEffect
-        }
         if (localVideoFile != null) {
             phoneFetchAttempted = true
             return@LaunchedEffect
@@ -3476,7 +3878,7 @@ private fun MusicVideoLyricsLayout(
                     label = "mv_curtain_art",
                     modifier = Modifier.fillMaxSize(),
                 ) { bmp ->
-                    if (settings.typographyBlurBgEnabled && !settings.liteVisualsEnabled) {
+                    if (!settings.liteVisualsEnabled) {
                         SolenneAmbientMeshBackground(
                             artworkBitmap = ui.blurredBg ?: bmp,
                             accentColor = accentColor,
@@ -3541,8 +3943,7 @@ private fun MusicVideoLyricsLayout(
                 lyrics = ui.lyrics,
                 isLoading = ui.lyricsLoading,
                 hasTrack = ui.track != null,
-                livePosMs = 0L,
-                livePosMsProvider = { adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments) },
+                livePosMs = adjustPosForSponsorBlock(livePosMsState.value, ui.sponsorBlockSegments),
                 settings = settings,
                 accentColor = accentColor,
                 overVideo = true,
@@ -3598,7 +3999,10 @@ private fun MusicVideoLyricsLayout(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(Color.White.copy(alpha = 0.14f))
-                            .clickable {
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
                                 videoReady = false
                                 selectedIdx = (selectedIdx + 1) % candidates.size
                             }
@@ -3701,7 +4105,7 @@ private fun CinemaPosterLayout(
             .fillMaxSize()
             .pointerInput(settings.posterModeEnabled, settings.artworkGesturesEnabled, settings.doubleTapSeekEnabled, settings.doubleTapSeekSec) {
                 detectTapGestures(
-                    onTap = { if (settings.posterModeEnabled) curTogglePoster() },
+                    onTap = { curTogglePoster() },
                     onDoubleTap = if (settings.artworkGesturesEnabled || settings.doubleTapSeekEnabled) {
                         { offset ->
                             val fracX = if (size.width > 0) offset.x / size.width.toFloat() else 0.5f
@@ -3911,7 +4315,7 @@ private fun CinemaPosterLayout(
 // =========================================================================
 
 @Composable
-internal fun FrostedGlassButton(
+private fun FrostedGlassButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     shape: Shape = CircleShape,
@@ -3996,7 +4400,7 @@ private fun PosterLeftEdgeVolumeOverlay(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .width(68.dp)
+            .width(38.dp)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = {
@@ -4031,7 +4435,9 @@ private fun PosterLeftEdgeVolumeOverlay(
             enter = fadeIn(tween(180, easing = AppleFluidEasing)) +
                 scaleIn(initialScale = 0.92f, animationSpec = tween(220, easing = AppleFluidEasing)),
             exit = fadeOut(tween(260, easing = AppleFluidEasing)),
-            modifier = Modifier.padding(start = 18.dp),
+            modifier = Modifier
+                .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                .padding(start = 14.dp),
         ) {
             val shownPct = if (isDragging) dragVolFloat.toInt().coerceIn(0, 100) else currentVolume.coerceIn(0, 100)
             val fillFrac = if (isMuted && !isDragging) 0f else (shownPct / 100f).coerceIn(0f, 1f)
@@ -4101,7 +4507,7 @@ private fun PosterRightEdgeBrightnessOverlay(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .width(68.dp)
+            .width(38.dp)
             .pointerInput(Unit) {
                 detectVerticalDragGestures(
                     onDragStart = {
@@ -4133,7 +4539,9 @@ private fun PosterRightEdgeBrightnessOverlay(
             enter = fadeIn(tween(180, easing = AppleFluidEasing)) +
                 scaleIn(initialScale = 0.92f, animationSpec = tween(220, easing = AppleFluidEasing)),
             exit = fadeOut(tween(260, easing = AppleFluidEasing)),
-            modifier = Modifier.padding(end = 18.dp),
+            modifier = Modifier
+                .wrapContentWidth(align = Alignment.End, unbounded = true)
+                .padding(end = 14.dp),
         ) {
             val shownFrac = if (isDragging) dragLevel else currentBrightness.coerceIn(0.02f, 1.0f)
             val shownPct = (shownFrac * 100f).toInt().coerceIn(2, 100)
@@ -5045,10 +5453,10 @@ internal fun MiniAudioWaveform(
 private fun TrackMetadata(
     track: TrackInfo?,
     large: Boolean,
-    modifier: Modifier = Modifier,
     showSource: Boolean = true,
     showVisualizer: Boolean = false,
     isPlaying: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val cleanTitle = track?.title
         ?.replace(Regex("\\s+"), " ")
@@ -5163,19 +5571,13 @@ private fun AnimatedSeamBackdrop(
     dimAlpha: Float,
     modifier: Modifier = Modifier,
 ) {
-    var bakedFrames by remember(animatedFrames, fallbackArt, dimAlpha) {
-        mutableStateOf<List<Bitmap>>(emptyList())
-    }
-    LaunchedEffect(animatedFrames, fallbackArt, dimAlpha) {
-        bakedFrames = withContext(Dispatchers.Default) {
-            if (animatedFrames.isNotEmpty()) {
-                animatedFrames.map { bakeFeatheredSeamBitmap(it, dimAlpha) }
-            } else {
-                listOf(bakeFeatheredSeamBitmap(fallbackArt, dimAlpha))
-            }
+    val bakedFrames = remember(animatedFrames, fallbackArt, dimAlpha) {
+        if (animatedFrames.isNotEmpty()) {
+            animatedFrames.map { bakeFeatheredSeamBitmap(it, dimAlpha) }
+        } else {
+            listOf(bakeFeatheredSeamBitmap(fallbackArt, dimAlpha))
         }
     }
-    if (bakedFrames.isEmpty()) return
 
     var activeIdx by remember(bakedFrames) { mutableIntStateOf(0) }
     LaunchedEffect(bakedFrames, isPlaying, loopDurationMs) {

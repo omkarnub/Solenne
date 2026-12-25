@@ -3,15 +3,15 @@ package com.solenne.app
 import androidx.compose.runtime.Composable
 
 enum class SolennePage(val id: String, val label: String, val subtitle: String) {
-    MUSIC("music", "Music", "Now Playing & synced lyrics"),
     CLOCK("clock", "Faces", "Custom lock-screen faces & widgets"),
+    MUSIC("music", "Music", "Now Playing & synced lyrics"),
     DECK("deck", "Deck", "Monochrome touch macro deck"),
     STATS("stats", "PC Stats", "CPU, GPU, Memory, Network & Disk"),
-    FOCUS("focus", "Focus", "Focus, Timer & Stopwatch"),
-    NUMPAD("numpad", "Numpad", "Quick monochrome keypad");
+    NUMPAD("numpad", "Numpad", "Quick monochrome keypad"),
+    FOCUS("focus", "Focus", "Focus, Timer & Stopwatch");
 
     companion object {
-        val DEFAULT_CSV: String = entries.joinToString(",") { it.id }
+        val DEFAULT_CSV: String = listOf(CLOCK, MUSIC, DECK, STATS, NUMPAD).joinToString(",") { it.id }
 
         fun fromId(id: String): SolennePage? = entries.firstOrNull { it.id == id.trim() }
 
@@ -19,7 +19,7 @@ enum class SolennePage(val id: String, val label: String, val subtitle: String) 
             val parsed = raw.split(",")
                 .mapNotNull { fromId(it) }
                 .distinct()
-            return if (parsed.isEmpty()) listOf(MUSIC) else parsed
+            return if (parsed.isEmpty()) listOf(CLOCK) else parsed
         }
     }
 }
@@ -48,6 +48,7 @@ fun MonochromeDeckPage(
     onCloseWindow: (Long) -> Unit = {},
     onToggleAutoContext: (Boolean) -> Unit = {},
     onResumeAutoContext: () -> Unit = {},
+    homeThemeMode: String = "dark",
     onOpenSettings: () -> Unit,
 ) {
     SolenneHybridDeckScreen(
@@ -81,6 +82,7 @@ fun PcStatsPage(
     isLandscape: Boolean,
     ui: SolenneUiState,
     onRequestTopProcesses: (String) -> Unit = {},
+    homeThemeMode: String = "dark",
     onOpenSettings: () -> Unit,
 ) {
     SolennePcStatsScreen(
@@ -98,6 +100,7 @@ fun FocusPomodoroPage(
     ui: SolenneUiState,
     onSelectStudyProfile: () -> Unit,
     onPauseMusic: () -> Unit,
+    homeThemeMode: String = "dark",
     onOpenSettings: () -> Unit,
 ) {
     SolenneFocusSuiteScreen(
@@ -114,6 +117,7 @@ fun QuickNumpadPage(
     isLandscape: Boolean,
     ui: SolenneUiState,
     onSendKey: (String) -> Unit,
+    homeThemeMode: String = "dark",
     onOpenSettings: () -> Unit,
 ) {
     SolenneNumpadScreen(
