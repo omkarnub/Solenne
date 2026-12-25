@@ -32,12 +32,63 @@ struct ServerConfig {
     fs_token: String,
     bridge_token: String,
     bridge_port: u16,
-    boot_delivered: std::sync::atomic::AtomicBool,
+    boot_nonces: Arc<std::sync::Mutex<HashMap<String, Instant>>>,
     font_write_lock: std::sync::Mutex<()>,
     upload_conns: Arc<AtomicUsize>,
 }
 
 const MAX_CONCURRENT_FONT_UPLOADS: usize = 2;
+const MAX_ACTIVE_BOOT_NONCES: usize = 16;
+const BOOT_NONCE_TTL: Duration = Duration::from_secs(30);
+
+fn mint_boot_nonce(nonces: &std::sync::Mutex<HashMap<String, Instant>>) -> Option<String> {
+    let mut raw = [0u8; 16];
+    fill_csprng(&mut raw).ok()?;
+    let nonce = hex_encode(&raw);
+    let now = Instant::now();
+    let mut map = nonces.lock().ok()?;
+    map.retain(|_, exp| *exp > now);
+    while map.len() >= MAX_ACTIVE_BOOT_NONCES {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, exp)| **exp)
+            .map(|(k, _)| k.clone());
+        if let Some(k) = oldest {
+            map.remove(&k);
+        } else {
+            break;
+        }
+    }
+    map.insert(nonce.clone(), now + BOOT_NONCE_TTL);
+    Some(nonce)
+}
+
+fn consume_boot_nonce(
+    nonces: &std::sync::Mutex<HashMap<String, Instant>>,
+    nonce: &str,
+) -> bool {
+    if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let now = Instant::now();
+    let Ok(mut map) = nonces.lock() else {
+        return false;
+    };
+    map.retain(|_, exp| *exp > now);
+    matches!(map.remove(nonce), Some(exp) if exp > now)
+}
+
+fn extract_query_param<'a>(raw_target: &'a str, key: &str) -> Option<&'a str> {
+    let query = raw_target.split_once('?')?.1;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
 
 struct ConnGuard(Arc<AtomicUsize>);
 
@@ -1339,15 +1390,17 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
             write_http_response(&mut stream, "403 Forbidden", "text/plain", &csp, b"", false);
             return;
         }
-        // Single-use bootstrap delivery: after the first GET returns the tokens,
-        // subsequent requests cannot harvest them.
-        if method == "GET"
-            && cfg
-                .boot_delivered
-                .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
-            write_http_response(&mut stream, "403 Forbidden", "text/plain", &csp, b"", false);
-            return;
+        // Per-page-load single-use nonce delivery: allows F5 reload / reopening the tab
+        // while blocking replay and direct unprompted requests.
+        if method == "GET" {
+            let Some(nonce) = extract_query_param(raw_target, "n") else {
+                write_http_response(&mut stream, "403 Forbidden", "text/plain", &csp, b"", false);
+                return;
+            };
+            if !consume_boot_nonce(&cfg.boot_nonces, nonce) {
+                write_http_response(&mut stream, "403 Forbidden", "text/plain", &csp, b"", false);
+                return;
+            }
         }
         let js = build_boot_script(&cfg.fs_token, cfg.bridge_port, &cfg.bridge_token);
         write_http_response(
@@ -1628,7 +1681,19 @@ fn handle_client(mut stream: TcpStream, cfg: &ServerConfig) {
         }
     };
     match fs::read(&file_path) {
-        Ok(body) => {
+        Ok(mut body) => {
+            if method == "GET" && (path == "/" || path == "/index.html") {
+                if let (Ok(html), Some(nonce)) = (
+                    String::from_utf8(body.clone()),
+                    mint_boot_nonce(&cfg.boot_nonces),
+                ) {
+                    let rewritten = html.replace(
+                        r#"<script src="/solenne-boot.js">"#,
+                        &format!(r#"<script src="/solenne-boot.js?n={nonce}">"#),
+                    );
+                    body = rewritten.into_bytes();
+                }
+            }
             write_http_response(
                 &mut stream,
                 "200 OK",
@@ -1750,7 +1815,7 @@ fn main() {
         fs_token,
         bridge_token,
         bridge_port,
-        boot_delivered: std::sync::atomic::AtomicBool::new(false),
+        boot_nonces: Arc::new(std::sync::Mutex::new(HashMap::new())),
         font_write_lock: std::sync::Mutex::new(()),
         upload_conns: Arc::new(AtomicUsize::new(0)),
     });
@@ -1828,7 +1893,7 @@ mod tests {
             fs_token: cfg.fs_token.clone(),
             bridge_token: cfg.bridge_token.clone(),
             bridge_port: cfg.bridge_port,
-            boot_delivered: std::sync::atomic::AtomicBool::new(false),
+            boot_nonces: Arc::clone(&cfg.boot_nonces),
             font_write_lock: std::sync::Mutex::new(()),
             upload_conns: Arc::new(AtomicUsize::new(0)),
         };
@@ -1857,7 +1922,7 @@ mod tests {
             fs_token: "a".repeat(64),
             bridge_token: "b".repeat(64),
             bridge_port: 9555,
-            boot_delivered: std::sync::atomic::AtomicBool::new(false),
+            boot_nonces: Arc::new(std::sync::Mutex::new(HashMap::new())),
             font_write_lock: std::sync::Mutex::new(()),
             upload_conns: Arc::new(AtomicUsize::new(0)),
         })
@@ -2113,22 +2178,77 @@ mod tests {
         assert!(r_list.starts_with("HTTP/1.1 200"), "got: {r_list}");
         assert!(r_list.contains("Valid.ttf"), "got: {r_list}");
 
-        // /solenne-boot.js requires Sec-Fetch-Site: same-origin
+        // /solenne-boot.js requires Sec-Fetch-Site: same-origin and a valid per-page-load nonce
         let r_boot_denied = send_raw(
             Arc::clone(&cfg),
             b"GET /solenne-boot.js HTTP/1.1\r\nHost: 127.0.0.1:__PORT__\r\nSec-Fetch-Site: cross-site\r\n\r\n",
         );
         assert!(r_boot_denied.starts_with("HTTP/1.1 403"), "got: {r_boot_denied}");
 
-        let r_boot_ok = send_raw(
+        let r_boot_no_nonce = send_raw(
             Arc::clone(&cfg),
             b"GET /solenne-boot.js HTTP/1.1\r\nHost: 127.0.0.1:__PORT__\r\nSec-Fetch-Site: same-origin\r\n\r\n",
+        );
+        assert!(r_boot_no_nonce.starts_with("HTTP/1.1 403"), "got: {r_boot_no_nonce}");
+
+        // Prepare index.html with boot script tag and verify F5 reload mints fresh working nonces
+        fs::write(
+            root.join("index.html"),
+            r#"<!doctype html><html><head><script src="/solenne-boot.js"></script></head><body></body></html>"#,
+        )
+        .unwrap();
+        let extract_nonce = |html_resp: &str| -> String {
+            let marker = "/solenne-boot.js?n=";
+            let start = html_resp.find(marker).expect("missing nonce in index.html") + marker.len();
+            html_resp[start..start + 32].to_string()
+        };
+
+        let r_index1 = send_raw(
+            Arc::clone(&cfg),
+            b"GET /index.html HTTP/1.1\r\nHost: 127.0.0.1:__PORT__\r\n\r\n",
+        );
+        assert!(r_index1.starts_with("HTTP/1.1 200"), "got: {r_index1}");
+        let n1 = extract_nonce(&r_index1);
+
+        let r_boot_ok = send_raw(
+            Arc::clone(&cfg),
+            format!(
+                "GET /solenne-boot.js?n={n1} HTTP/1.1\r\nHost: 127.0.0.1:__PORT__\r\nSec-Fetch-Site: same-origin\r\n\r\n"
+            )
+            .as_bytes(),
         );
         assert!(r_boot_ok.starts_with("HTTP/1.1 200"), "got: {r_boot_ok}");
         assert!(r_boot_ok.contains("__SOLENNE_FS_TOKEN__"));
         assert!(r_boot_ok.contains("__SOLENNE_BRIDGE_PORT__=9555"));
         assert!(r_boot_ok.contains("script-src 'self'"));
         assert!(r_boot_ok.contains("connect-src 'self' http://127.0.0.1:9555"));
+
+        // Replaying the consumed nonce must fail with 403
+        let r_boot_replay = send_raw(
+            Arc::clone(&cfg),
+            format!(
+                "GET /solenne-boot.js?n={n1} HTTP/1.1\r\nHost: 127.0.0.1:__PORT__\r\nSec-Fetch-Site: same-origin\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        assert!(r_boot_replay.starts_with("HTTP/1.1 403"), "got: {r_boot_replay}");
+
+        // Reloading / (F5) must mint a distinct fresh nonce that works once
+        let r_index2 = send_raw(
+            Arc::clone(&cfg),
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1:__PORT__\r\n\r\n",
+        );
+        assert!(r_index2.starts_with("HTTP/1.1 200"), "got: {r_index2}");
+        let n2 = extract_nonce(&r_index2);
+        assert_ne!(n1, n2);
+        let r_boot_reload = send_raw(
+            Arc::clone(&cfg),
+            format!(
+                "GET /solenne-boot.js?n={n2} HTTP/1.1\r\nHost: 127.0.0.1:__PORT__\r\nSec-Fetch-Site: same-origin\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        assert!(r_boot_reload.starts_with("HTTP/1.1 200"), "got: {r_boot_reload}");
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&fonts);

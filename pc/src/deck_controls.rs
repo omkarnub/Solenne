@@ -1610,16 +1610,21 @@ fn query_process_name(pid: u32) -> Option<String> {
     };
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut buf = [0u16; 260];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let mut cap = 1024usize;
+        let mut buf = vec![0u16; cap];
+        let full_opt = loop {
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() && len > 0 {
+                break Some(String::from_utf16_lossy(&buf[..len as usize]));
+            }
+            if cap >= 32768 {
+                break None;
+            }
+            cap *= 2;
+            buf.resize(cap, 0);
+        };
         let _ = WinCloseHandle(h);
-        if ok && len > 0 {
-            let s = String::from_utf16_lossy(&buf[..len as usize]);
-            Some(clean_process_display_name(&s))
-        } else {
-            None
-        }
+        full_opt.map(|s| clean_process_display_name(&s))
     }
 }
 
@@ -1639,16 +1644,18 @@ pub fn sample_top_processes(metric: &str) -> Vec<crate::protocol::TopProcessItem
 
     let mut pids = vec![0u32; 1024];
     let mut bytes_returned = 0u32;
-    let ok = unsafe {
-        EnumProcesses(
-            pids.as_mut_ptr(),
-            (pids.len() * std::mem::size_of::<u32>()) as u32,
-            &mut bytes_returned,
-        )
-        .is_ok()
-    };
-    if !ok {
-        return Vec::new();
+    loop {
+        let cap_bytes = (pids.len() * std::mem::size_of::<u32>()) as u32;
+        let ok = unsafe {
+            EnumProcesses(pids.as_mut_ptr(), cap_bytes, &mut bytes_returned).is_ok()
+        };
+        if !ok {
+            return Vec::new();
+        }
+        if bytes_returned < cap_bytes || pids.len() >= 65_536 {
+            break;
+        }
+        pids.resize(pids.len() * 2, 0);
     }
     let count = (bytes_returned as usize) / std::mem::size_of::<u32>();
     pids.truncate(count);

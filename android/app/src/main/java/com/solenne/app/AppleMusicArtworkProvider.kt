@@ -254,7 +254,7 @@ class AppleMusicArtworkProvider(context: Context) {
             .header("Authorization", "Bearer $token")
             .build()
         return runCatching {
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, ALLOWED_APPLE_HOSTS, maxRedirects = 3)?.use { resp ->
                 if (resp.code == 401) {
                     cachedToken = null
                     return@use null
@@ -322,7 +322,7 @@ class AppleMusicArtworkProvider(context: Context) {
                     if (part.rangeHeader != null) {
                         reqBuilder.header("Range", part.rangeHeader)
                     }
-                    val ok = http.newCall(reqBuilder.build()).execute().use { resp ->
+                    val ok = SolenneSecurityUtils.executeWithSafeRedirects(http, reqBuilder.build(), ALLOWED_APPLE_HOSTS, maxRedirects = 3)?.use { resp ->
                         if (!resp.isSuccessful) return@use false
                         val body = resp.body ?: return@use false
                         val buf = ByteArray(16 * 1024)
@@ -336,7 +336,7 @@ class AppleMusicArtworkProvider(context: Context) {
                             }
                         }
                         true
-                    }
+                    } ?: false
                     if (!ok) return@use false
                 }
                 true
@@ -404,7 +404,7 @@ class AppleMusicArtworkProvider(context: Context) {
             .header("User-Agent", USER_AGENT)
             .build()
         return runCatching {
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, ALLOWED_APPLE_HOSTS, maxRedirects = 3)?.use { resp ->
                 if (resp.isSuccessful) {
                     SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
                 } else null

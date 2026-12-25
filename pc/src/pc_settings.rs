@@ -435,14 +435,26 @@ pub fn resolve_system_binary(rel_name: &str) -> PathBuf {
             fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
             fn GetWindowsDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
         }
-        let mut buf = [0u16; 260];
+        let mut buf = vec![0u16; 1024];
         let is_explorer = rel_name.eq_ignore_ascii_case("explorer.exe");
-        let len = unsafe {
-            if is_explorer {
-                GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
-            } else {
-                GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
+        let len = loop {
+            let l = unsafe {
+                if is_explorer {
+                    GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
+                } else {
+                    GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
+                }
+            };
+            if l == 0 {
+                break 0;
             }
+            if (l as usize) < buf.len() {
+                break l;
+            }
+            if (l as usize) > 32768 {
+                break 0;
+            }
+            buf.resize(l as usize + 1, 0);
         };
         if len > 0 && (len as usize) < buf.len() {
             let base = String::from_utf16_lossy(&buf[..len as usize]);
@@ -1116,8 +1128,9 @@ pub fn run_custom_webhook(raw_spec: &str) -> Result<(), String> {
     };
 
     let (host, port) = validate_webhook_url(url)?;
+    #[allow(deprecated)]
     if ACTIVE_WEBHOOKS
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
             (c < MAX_CONCURRENT_WEBHOOKS).then_some(c + 1)
         })
         .is_err()

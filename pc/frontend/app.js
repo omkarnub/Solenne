@@ -1,7 +1,22 @@
+function isSafeImageDataUrl(url) {
+  if (typeof url !== "string" || !url) return false;
+  return /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/.test(url.trim());
+}
+
 (() => {
   const tauri = window.__TAURI__;
   const invoke = tauri?.core?.invoke;
   const listen = tauri?.event?.listen;
+
+  async function safeInvoke(cmd, args) {
+    if (!invoke) return undefined;
+    try {
+      return await invoke(cmd, args);
+    } catch (err) {
+      console.error(`[Solenne] invoke(${cmd}) failed:`, err);
+      return undefined;
+    }
+  }
 
   // Navigation & Theme refs
   const navButtons = document.querySelectorAll("[data-nav]");
@@ -471,9 +486,12 @@
       slider.addEventListener("pointerdown", () => {
         activeMixerDragId = app.id;
       });
-      slider.addEventListener("pointerup", () => {
+      const endMixerDrag = () => {
         activeMixerDragId = null;
-      });
+      };
+      slider.addEventListener("pointerup", endMixerDrag);
+      slider.addEventListener("pointercancel", endMixerDrag);
+      slider.addEventListener("lostpointercapture", endMixerDrag);
       slider.addEventListener("input", () => {
         const v = Number(slider.value);
         pctEl.textContent = `${v}%`;
@@ -481,12 +499,12 @@
         clearTimeout(mixerDebounces.get(app.id));
         mixerDebounces.set(
           app.id,
-          setTimeout(() => invoke?.("set_app_volume", { id: app.id, pct: v }), 35),
+          setTimeout(() => safeInvoke("set_app_volume", { id: app.id, pct: v }), 35),
         );
       });
       slider.addEventListener("change", () => {
         activeMixerDragId = null;
-        invoke?.("set_app_volume", { id: app.id, pct: Number(slider.value) });
+        safeInvoke("set_app_volume", { id: app.id, pct: Number(slider.value) });
       });
 
       row.appendChild(muteBtn);
@@ -563,11 +581,6 @@
         confirmModal.classList.add("hidden");
       }
     }, 210);
-  }
-
-  function isSafeImageDataUrl(url) {
-    if (typeof url !== "string" || !url) return false;
-    return /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/.test(url.trim());
   }
 
   function renderPendingApprovals(state) {
@@ -1124,8 +1137,8 @@
       const mode = card.dataset.themeCard;
       applyThemeDom(mode);
       if (invoke) {
-        const next = await invoke("set_theme_mode", { mode });
-        renderState(next);
+        const next = await safeInvoke("set_theme_mode", { mode });
+        if (next) renderState(next);
       }
     });
   });
@@ -1133,8 +1146,8 @@
   btnThemeSystem?.addEventListener("click", async () => {
     applyThemeDom("system");
     if (invoke) {
-      const next = await invoke("set_theme_mode", { mode: "system" });
-      renderState(next);
+      const next = await safeInvoke("set_theme_mode", { mode: "system" });
+      if (next) renderState(next);
     }
   });
 
@@ -1142,18 +1155,21 @@
     glassTintSlider.addEventListener("pointerdown", () => {
       isDraggingTint = true;
     });
-    glassTintSlider.addEventListener("pointerup", () => {
+    const endTintDrag = () => {
       isDraggingTint = false;
-    });
+    };
+    glassTintSlider.addEventListener("pointerup", endTintDrag);
+    glassTintSlider.addEventListener("pointercancel", endTintDrag);
+    glassTintSlider.addEventListener("lostpointercapture", endTintDrag);
     glassTintSlider.addEventListener("input", () => {
       const val = Number(glassTintSlider.value);
       applyGlassTintDom(val);
       clearTimeout(tintDebounce);
-      tintDebounce = setTimeout(() => invoke?.("set_glass_tint", { tint: val }), 45);
+      tintDebounce = setTimeout(() => safeInvoke("set_glass_tint", { tint: val }), 45);
     });
     glassTintSlider.addEventListener("change", () => {
       isDraggingTint = false;
-      invoke?.("set_glass_tint", { tint: Number(glassTintSlider.value) });
+      safeInvoke("set_glass_tint", { tint: Number(glassTintSlider.value) });
     });
   }
 
@@ -1263,33 +1279,37 @@
       if (scrubTrack.hasPointerCapture(e.pointerId)) scrubTrack.releasePointerCapture(e.pointerId);
       const dur = currentState?.track?.duration_ms || 0;
       if (dur > 0) {
-        invoke?.("media_command", { action: "seek", value: Math.round(dragScrubPct * dur) });
+        safeInvoke("media_command", { action: "seek", value: Math.round(dragScrubPct * dur) });
       }
     };
     scrubTrack.addEventListener("pointerup", commitScrub);
     scrubTrack.addEventListener("pointercancel", commitScrub);
+    scrubTrack.addEventListener("lostpointercapture", commitScrub);
   }
 
   // Volume & Mic
-  btnMute?.addEventListener("click", () => invoke?.("toggle_mute"));
-  btnMicMute?.addEventListener("click", () => invoke?.("toggle_mic_mute"));
+  btnMute?.addEventListener("click", () => safeInvoke("toggle_mute"));
+  btnMicMute?.addEventListener("click", () => safeInvoke("toggle_mic_mute"));
   if (volSlider) {
     volSlider.addEventListener("pointerdown", () => {
       isDraggingVol = true;
     });
-    volSlider.addEventListener("pointerup", () => {
+    const endVolDrag = () => {
       isDraggingVol = false;
-    });
+    };
+    volSlider.addEventListener("pointerup", endVolDrag);
+    volSlider.addEventListener("pointercancel", endVolDrag);
+    volSlider.addEventListener("lostpointercapture", endVolDrag);
     volSlider.addEventListener("input", () => {
       const val = Number(volSlider.value);
       if (volPct) volPct.textContent = `${val}%`;
       updateVolumeFill(val, false);
       clearTimeout(volDebounce);
-      volDebounce = setTimeout(() => invoke?.("set_volume", { pct: val }), 35);
+      volDebounce = setTimeout(() => safeInvoke("set_volume", { pct: val }), 35);
     });
     volSlider.addEventListener("change", () => {
       isDraggingVol = false;
-      invoke?.("set_volume", { pct: Number(volSlider.value) });
+      safeInvoke("set_volume", { pct: Number(volSlider.value) });
     });
   }
 
@@ -2023,11 +2043,6 @@
         resolve(new Set());
       }
     });
-  }
-
-  function isSafeImageDataUrl(url) {
-    if (typeof url !== "string" || !url) return false;
-    return /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/.test(url.trim());
   }
 
   function badgeFor(p) {

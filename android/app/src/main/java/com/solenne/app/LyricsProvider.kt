@@ -930,7 +930,7 @@ class LyricsProvider(
             .header("User-Agent", "Solenne/1.0.0")
             .build()
         val xml = runCatching {
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, setOf("petitlyrics.com"), maxRedirects = 3)?.use { resp ->
                 if (resp.isSuccessful) {
                     SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
                 } else null
@@ -994,20 +994,33 @@ class LyricsProvider(
         url: String,
         userAgent: String = "Solenne/1.0.0",
     ): String? {
-        if (!SolenneSecurityUtils.isSafeHttpsUrl(url)) return null
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(url, allowedLyricsHosts)) return null
         return runCatching {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)
                 .header("Accept", "application/json")
                 .build()
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, allowedLyricsHosts, maxRedirects = 3)?.use { resp ->
                 if (resp.isSuccessful) {
                     SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
                 } else null
             }
         }.getOrNull()
     }
+
+    private val allowedLyricsHosts = setOf(
+        "lyricsplus.prjktla.workers.dev",
+        "lyricsplus.binimum.org",
+        "lyricsplus.atomix.one",
+        "lyricsplus-seven.vercel.app",
+        "lyrics-plus-backend.vercel.app",
+        "lrclib.net",
+        "api-lyrics.simpmusic.org",
+        "lyrics.kugou.com",
+        "krcs.kugou.com",
+        "p1.petitlyrics.com",
+    )
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 

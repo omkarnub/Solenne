@@ -947,11 +947,16 @@
         }
       };
 
-      const onUp = (ev) => {
+      const cleanupLibDrag = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
         ghost.classList.add("hidden");
         clearHighlights();
+      };
+
+      const onUp = (ev) => {
+        cleanupLibDrag();
         if (!dragging) {
           addNewButton(spec, null, null);
           return;
@@ -960,8 +965,13 @@
         if (cell) addNewButton(spec, cell.col, cell.row);
       };
 
+      const onCancel = () => {
+        cleanupLibDrag();
+      };
+
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
     });
   }
 
@@ -1021,12 +1031,17 @@
         }
       };
 
-      const onUp = (ev) => {
+      const cleanupTileDrag = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
         el.classList.remove("dragging-source");
         ghost.classList.add("hidden");
         clearHighlights();
+      };
+
+      const onUp = (ev) => {
+        cleanupTileDrag();
 
         if (!dragging) {
           selectedTileId = btn.id;
@@ -1051,8 +1066,13 @@
         }
       };
 
+      const onCancel = () => {
+        cleanupTileDrag();
+      };
+
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
     });
   }
 
@@ -1093,10 +1113,15 @@
       update(cs, rs);
     };
 
-    const onUp = () => {
+    const cleanupResize = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
       ghost.remove();
+    };
+
+    const onUp = () => {
+      cleanupResize();
       if (nextCS !== origCS || nextRS !== origRS) {
         sendIntent({
           type: "resize_tile",
@@ -1108,8 +1133,13 @@
       }
     };
 
+    const onCancel = () => {
+      cleanupResize();
+    };
+
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
   }
 
   /* =========================================================

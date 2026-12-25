@@ -1804,6 +1804,15 @@
   const MAX_ZIP_BYTES = 20 * 1024 * 1024;          // 20 MiB
   const MAX_UPLOAD_FILES = 100;
 
+  function fsAuthHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    const tok = window.__SOLENNE_FS_TOKEN__ || window.__SOLENNE_BRIDGE_TOKEN__;
+    if (typeof tok === "string" && tok.length > 0) {
+      h["X-Solenne-Token"] = tok;
+    }
+    return h;
+  }
+
   function bridgeAuthHeaders(extra) {
     const h = Object.assign({}, extra || {});
     const tok = window.__SOLENNE_BRIDGE_TOKEN__;
@@ -1875,7 +1884,14 @@
         showToast(`File "${f.name}" exceeds ${Math.round(cap / (1024 * 1024))} MiB limit`);
         return;
       }
-      const buf = new Uint8Array(await f.arrayBuffer());
+      let buf;
+      try {
+        buf = new Uint8Array(await f.arrayBuffer());
+      } catch (err) {
+        console.error("[Face Studio] Failed to read uploaded file:", f.name, err);
+        showToast(`Could not read "${f.name}"`);
+        return;
+      }
       allFiles[rawRel] = { mime: f.type || "application/octet-stream", base64: SFM.Zip.bytesToBase64(buf) };
       if (/\.html?$/i.test(rawRel)) htmlPaths.push(rawRel);
     }
@@ -2168,7 +2184,15 @@
         e.target.value = "";
         return;
       }
-      const bytes = new Uint8Array(await f.arrayBuffer());
+      let bytes;
+      try {
+        bytes = new Uint8Array(await f.arrayBuffer());
+      } catch (err) {
+        console.error("[Face Studio] Failed to read custom font:", f.name, err);
+        showToast(`Could not read font "${f.name}"`);
+        e.target.value = "";
+        return;
+      }
       const name = f.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9 _-]/g, "").slice(0, 64);
       if (!SFM.Security.isSafeFontName(name)) {
         showToast("Invalid font name");
@@ -2180,7 +2204,7 @@
       // Persist custom font into %APPDATA%\Solenne\custom_fonts\ when served by standalone Face Studio
       fetch("/api/custom-fonts", {
         method: "POST",
-        headers: bridgeAuthHeaders({ "Content-Type": "application/json" }),
+        headers: fsAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ fileName: f.name, base64: b64 })
       }).catch(() => {});
       preset.customFonts = preset.customFonts || [];
@@ -2307,7 +2331,7 @@
     library = await SFM.Presets.loadLibrary();
     stylePresets = await SFM.Presets.loadStylePresets();
     try {
-      const r = await fetch("/api/custom-fonts", { headers: bridgeAuthHeaders() });
+      const r = await fetch("/api/custom-fonts", { headers: fsAuthHeaders() });
       if (r.ok) {
         const list = await r.json();
         if (Array.isArray(list)) {

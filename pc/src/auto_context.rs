@@ -555,20 +555,30 @@ unsafe fn process_stem_for_pid(pid: u32) -> String {
     let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
         return String::new();
     };
-    let mut buf = [0u16; 260];
-    let mut len = buf.len() as u32;
-    let ok = QueryFullProcessImageNameW(
-        handle,
-        PROCESS_NAME_WIN32,
-        PWSTR(buf.as_mut_ptr()),
-        &mut len,
-    )
-    .is_ok();
+    let mut cap = 1024usize;
+    let mut buf = vec![0u16; cap];
+    let full_opt = loop {
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok()
+        {
+            break Some(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        if cap >= 32768 {
+            break None;
+        }
+        cap *= 2;
+        buf.resize(cap, 0);
+    };
     let _ = CloseHandle(handle);
-    if !ok {
+    let Some(full) = full_opt else {
         return String::new();
-    }
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    };
     std::path::Path::new(&full)
         .file_stem()
         .and_then(|s| s.to_str())

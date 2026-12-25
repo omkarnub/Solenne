@@ -83,25 +83,25 @@ struct ActiveSession {
 impl ActiveSession {
     fn attach(
         session: MediaSession,
-        tx: &mpsc::UnboundedSender<MediaEvent>,
+        tx: &mpsc::Sender<MediaEvent>,
     ) -> windows::core::Result<Self> {
         let tx_m = tx.clone();
         let media_token = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = tx_m.send(MediaEvent::Media);
+            let _ = tx_m.try_send(MediaEvent::Media);
             Ok(())
         }))?;
 
         let tx_p = tx.clone();
         let playback_token =
             session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_p.send(MediaEvent::Playback);
+                let _ = tx_p.try_send(MediaEvent::Playback);
                 Ok(())
             }))?;
 
         let tx_t = tx.clone();
         let timeline_token =
             session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = tx_t.send(MediaEvent::Timeline);
+                let _ = tx_t.try_send(MediaEvent::Timeline);
                 Ok(())
             }))?;
 
@@ -838,17 +838,17 @@ pub async fn run_media_loop(
     mut cmd_rx: mpsc::Receiver<MediaCommand>,
 ) -> windows::core::Result<()> {
     let manager = SessionManager::RequestAsync()?.join()?;
-    let (tx, mut rx) = mpsc::unbounded_channel::<MediaEvent>();
+    let (tx, mut rx) = mpsc::channel::<MediaEvent>(128);
 
     let tx_s = tx.clone();
     let _s_tok = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = tx_s.send(MediaEvent::Sessions);
+        let _ = tx_s.try_send(MediaEvent::Sessions);
         Ok(())
     }))?;
 
     let tx_c = tx.clone();
     let _c_tok = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = tx_c.send(MediaEvent::Sessions);
+        let _ = tx_c.try_send(MediaEvent::Sessions);
         Ok(())
     }))?;
 

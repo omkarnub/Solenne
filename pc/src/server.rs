@@ -110,25 +110,39 @@ impl RateLimiter {
     }
 
     fn allow_top_processes(&mut self) -> bool {
+        static GLOBAL_LAST_TOP_PROCS: std::sync::OnceLock<std::sync::Mutex<Option<Instant>>> =
+            std::sync::OnceLock::new();
         let now = Instant::now();
-        if let Some(prev) = self.last_top_procs {
-            if now.saturating_duration_since(prev) < Duration::from_secs(2) {
-                return false;
+        let lock = GLOBAL_LAST_TOP_PROCS.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(mut g) = lock.lock() {
+            if let Some(prev) = *g {
+                if now.saturating_duration_since(prev) < Duration::from_secs(2) {
+                    return false;
+                }
             }
+            *g = Some(now);
+            self.last_top_procs = Some(now);
+            return true;
         }
-        self.last_top_procs = Some(now);
-        true
+        false
     }
 
     fn allow_display_mode(&mut self) -> bool {
+        static GLOBAL_LAST_DISPLAY_MODE: std::sync::OnceLock<std::sync::Mutex<Option<Instant>>> =
+            std::sync::OnceLock::new();
         let now = Instant::now();
-        if let Some(prev) = self.last_display_mode {
-            if now.saturating_duration_since(prev) < Duration::from_secs(2) {
-                return false;
+        let lock = GLOBAL_LAST_DISPLAY_MODE.get_or_init(|| std::sync::Mutex::new(None));
+        if let Ok(mut g) = lock.lock() {
+            if let Some(prev) = *g {
+                if now.saturating_duration_since(prev) < Duration::from_secs(2) {
+                    return false;
+                }
             }
+            *g = Some(now);
+            self.last_display_mode = Some(now);
+            return true;
         }
-        self.last_display_mode = Some(now);
-        true
+        false
     }
 }
 

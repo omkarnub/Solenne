@@ -127,17 +127,27 @@ unsafe fn process_identity_from_pid(pid: u32) -> Option<(String, String)> {
         return Some(("system_sounds".into(), "System Sounds".into()));
     }
     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-    let mut buf = [0u16; 260];
-    let mut len = buf.len() as u32;
-    let res = QueryFullProcessImageNameW(
-        handle,
-        PROCESS_NAME_WIN32,
-        PWSTR(buf.as_mut_ptr()),
-        &mut len,
-    );
+    let mut cap = 1024usize;
+    let mut buf = vec![0u16; cap];
+    let res = loop {
+        let mut len = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        if r.is_ok() {
+            break Some(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        if cap >= 32768 {
+            break None;
+        }
+        cap *= 2;
+        buf.resize(cap, 0);
+    };
     let _ = CloseHandle(handle);
-    res.ok()?;
-    let full = String::from_utf16_lossy(&buf[..len as usize]);
+    let full = res?;
     let file_name = std::path::Path::new(&full)
         .file_name()
         .and_then(|s| s.to_str())?

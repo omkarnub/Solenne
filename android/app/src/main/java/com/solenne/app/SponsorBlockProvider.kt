@@ -199,7 +199,7 @@ class SponsorBlockProvider {
             .build()
 
         val body = runCatching {
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, setOf("music.youtube.com", "youtube.com"), maxRedirects = 3)?.use { resp ->
                 if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return emptyList()
@@ -320,7 +320,7 @@ class SponsorBlockProvider {
             .build()
 
         val body = runCatching {
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, setOf("www.youtube.com", "youtube.com"), maxRedirects = 3)?.use { resp ->
                 if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return emptyList()
@@ -382,7 +382,7 @@ class SponsorBlockProvider {
             .build()
 
         val body = runCatching {
-            http.newCall(req).execute().use { resp ->
+            SolenneSecurityUtils.executeWithSafeRedirects(http, req, setOf("sponsor.ajay.app"), maxRedirects = 3)?.use { resp ->
                 if (!resp.isSuccessful) null else SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
             }
         }.getOrNull() ?: return emptyList()
