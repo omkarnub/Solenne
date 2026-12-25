@@ -17,15 +17,22 @@ import android.graphics.Typeface
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import kotlinx.coroutines.CompletableDeferred
+import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -142,6 +149,11 @@ object SolenneMusicVideoMatcher {
     private val videoCache = newBoundedCache<String, List<MatchedMusicVideo>>()
     private val sponsorSegmentsCache = newBoundedCache<String, List<SponsorSkipSegment>>()
 
+    fun clearMemoryCaches() {
+        videoCache.clear()
+        sponsorSegmentsCache.clear()
+    }
+
     private val HARD_REJECT_TERMS = listOf(
         "lyric video", "lyrics video", "official lyric", "official lyrics",
         "with lyrics", "lyrical", "(lyrics)", "[lyrics]", " lyrics",
@@ -250,7 +262,7 @@ object SolenneMusicVideoMatcher {
         val segments = withContext(Dispatchers.IO) {
             runCatching {
                 val cats = URLEncoder.encode("""["music_offtopic","intro","outro"]""", "UTF-8")
-                val url = URL("https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=$cats")
+                val url = URL("https://sponsor.ajay.app/api/skipSegments?videoID=${URLEncoder.encode(videoId, "UTF-8")}&categories=$cats")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 2000
@@ -258,8 +270,12 @@ object SolenneMusicVideoMatcher {
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("User-Agent", BROWSER_UA)
                 }
-                if (conn.responseCode !in 200..299) return@runCatching emptyList()
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val body = try {
+                    if (conn.responseCode !in 200..299) return@runCatching emptyList()
+                    SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return@runCatching emptyList()
+                } finally {
+                    conn.disconnect()
+                }
                 val arr = JSONArray(body)
                 val raw = ArrayList<SponsorSkipSegment>()
                 for (i in 0 until arr.length()) {
@@ -386,9 +402,13 @@ object SolenneMusicVideoMatcher {
             put("params", MUSIC_VIDEO_FILTER)
         }.toString()
 
-        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-        if (conn.responseCode !in 200..299) return emptyList()
-        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val body = try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return emptyList()
+            SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return emptyList()
+        } finally {
+            conn.disconnect()
+        }
         val root = JSONObject(body)
 
         val found = LinkedHashMap<String, MatchedMusicVideo>()
@@ -423,9 +443,13 @@ object SolenneMusicVideoMatcher {
             put("query", query)
         }.toString()
 
-        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-        if (conn.responseCode !in 200..299) return emptyList()
-        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val body = try {
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return emptyList()
+            SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return emptyList()
+        } finally {
+            conn.disconnect()
+        }
         val root = JSONObject(body)
 
         val found = LinkedHashMap<String, MatchedMusicVideo>()
@@ -573,8 +597,12 @@ object SolenneMusicVideoMatcher {
             readTimeout = 4000
             setRequestProperty("User-Agent", BROWSER_UA)
         }
-        if (conn.responseCode !in 200..299) return emptyList()
-        val html = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val html = try {
+            if (conn.responseCode !in 200..299) return emptyList()
+            SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return emptyList()
+        } finally {
+            conn.disconnect()
+        }
         val regex = Regex("\"videoId\":\"([\\w-]{11})\"[\\s\\S]{0,400}?\"title\":\\{\"runs\":\\[\\{\"text\":\"([^\"]{2,120})\"")
         val found = LinkedHashMap<String, MatchedMusicVideo>()
         for (m in regex.findAll(html)) {
@@ -816,7 +844,7 @@ object SolenneOnPhoneVideoDownloader {
                 }
                 try {
                     if (conn.responseCode !in 200..299) return@runCatching null
-                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val body = SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return@runCatching null
                     VISITOR_JSON_REGEX.find(body)?.groupValues?.getOrNull(1)
                         ?: VISITOR_TOKEN_REGEX.find(body)?.groupValues?.getOrNull(1)
                 } finally {
@@ -877,7 +905,7 @@ object SolenneOnPhoneVideoDownloader {
         return try {
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             if (conn.responseCode !in 200..299) return null
-            val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val raw = SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return null
             val root = JSONObject(raw)
             val status = root.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
             if (status != "OK") return null
@@ -986,7 +1014,7 @@ object SolenneOnPhoneVideoDownloader {
                             conn.disconnect()
                         }
                     }
-                    totalWritten >= (stream.contentLength * 95L / 100L)
+                    totalWritten == stream.contentLength
                 } else {
                     val conn = (URL(stream.url).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
@@ -1059,14 +1087,23 @@ object SolenneOnPhoneVideoDownloader {
     }
 
     fun clearAllCaches(context: Context) {
-        File(context.cacheDir, CACHE_DIR_NAME).listFiles()?.forEach { f ->
-            runCatching { f.delete() }
+        val dirs = listOf(
+            File(context.cacheDir, CACHE_DIR_NAME),
+            File(context.cacheDir, "solenne_artwork"),
+            File(context.cacheDir, "solenne_animated_art"),
+            File(context.filesDir, LYRICS_CACHE_DIR_NAME),
+        )
+        for (dir in dirs) {
+            dir.listFiles()?.forEach { f ->
+                runCatching { f.delete() }
+            }
         }
-        File(context.filesDir, LYRICS_CACHE_DIR_NAME).listFiles()?.forEach { f ->
-            runCatching { f.delete() }
+        runCatching {
+            context.getSharedPreferences("solenne_weather_cache", Context.MODE_PRIVATE)
+                .edit().clear().apply()
         }
-        // Also clear in-memory video/sponsor lookup caches so next play fetches cleanly
-        inFlight.clear()
+        // Preserve active inFlight keys so concurrent downloads aren't orphaned/duplicated.
+        SolenneMusicVideoMatcher.clearMemoryCaches()
     }
 
     fun formatBytes(bytes: Long): String {
@@ -1173,12 +1210,8 @@ fun SolenneLocalFileVideoPlayer(
         val dur = mp.duration.toLong()
         val safeTarget = targetMs.coerceAtLeast(0L)
         val clamped = if (dur > 1000L) safeTarget.coerceAtMost(dur - 500L) else safeTarget
-        // Use SEEK_CLOSEST (API 26+) so we land on the exact frame instead of snapping 3-5s back to a GOP keyframe!
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
-        } else {
-            mp.seekTo(clamped.toInt())
-        }
+        // Use SEEK_CLOSEST (minSdk is 29 >= API 26) so we land on the exact frame instead of snapping back to a GOP keyframe!
+        mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
     }
 
     LaunchedEffect(fileKey, prepared, isPlaying, livePosMs / 500L, sponsorSegments) {
@@ -1292,6 +1325,7 @@ fun SolenneLocalFileVideoPlayer(
                             videoCompleted = true
                         }
                         mp.setOnPreparedListener { readyMp ->
+                            if (playerRef !== readyMp) return@setOnPreparedListener
                             prepared = true
                             val w = readyMp.videoWidth
                             val h = readyMp.videoHeight
@@ -1312,7 +1346,7 @@ fun SolenneLocalFileVideoPlayer(
                             } else {
                                 runCatching { seekMp(readyMp, initTargetMs) }
                                 if (latestIsPlaying) {
-                                    readyMp.start()
+                                    runCatching { readyMp.start() }
                                 } else {
                                     // Show exact paused frame crisply with zero controls!
                                     post { latestOnReady() }
@@ -1325,8 +1359,15 @@ fun SolenneLocalFileVideoPlayer(
                             }
                             false
                         }
-                        mp.setOnErrorListener { _, _, _ ->
+                        mp.setOnErrorListener { errMp, _, _ ->
                             prepared = false
+                            if (playerRef === errMp) {
+                                runCatching { errMp.setSurface(null) }
+                                runCatching { errMp.release() }
+                                playerRef = null
+                            } else {
+                                runCatching { errMp.release() }
+                            }
                             post { latestOnError() }
                             true
                         }
@@ -1395,33 +1436,23 @@ private fun isYouTubeAdRequest(uri: Uri?): Boolean {
     return false
 }
 
-private class FallbackJsBridge(
-    private val onPlayingClean: () -> Unit,
-    private val onPaused: () -> Unit,
-    private val onStalled: () -> Unit,
-    private val onError: () -> Unit,
-) {
-    @JavascriptInterface
-    fun notifyPlayingClean() = onPlayingClean()
-
-    @JavascriptInterface
-    fun notifyPaused() = onPaused()
-
-    @JavascriptInterface
-    fun notifyStalled() = onStalled()
-
-    @JavascriptInterface
-    fun notifyError() = onError()
-}
-
-private class TouchTransparentWebView(
-    context: android.content.Context,
-    private val onWindowRegainedFocus: () -> Unit = {},
-) : WebView(context) {
+private class TouchTransparentWebView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+) : WebView(context, attrs, defStyleAttr) {
+    var onWindowRegainedFocus: () -> Unit = {}
     private var unfocusedAtMs: Long = 0L
 
-    override fun onTouchEvent(event: android.view.MotionEvent?): Boolean = false
-    override fun onInterceptTouchEvent(ev: android.view.MotionEvent?): Boolean = false
+    override fun onTouchEvent(event: MotionEvent?): Boolean {
+        if (event?.action == MotionEvent.ACTION_UP) performClick()
+        return false
+    }
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
+    override fun performClick(): Boolean {
+        super.performClick()
+        return false
+    }
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (!hasWindowFocus) {
@@ -1454,10 +1485,17 @@ fun YouTubeEmbedFallbackPlayer(
     sponsorSegments: List<SponsorSkipSegment>,
     onVideoReady: () -> Unit,
     onVideoPaused: () -> Unit,
-    onVideoStalled: () -> Unit = {},
     onVideoError: () -> Unit,
     modifier: Modifier = Modifier,
+    onVideoStalled: () -> Unit = {},
 ) {
+    val validVideoId = remember(videoId) { SolenneSecurityUtils.isValidYouTubeVideoId(videoId) }
+    val latestOnErrorEarly by rememberUpdatedState(onVideoError)
+    if (!validVideoId) {
+        LaunchedEffect(videoId) { latestOnErrorEarly() }
+        return
+    }
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var lastSentPlaying by remember(videoId) { mutableStateOf<Boolean?>(null) }
     var lastExpectedPosMs by remember(videoId) { mutableLongStateOf(livePosMs) }
@@ -1531,9 +1569,28 @@ fun YouTubeEmbedFallbackPlayer(
               Object.defineProperty(document, 'hidden', { get: function() { return false; } });
               Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; } });
             } catch(_) {}
+            var pageActive = true;
+            var keepAliveRafId = null;
             (function keepAlive() {
-              if (window.requestAnimationFrame) window.requestAnimationFrame(keepAlive);
+              if (!pageActive) { keepAliveRafId = null; return; }
+              if (window.requestAnimationFrame) keepAliveRafId = window.requestAnimationFrame(keepAlive);
             })();
+            window.solenneSetPageActive = function(active) {
+              pageActive = !!active;
+              if (pageActive && !keepAliveRafId && window.requestAnimationFrame) {
+                keepAliveRafId = window.requestAnimationFrame(keepAlive);
+              } else if (!pageActive && keepAliveRafId && window.cancelAnimationFrame) {
+                window.cancelAnimationFrame(keepAliveRafId);
+                keepAliveRafId = null;
+              }
+            };
+            function postNative(evt) {
+              try {
+                if (window.SolenneFallback && typeof window.SolenneFallback.postMessage === 'function') {
+                  window.SolenneFallback.postMessage(evt);
+                }
+              } catch(_) {}
+            }
 
             var yt = document.getElementById('yt');
             function fitVideo() {
@@ -1604,7 +1661,7 @@ fun YouTubeEmbedFallbackPlayer(
                   hasRevealedOnce = true;
                   isRevealed = true;
                   killCaptions();
-                  if (window.SolenneFallback) window.SolenneFallback.notifyPlayingClean();
+                  postNative('playing_clean');
                 }
               }, waitMs);
             }
@@ -1613,7 +1670,7 @@ fun YouTubeEmbedFallbackPlayer(
               if (revealTimer) { clearTimeout(revealTimer); revealTimer = null; }
               if (isRevealed) {
                 isRevealed = false;
-                if (window.SolenneFallback) window.SolenneFallback.notifyPaused();
+                postNative('paused');
               }
             }
 
@@ -1625,8 +1682,8 @@ fun YouTubeEmbedFallbackPlayer(
             }
 
             // Real-time stall & black-screen watchdog (runs every 1.5s)
-            setInterval(function() {
-              if (!latestShouldPlay || stallReported) return;
+            var watchdogTimer = setInterval(function() {
+              if (!pageActive || !latestShouldPlay || stallReported) return;
               var now = Date.now();
               var stalledMs = now - lastProgressWallMs;
               if (stalledMs > 4200 && !softKickAttempted) {
@@ -1638,11 +1695,16 @@ fun YouTubeEmbedFallbackPlayer(
               } else if (stalledMs > 8500) {
                 stallReported = true;
                 dropCurtain();
-                if (window.SolenneFallback) window.SolenneFallback.notifyStalled();
+                postNative('stalled');
               }
             }, 1500);
+            window.addEventListener('pagehide', function() {
+              pageActive = false;
+              clearInterval(watchdogTimer);
+            });
 
             window.addEventListener('message', function(e) {
+              if (e.origin !== 'https://www.youtube-nocookie.com') return;
               if (!e.data || typeof e.data !== 'string') return;
               try {
                 var d = JSON.parse(e.data);
@@ -1663,7 +1725,7 @@ fun YouTubeEmbedFallbackPlayer(
                 if (d.event === 'onApiChange') killCaptions();
                 if (d.event === 'onError') {
                   dropCurtain();
-                  if (window.SolenneFallback) window.SolenneFallback.notifyError();
+                  postNative('error');
                 }
                 if (d.event === 'infoDelivery' && d.info) {
                   if (typeof d.info.currentTime === 'number') {
@@ -1835,9 +1897,32 @@ fun YouTubeEmbedFallbackPlayer(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, webViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = webViewRef ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    wv.evaluateJavascript("if(window.solenneSetPageActive) window.solenneSetPageActive(false);", null)
+                    wv.onPause()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    wv.onResume()
+                    wv.evaluateJavascript("if(window.solenneSetPageActive) window.solenneSetPageActive(true);", null)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     DisposableEffect(videoId) {
         onDispose {
             webViewRef?.apply {
+                evaluateJavascript("if(window.solenneSetPageActive) window.solenneSetPageActive(false);", null)
                 stopLoading()
                 loadUrl("about:blank")
                 destroy()
@@ -1848,21 +1933,21 @@ fun YouTubeEmbedFallbackPlayer(
 
     AndroidView(
         factory = { ctx ->
-            TouchTransparentWebView(
-                context = ctx,
+            TouchTransparentWebView(ctx).apply {
                 onWindowRegainedFocus = {
-                    val wv = webViewRef ?: return@TouchTransparentWebView
-                    val targetSec = SolenneMusicVideoMatcher.mapAudioToVideoSec(latestLivePosMs / 1000.0, latestSponsorSegments)
-                    val targetSecStr = String.format(Locale.US, "%.2f", targetSec)
-                    val playFlag = if (latestIsPlaying) "true" else "false"
-                    wv.post {
-                        wv.evaluateJavascript(
-                            "if(window.solenneFallbackCtrl) window.solenneFallbackCtrl($targetSecStr, $playFlag, true);",
-                            null,
-                        )
+                    val wv = webViewRef
+                    if (wv != null) {
+                        val targetSec = SolenneMusicVideoMatcher.mapAudioToVideoSec(latestLivePosMs / 1000.0, latestSponsorSegments)
+                        val targetSecStr = String.format(Locale.US, "%.2f", targetSec)
+                        val playFlag = if (latestIsPlaying) "true" else "false"
+                        wv.post {
+                            wv.evaluateJavascript(
+                                "if(window.solenneFallbackCtrl) window.solenneFallbackCtrl($targetSecStr, $playFlag, true);",
+                                null,
+                            )
+                        }
                     }
-                },
-            ).apply {
+                }
                 setBackgroundColor(AndroidColor.BLACK)
                 alpha = 1f
                 isFocusable = false
@@ -1873,22 +1958,34 @@ fun YouTubeEmbedFallbackPlayer(
                 runCatching {
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
+                    cm.setAcceptThirdPartyCookies(this, false)
                 }
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
                 @Suppress("DEPRECATION")
-                settings.databaseEnabled = true
+                settings.allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                settings.allowUniversalAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                settings.databaseEnabled = false
                 settings.useWideViewPort = true
                 settings.loadWithOverviewMode = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                onResume()
-                resumeTimers()
                 settings.userAgentString =
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        val uri = request?.url ?: return true
+                        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                        val host = uri.host?.lowercase(Locale.ROOT)
+                        val path = uri.encodedPath.orEmpty()
+                        return !(scheme == "https" && host == "www.youtube-nocookie.com" && path.startsWith("/embed/"))
+                    }
+
                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                         if (isYouTubeAdRequest(request?.url)) {
                             return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -1902,25 +1999,27 @@ fun YouTubeEmbedFallbackPlayer(
                     }
                     override fun getDefaultVideoPoster(): Bitmap = emptyPoster
                 }
-                addJavascriptInterface(
-                    FallbackJsBridge(
-                        onPlayingClean = { post { latestOnReady() } },
-                        onPaused = { post { latestOnPaused() } },
-                        onStalled = {
-                            post {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    WebViewCompat.addWebMessageListener(
+                        this,
+                        "SolenneFallback",
+                        setOf("https://solenne.local"),
+                    ) { _, message, sourceOrigin, isMainFrame, _ ->
+                        if (!isMainFrame || sourceOrigin.toString() != "https://solenne.local") return@addWebMessageListener
+                        when (message.data) {
+                            "playing_clean" -> post { latestOnReady() }
+                            "paused" -> post { latestOnPaused() }
+                            "stalled" -> post {
                                 latestOnPaused()
                                 latestOnStalled()
                             }
-                        },
-                        onError = {
-                            post {
+                            "error" -> post {
                                 latestOnPaused()
                                 latestOnError()
                             }
-                        },
-                    ),
-                    "SolenneFallback",
-                )
+                        }
+                    }
+                }
                 tag = videoId
                 loadDataWithBaseURL("https://solenne.local", htmlContent, "text/html", "UTF-8", null)
                 webViewRef = this
@@ -2649,12 +2748,15 @@ internal object SolenneCustomFontManager {
             val baseStem = rawName.substringBeforeLast('.')
                 .replace(Regex("[^a-zA-Z0-9._ -]"), "")
                 .trim()
-                .ifBlank { "CustomFont" }
+                .trimStart('.')
+                .replace("..", "")
+                .takeIf { SolenneSecurityUtils.isSafeFontStem(it) }
+                ?: "CustomFont"
             val safeName = "$baseStem.$ext"
 
             val dir = fontsDir(context)
-            val tmp = File(dir, "$safeName.tmp")
-            val target = File(dir, safeName)
+            val tmp = SolenneSecurityUtils.isCanonicalChildFile(dir, "$safeName.tmp") ?: return null
+            val target = SolenneSecurityUtils.isCanonicalChildFile(dir, safeName) ?: return null
             context.contentResolver.openInputStream(uri)?.use { inp ->
                 FileOutputStream(tmp).use { out ->
                     val buf = ByteArray(16 * 1024)

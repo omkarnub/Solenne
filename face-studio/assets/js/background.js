@@ -20,7 +20,9 @@ SFM.Background = (() => {
   let currentHiddenSelectors = [];
   let currentPlayback = { paused: false, speed: 1 };
 
-  /* Injected into the preview iframe (same-origin) — NEVER modifies user's original files */
+  /* Injected into the preview iframe (sandboxed opaque origin) — NEVER modifies user's original files */
+  const IFRAME_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob: 'self'; media-src data: blob: 'self'; font-src data: blob: 'self'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">`;
+
   const BRIDGE_SCRIPT = `
 <script data-sfm-bridge="1">
 (function(){
@@ -70,7 +72,7 @@ SFM.Background = (() => {
     const t = ev.target;
     if (t && (t.src || t.href)) {
       const url = t.getAttribute("src") || t.getAttribute("href");
-      if (url && !missing.has(url)) {
+      if (url && url.length <= 300 && !missing.has(url)) {
         missing.add(url);
         parent.postMessage({ type: "sfm:missing", url }, "*");
       }
@@ -82,7 +84,7 @@ SFM.Background = (() => {
     ".hud", "header.hud", ".hud-group", ".hud-brand", ".hud-badge", "#hudActiveName",
     ".tlou-clock-block", ".clock-block", ".clock-card", ".clock-layer", ".l-clock",
     ".mc-hud", "#mcStatus", ".mc-status", "#clockRail", "#plaqueToggle",
-    "#btnStartMenu", "#btnEndMenu", "#wHud"
+    "#btnStartMenu", "#btnEndMenu", "#wHud", ".theme-switch"
   ].join(", ") + " { display: none !important; visibility: hidden !important; pointer-events: none !important; opacity: 0 !important; }\\n";
 
   const hideStyle = document.createElement("style");
@@ -90,12 +92,29 @@ SFM.Background = (() => {
   hideStyle.textContent = AUTO_HIDE_CSS;
   (document.head || document.documentElement).appendChild(hideStyle);
 
+  function sanitizeSelector(sel) {
+    if (typeof sel !== "string") return null;
+    const s = sel.trim();
+    if (!s.length || s.length > 200) return null;
+    if (/[{};@\\\\\\r\\n\\0]/.test(s)) return null;
+    if (s.indexOf("/*") !== -1 || s.indexOf("*/") !== -1) return null;
+    if (/url\\s*\\(|expression\\s*\\(/i.test(s)) return null;
+    return s;
+  }
+
   function applyHidden(selectors) {
-    if (!selectors || !selectors.length) {
+    const clean = [];
+    if (Array.isArray(selectors)) {
+      for (let i = 0; i < selectors.length && clean.length < 64; i++) {
+        const s = sanitizeSelector(selectors[i]);
+        if (s) clean.push(s);
+      }
+    }
+    if (!clean.length) {
       hideStyle.textContent = AUTO_HIDE_CSS;
       return;
     }
-    hideStyle.textContent = AUTO_HIDE_CSS + selectors.map(s => s + " { display: none !important; visibility: hidden !important; pointer-events: none !important; }").join("\\n");
+    hideStyle.textContent = AUTO_HIDE_CSS + clean.map(s => s + " { display: none !important; visibility: hidden !important; pointer-events: none !important; }").join("\\n");
   }
 
   /* 5. Element Picker overlay inside iframe */
@@ -156,7 +175,9 @@ SFM.Background = (() => {
 
   /* 6. Parent message commands */
   window.addEventListener("message", function(ev) {
-    const msg = ev.data || {};
+    if (ev.source !== window.parent) return;
+    const msg = ev.data;
+    if (!msg || typeof msg !== "object") return;
     if (msg.type === "sfm:setHidden") {
       applyHidden(msg.selectors || []);
     } else if (msg.type === "sfm:setPicker") {
@@ -166,7 +187,8 @@ SFM.Background = (() => {
     } else if (msg.type === "sfm:playback") {
       const wasPaused = paused;
       paused = Boolean(msg.paused);
-      speed = Number(msg.speed) || 1;
+      const sp = Number(msg.speed);
+      speed = Number.isFinite(sp) ? Math.max(0.1, Math.min(4, sp)) : 1;
       lastReal = origPerfNow();
       if (wasPaused && !paused && pendingCallbacks.length) {
         const list = pendingCallbacks.splice(0);
@@ -189,16 +211,9 @@ SFM.Background = (() => {
           parent.postMessage({ type: "sfm:captured", ok: true, dataUrl }, "*");
           return;
         }
-        const svg = document.querySelector("svg");
-        if (svg) {
-          const xml = new XMLSerializer().serializeToString(svg);
-          const dataUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
-          parent.postMessage({ type: "sfm:captured", ok: true, dataUrl, isSvg: true }, "*");
-          return;
-        }
-        parent.postMessage({ type: "sfm:captured", ok: false, reason: "No canvas or SVG found in scene" }, "*");
+        parent.postMessage({ type: "sfm:captured", ok: false, reason: "No raster canvas found in scene" }, "*");
       } catch (err) {
-        parent.postMessage({ type: "sfm:captured", ok: false, reason: err.message }, "*");
+        parent.postMessage({ type: "sfm:captured", ok: false, reason: String(err && err.message || err) }, "*");
       }
     }
   });
@@ -226,17 +241,26 @@ SFM.Background = (() => {
 
     window.addEventListener("message", (ev) => {
       if (!iframeEl || ev.source !== iframeEl.contentWindow) return;
-      const msg = ev.data || {};
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object") return;
       if (msg.type === "sfm:missing" && onMissingAssetsCb) {
-        onMissingAssetsCb(msg.url);
+        if (typeof msg.url === "string" && msg.url.length > 0 && msg.url.length <= 300) {
+          onMissingAssetsCb(msg.url);
+        }
       } else if ((msg.type === "sfm:ready" || msg.type === "sfm:playbackInfo") && onPlaybackInfoCb) {
-        onPlaybackInfoCb(msg);
+        onPlaybackInfoCb({
+          type: msg.type,
+          supportsSpeed: Boolean(msg.supportsSpeed),
+          note: typeof msg.note === "string" ? msg.note.slice(0, 200) : ""
+        });
         postToIframe({ type: "sfm:setHidden", selectors: currentHiddenSelectors });
         if (currentPlayback.paused || currentPlayback.speed !== 1) {
           postToIframe({ type: "sfm:playback", paused: currentPlayback.paused, speed: currentPlayback.speed });
         }
       } else if (msg.type === "sfm:picked" && onPickSelectorCb) {
-        onPickSelectorCb(msg.selector, msg.tag);
+        const cleanSel = SFM.Security.sanitizeSelector(msg.selector);
+        const cleanTag = typeof msg.tag === "string" && /^[a-z0-9-]{1,32}$/i.test(msg.tag) ? msg.tag.toLowerCase() : "";
+        if (cleanSel) onPickSelectorCb(cleanSel, cleanTag);
       }
     });
   }
@@ -253,19 +277,29 @@ SFM.Background = (() => {
   }
 
   function injectBridge(htmlText) {
-    if (/<head[^>]*>/i.test(htmlText)) {
-      return htmlText.replace(/<head[^>]*>/i, (m) => m + BRIDGE_SCRIPT);
+    let cleaned = String(htmlText || "");
+    // Strip <meta http-equiv="refresh"> and <base> tags to prevent redirects/base hijacking
+    cleaned = cleaned.replace(/<meta\b[^>]*http-equiv\s*=\s*(?:"refresh"|'refresh'|refresh)[^>]*>/gi, "");
+    cleaned = cleaned.replace(/<base\b[^>]*>/gi, "");
+    const payload = IFRAME_CSP_META + BRIDGE_SCRIPT;
+    if (/<head[^>]*>/i.test(cleaned)) {
+      return cleaned.replace(/<head[^>]*>/i, (m) => m + payload);
     }
-    return BRIDGE_SCRIPT + htmlText;
+    return payload + cleaned;
   }
 
   /* Rewrite relative references in multi-file folders to Blob URLs and detect missing files */
   function prepareHtmlFromFiles(entryPath, filesMap) {
     const missing = [];
-    const blobMap = {};
+    const blobMap = Object.create(null);
+
+    if (!SFM.Security.isSafeRelPath(entryPath) || !filesMap || typeof filesMap !== "object") {
+      return { html: "<html><body style='background:#0b0d12'></body></html>", missing: [String(entryPath || "")] };
+    }
 
     for (const [relPath, entry] of Object.entries(filesMap)) {
-      if (relPath === entryPath) continue;
+      if (!SFM.Security.isSafeRelPath(relPath) || relPath === entryPath) continue;
+      if (!entry || typeof entry.base64 !== "string") continue;
       const bytes = SFM.Zip.base64ToBytes(entry.base64);
       const blob = new Blob([bytes], { type: entry.mime || "application/octet-stream" });
       const url = URL.createObjectURL(blob);
@@ -273,8 +307,10 @@ SFM.Background = (() => {
       blobMap[relPath.replace(/^\.\//, "")] = url;
     }
 
-    const entryFile = filesMap[entryPath];
-    if (!entryFile) return { html: "<html><body style='background:#0b0d12'></body></html>", missing: [entryPath] };
+    const entryFile = Object.prototype.hasOwnProperty.call(filesMap, entryPath) ? filesMap[entryPath] : null;
+    if (!entryFile || typeof entryFile.base64 !== "string") {
+      return { html: "<html><body style='background:#0b0d12'></body></html>", missing: [entryPath] };
+    }
     let html = new TextDecoder().decode(SFM.Zip.base64ToBytes(entryFile.base64));
 
     const baseDir = entryPath.includes("/") ? entryPath.slice(0, entryPath.lastIndexOf("/") + 1) : "";
@@ -306,56 +342,73 @@ SFM.Background = (() => {
   async function load(bgConfig) {
     if (!iframeEl) return;
     revokeBlobs();
-    currentHiddenSelectors = bgConfig.hiddenSelectors || [];
-    currentPlayback = bgConfig.playback || { paused: false, speed: 1 };
+    const cfg = bgConfig || {};
+    currentHiddenSelectors = SFM.Security.sanitizeSelectors(cfg.hiddenSelectors);
+    const pb = cfg.playback || { paused: false, speed: 1 };
+    currentPlayback = {
+      paused: Boolean(pb.paused),
+      speed: SFM.Security.safeNum(pb.speed, 1, 0.1, 4)
+    };
 
-    const imgEl = document.getElementById("bgImageMedia") || document.getElementById("wzBgImg");
-    const vidEl = document.getElementById("bgVideoMedia") || document.getElementById("wzBgVideo");
+    const imgEl = document.getElementById("bgImageMedia");
+    const vidEl = document.getElementById("bgVideoMedia");
     const hideMedia = () => {
       if (imgEl) { imgEl.classList.add("hidden"); imgEl.removeAttribute("src"); }
       if (vidEl) { vidEl.classList.add("hidden"); vidEl.pause(); vidEl.removeAttribute("src"); }
       iframeEl.style.display = "block";
     };
 
-    if (bgConfig && bgConfig.sourceType === "media" && bgConfig.dataUrl) {
+    if (cfg.sourceType === "media" && cfg.dataUrl) {
+      if (!SFM.Security.isSafeMediaDataUrl(cfg.dataUrl)) {
+        hideMedia();
+        iframeEl.srcdoc = "<!doctype html><html><body style='margin:0;background:#0a0c12;'></body></html>";
+        return { missing: [] };
+      }
       iframeEl.style.display = "none";
       iframeEl.srcdoc = "";
-      if (bgConfig.mediaKind === "video" && vidEl) {
+      if (cfg.mediaKind === "video" && vidEl) {
         if (imgEl) { imgEl.classList.add("hidden"); imgEl.removeAttribute("src"); }
-        vidEl.src = bgConfig.dataUrl;
+        vidEl.src = cfg.dataUrl;
         vidEl.playbackRate = currentPlayback.speed || 1;
         vidEl.classList.remove("hidden");
         if (currentPlayback.paused) vidEl.pause();
         else vidEl.play().catch(() => {});
       } else if (imgEl) {
         if (vidEl) { vidEl.classList.add("hidden"); vidEl.pause(); vidEl.removeAttribute("src"); }
-        imgEl.src = bgConfig.dataUrl;
+        imgEl.src = cfg.dataUrl;
         imgEl.classList.remove("hidden");
       }
       return { missing: [] };
     }
     hideMedia();
 
-    if (!bgConfig || bgConfig.sourceType === "none") {
+    if (!bgConfig || cfg.sourceType === "none") {
       iframeEl.srcdoc = "<!doctype html><html><body style='margin:0;background:#0a0c12;'></body></html>";
       return { missing: [] };
     }
 
-    if (bgConfig.sourceType === "uploaded" && bgConfig.files) {
-      const { html, missing } = prepareHtmlFromFiles(bgConfig.entryPath, bgConfig.files);
+    if (cfg.sourceType === "uploaded" && cfg.files) {
+      const { html, missing } = prepareHtmlFromFiles(cfg.entryPath, cfg.files);
       iframeEl.removeAttribute("src");
       iframeEl.srcdoc = html;
       return { missing };
     }
 
-    if (bgConfig.sourceType === "sample" && bgConfig.entryPath) {
+    if (cfg.sourceType === "sample" && cfg.entryPath) {
+      if (!SFM.Security.isAllowedSamplePath(cfg.entryPath)) {
+        iframeEl.removeAttribute("src");
+        iframeEl.srcdoc = `<!doctype html><html><body style="margin:0;background:#11131a;color:#94a3b8;font:13px sans-serif;display:grid;place-items:center;height:100vh;text-align:center;padding:20px;">
+          <div>Blocked untrusted background path.</div>
+        </body></html>`;
+        return { missing: [cfg.entryPath] };
+      }
       if (location.protocol === "file:") {
         iframeEl.removeAttribute("srcdoc");
-        iframeEl.src = encodeURI(bgConfig.entryPath);
+        iframeEl.src = encodeURI(cfg.entryPath);
         return { missing: [] };
       }
       try {
-        const res = await fetch(bgConfig.entryPath);
+        const res = await fetch(cfg.entryPath);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
         iframeEl.removeAttribute("src");
@@ -363,9 +416,9 @@ SFM.Background = (() => {
         return { missing: [] };
       } catch (err) {
         iframeEl.srcdoc = `<!doctype html><html><body style="margin:0;background:#11131a;color:#94a3b8;font:13px sans-serif;display:grid;place-items:center;height:100vh;text-align:center;padding:20px;">
-          <div>Could not load <b>${escHtml(bgConfig.entryPath)}</b>.<br>Start via the local server launcher or drag &amp; drop an .html file.</div>
+          <div>Could not load <b>${escHtml(cfg.entryPath)}</b>.<br>Start via the local server launcher or drag &amp; drop an .html file.</div>
         </body></html>`;
-        return { missing: [bgConfig.entryPath] };
+        return { missing: [cfg.entryPath] };
       }
     }
     return { missing: [] };
@@ -384,7 +437,7 @@ SFM.Background = (() => {
     iframeEl.style.objectFit = t.fit || "cover";
     iframeEl.classList.toggle("bg-fit-contain", t.fit === "contain");
 
-    ["bgImageMedia", "bgVideoMedia", "wzBgImg", "wzBgVideo"].forEach((mid) => {
+    ["bgImageMedia", "bgVideoMedia"].forEach((mid) => {
       const m = document.getElementById(mid);
       if (!m) return;
       m.style.transform = iframeEl.style.transform;
@@ -402,7 +455,7 @@ SFM.Background = (() => {
     if (a.sepia > 0) filterParts.push(`sepia(${a.sepia}%)`);
     const filterStr = filterParts.length ? filterParts.join(" ") : "none";
     iframeEl.style.filter = filterStr;
-    ["bgImageMedia", "bgVideoMedia", "wzBgImg", "wzBgVideo"].forEach((mid) => {
+    ["bgImageMedia", "bgVideoMedia"].forEach((mid) => {
       const m = document.getElementById(mid);
       if (m) m.style.filter = filterStr;
     });
@@ -489,7 +542,7 @@ SFM.Background = (() => {
   }
 
   function setHiddenSelectors(selectors) {
-    currentHiddenSelectors = selectors || [];
+    currentHiddenSelectors = SFM.Security.sanitizeSelectors(selectors);
     postToIframe({ type: "sfm:setHidden", selectors: currentHiddenSelectors });
   }
 
@@ -589,11 +642,12 @@ SFM.Background = (() => {
       let settled = false;
       const onMsg = (ev) => {
         if (!iframeEl || ev.source !== iframeEl.contentWindow) return;
-        const msg = ev.data || {};
+        const msg = ev.data;
+        if (!msg || typeof msg !== "object") return;
         if (msg.type === "sfm:captured") {
           settled = true;
           window.removeEventListener("message", onMsg);
-          if (msg.ok && msg.dataUrl) {
+          if (msg.ok && SFM.Security.isSafeCaptureDataUrl(msg.dataUrl)) {
             const img = new Image();
             img.onload = () => finish(img);
             img.onerror = () => finish(null);

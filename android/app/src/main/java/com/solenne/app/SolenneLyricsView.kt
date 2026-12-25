@@ -130,12 +130,15 @@ internal object SolenneStandardCustomFontManager {
             val baseStem = rawName.substringBeforeLast('.')
                 .replace(Regex("[^a-zA-Z0-9._ -]"), "")
                 .trim()
-                .ifBlank { "CustomFont" }
+                .trimStart('.')
+                .replace("..", "")
+                .takeIf { SolenneSecurityUtils.isSafeFontStem(it) }
+                ?: "CustomFont"
             val safeName = "$baseStem.$ext"
 
             val dir = fontsDir(context)
-            val tmp = File(dir, "$safeName.tmp")
-            val target = File(dir, safeName)
+            val tmp = SolenneSecurityUtils.isCanonicalChildFile(dir, "$safeName.tmp") ?: return null
+            val target = SolenneSecurityUtils.isCanonicalChildFile(dir, safeName) ?: return null
             context.contentResolver.openInputStream(uri)?.use { inp ->
                 FileOutputStream(tmp).use { out ->
                     val buf = ByteArray(16 * 1024)
@@ -670,7 +673,7 @@ private fun MorpheLyricLineRow(
     val nonBlankRomanized = resolvedRomanized?.takeIf { it.isNotBlank() }
     val useReplace = romanizedMode == "replace" && nonBlankRomanized != null
     val showBelow = romanizedMode == "below" && nonBlankRomanized != null
-    val displayText = if (useReplace && nonBlankRomanized != null) nonBlankRomanized else text
+    val displayText = if (useReplace) nonBlankRomanized else text
     val displayWords = if (useReplace) emptyList() else words
     val subSp = (baseSp * 0.68f).toInt().coerceIn(11, 20)
     val lineLetterSpacing = if (lineFontFamily === SolenneInterFamily) (-0.02).em else androidx.compose.ui.unit.TextUnit.Unspecified
@@ -679,7 +682,7 @@ private fun MorpheLyricLineRow(
         val fallbackWordEnds = remember(displayText) {
             Regex("""\S+""").findAll(displayText).map { it.range.last }.toList()
         }
-        var textLayout by remember(displayText, baseSp, textAlign) { mutableStateOf<TextLayoutResult?>(null) }
+        var textLayout by remember(displayText, baseSp, textAlign, lineFontFamily, lineFontWeight) { mutableStateOf<TextLayoutResult?>(null) }
 
         val brightColor = if (animMode == "karaoke" && lineInkColor == Color.White) luminousAccent else lineInkColor
         val brightShadow = Shadow(
@@ -824,7 +827,7 @@ private fun MorpheLyricLineRow(
                     },
             )
             }
-            if (showBelow && nonBlankRomanized != null) {
+            if (showBelow) {
                 Text(
                     text = nonBlankRomanized,
                     color = Color.White.copy(alpha = 0.66f),
@@ -858,7 +861,7 @@ private fun MorpheLyricLineRow(
                 textAlign = textAlign,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (showBelow && nonBlankRomanized != null) {
+            if (showBelow) {
                 Text(
                     text = nonBlankRomanized,
                     color = Color.White.copy(alpha = if (isActive) 0.66f else 0.42f),

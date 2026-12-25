@@ -1,11 +1,16 @@
 use crate::security::SecurityState;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_CONCURRENT_WEBHOOKS: usize = 4;
+static ACTIVE_WEBHOOKS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MacroStep {
@@ -29,7 +34,7 @@ pub struct DeckButton {
     #[serde(default)]
     pub target: String,
     #[serde(default = "default_grid_pos")]
-    pub col: i32, // 0..3 (-1 = auto-place)
+    pub col: i32, // 0..7 (-1 = auto-place)
     #[serde(default = "default_grid_pos")]
     pub row: i32, // 0..2 (-1 = auto-place)
     #[serde(default)]
@@ -178,11 +183,11 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PcSettings {
     #[serde(default = "default_theme_mode")]
-    pub theme_mode: String, // "blurred_glass" | "greyish_black" | "creamy_white" | "system"
+    pub theme_mode: String,
     #[serde(default = "default_accent_color")]
-    pub accent_color: String, // "cream" | "sage" | "amber" | "slate" | "rose" | "violet"
+    pub accent_color: String,
     #[serde(default = "default_glass_tint")]
-    pub glass_tint: u8, // 0..=100
+    pub glass_tint: u8,
     #[serde(default = "default_profile")]
     pub active_profile: String,
     #[serde(default)]
@@ -199,10 +204,14 @@ pub struct PcSettings {
     pub notify_errors: bool,
     #[serde(default = "default_true")]
     pub share_song_info: bool,
+    #[serde(default = "default_true")]
+    pub share_window_titles: bool,
     #[serde(default)]
     pub clipboard_sync_enabled: bool,
+    #[serde(default)]
+    pub weather_auto_location: bool,
     #[serde(default = "default_auto")]
-    pub media_source_mode: String, // "auto" or app_id substring
+    pub media_source_mode: String,
     #[serde(default)]
     pub ignored_apps: Vec<String>,
     #[serde(default = "default_music_folders")]
@@ -212,13 +221,15 @@ pub struct PcSettings {
     #[serde(default = "default_adb_path")]
     pub adb_path: String,
     #[serde(default = "default_action_none")]
-    pub on_connect_action: String, // "none" | "profile_music" | "vol_50"
+    pub on_connect_action: String,
     #[serde(default = "default_action_none")]
-    pub on_disconnect_action: String, // "none" | "pause_media" | "mute_audio" | "lock_pc"
+    pub on_disconnect_action: String,
     #[serde(default)]
     pub deck_power_actions_enabled: bool,
     #[serde(default = "default_true")]
     pub deck_confirm_power: bool,
+    #[serde(default)]
+    pub deck_allow_remote_commands: bool,
     #[serde(default = "default_deck_profiles")]
     pub deck_profiles: Vec<DeckProfile>,
     #[serde(default = "default_hotkey_open")]
@@ -234,9 +245,9 @@ pub struct PcSettings {
     #[serde(default)]
     pub weather_city: String,
     #[serde(default = "default_weather_unit")]
-    pub weather_unit: String, // "c" | "f"
+    pub weather_unit: String,
     #[serde(default = "default_clock_face")]
-    pub clock_face: String, // "matrix_dot" (modular: add more one by one)
+    pub clock_face: String,
     #[serde(default = "default_true")]
     pub clock_show_hourly: bool,
     #[serde(default = "default_true")]
@@ -250,134 +261,60 @@ pub struct PcSettings {
     #[serde(default = "default_night_end")]
     pub clock_night_end_hour: u8,
     #[serde(default = "default_clock_bg_mode")]
-    pub clock_bg_mode: String, // "weather_sky" | "time_of_day" | "album_blur" | "aura" | "texture" | "photo" | "black"
+    pub clock_bg_mode: String,
     #[serde(default = "default_clock_bg_preset")]
-    pub clock_bg_preset: String, // "amber" | "ocean" | "slate" | "forest" | "violet" | "paper" | "matte" | "dots" | "grid" | "titanium"
+    pub clock_bg_preset: String,
     #[serde(default = "default_clock_font")]
-    pub clock_font: String, // "sans" | "rounded" | "serif" | "condensed" | "mono"
+    pub clock_font: String,
     #[serde(default = "default_clock_digit_style")]
-    pub clock_digit_style: String, // "solid" | "glass" | "gradient"
+    pub clock_digit_style: String,
     #[serde(default = "default_clock_accent")]
-    pub clock_accent: String, // "auto" | "cream" | "orange" | "crimson" | "sky" | "sage" | "gold" | "violet"
+    pub clock_accent: String,
     #[serde(default = "default_true")]
     pub clock_night_red: bool,
     #[serde(default = "default_clock_bg_dim")]
-    pub clock_bg_dim: u8, // 0..90
+    pub clock_bg_dim: u8,
     #[serde(default = "default_clock_opacity")]
-    pub clock_opacity: u8, // 15..100
+    pub clock_opacity: u8,
     #[serde(default = "default_clock_weight")]
-    pub clock_weight: u16, // 100..900
+    pub clock_weight: u16,
     #[serde(default = "default_clock_scale")]
-    pub clock_scale: f32, // 0.55..1.85
+    pub clock_scale: f32,
     #[serde(default = "default_clock_scale")]
-    pub clock_stretch_y: f32, // 0.75..1.85
+    pub clock_stretch_y: f32,
     #[serde(default)]
     pub clock_depth_effect: bool,
     #[serde(default = "default_depth_threshold")]
-    pub clock_depth_threshold: u8, // 10..90
+    pub clock_depth_threshold: u8,
     #[serde(default)]
     pub setup_completed: bool,
 }
 
-fn default_clock_opacity() -> u8 {
-    100
-}
-
-fn default_clock_weight() -> u16 {
-    700
-}
-
-fn default_clock_scale() -> f32 {
-    1.0
-}
-
-fn default_depth_threshold() -> u8 {
-    52
-}
-
-fn default_clock_bg_mode() -> String {
-    "weather_sky".to_string()
-}
-
-fn default_clock_bg_preset() -> String {
-    "amber".to_string()
-}
-
-fn default_clock_font() -> String {
-    "sans".to_string()
-}
-
-fn default_clock_digit_style() -> String {
-    "solid".to_string()
-}
-
-fn default_clock_accent() -> String {
-    "auto".to_string()
-}
-
-fn default_clock_bg_dim() -> u8 {
-    35
-}
-
-fn default_clock_face() -> String {
-    "matrix_dot".to_string()
-}
-
-fn default_night_start() -> u8 {
-    23
-}
-
-fn default_night_end() -> u8 {
-    7
-}
-
-fn default_weather_unit() -> String {
-    "c".to_string()
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_auto() -> String {
-    "auto".to_string()
-}
-
-fn default_theme_mode() -> String {
-    "blurred_glass".to_string()
-}
-
-fn default_accent_color() -> String {
-    "cream".to_string()
-}
-
-fn default_glass_tint() -> u8 {
-    35
-}
-
-fn default_profile() -> String {
-    "Music".to_string()
-}
-
-fn default_adb_path() -> String {
-    "adb".to_string()
-}
-
-fn default_action_none() -> String {
-    "none".to_string()
-}
-
-pub fn default_hotkey_open() -> String {
-    "Ctrl+Alt+S".to_string()
-}
-
-pub fn default_hotkey_pair() -> String {
-    "Ctrl+Alt+P".to_string()
-}
-
-pub fn default_hotkey_pause() -> String {
-    "Ctrl+Alt+M".to_string()
-}
+fn default_clock_opacity() -> u8 { 100 }
+fn default_clock_weight() -> u16 { 700 }
+fn default_clock_scale() -> f32 { 1.0 }
+fn default_depth_threshold() -> u8 { 52 }
+fn default_clock_bg_mode() -> String { "weather_sky".to_string() }
+fn default_clock_bg_preset() -> String { "amber".to_string() }
+fn default_clock_font() -> String { "sans".to_string() }
+fn default_clock_digit_style() -> String { "solid".to_string() }
+fn default_clock_accent() -> String { "auto".to_string() }
+fn default_clock_bg_dim() -> u8 { 35 }
+fn default_clock_face() -> String { "matrix_dot".to_string() }
+fn default_night_start() -> u8 { 23 }
+fn default_night_end() -> u8 { 7 }
+fn default_weather_unit() -> String { "c".to_string() }
+fn default_true() -> bool { true }
+fn default_auto() -> String { "auto".to_string() }
+fn default_theme_mode() -> String { "blurred_glass".to_string() }
+fn default_accent_color() -> String { "cream".to_string() }
+fn default_glass_tint() -> u8 { 35 }
+fn default_profile() -> String { "Music".to_string() }
+fn default_adb_path() -> String { "adb".to_string() }
+fn default_action_none() -> String { "none".to_string() }
+pub fn default_hotkey_open() -> String { "Ctrl+Alt+S".to_string() }
+pub fn default_hotkey_pair() -> String { "Ctrl+Alt+P".to_string() }
+pub fn default_hotkey_pause() -> String { "Ctrl+Alt+M".to_string() }
 
 pub fn default_music_folders() -> Vec<String> {
     if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -403,7 +340,9 @@ impl Default for PcSettings {
             notify_disconnected: false,
             notify_errors: true,
             share_song_info: true,
+            share_window_titles: true,
             clipboard_sync_enabled: false,
+            weather_auto_location: false,
             media_source_mode: default_auto(),
             ignored_apps: Vec::new(),
             music_folders: default_music_folders(),
@@ -413,6 +352,7 @@ impl Default for PcSettings {
             on_disconnect_action: default_action_none(),
             deck_power_actions_enabled: false,
             deck_confirm_power: true,
+            deck_allow_remote_commands: false,
             deck_profiles: default_deck_profiles(),
             hotkey_open: default_hotkey_open(),
             hotkey_pair: default_hotkey_pair(),
@@ -453,12 +393,26 @@ impl PcSettings {
 
     pub fn load() -> Self {
         let path = Self::file_path();
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(mut parsed) = serde_json::from_str::<PcSettings>(&raw) {
-                if parsed.deck_profiles.is_empty() {
-                    parsed.deck_profiles = default_deck_profiles();
-                }
-                return parsed;
+        if path.exists() {
+            match fs::read_to_string(&path) {
+                Ok(raw) => match serde_json::from_str::<PcSettings>(&raw) {
+                    Ok(mut parsed) => {
+                        if parsed.deck_profiles.is_empty() {
+                            parsed.deck_profiles = default_deck_profiles();
+                        }
+                        return parsed;
+                    }
+                    Err(e) => {
+                        eprintln!("[Settings] Corrupt pc_settings.json ({e}); backing up");
+                        let ts = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let bak = path.with_file_name(format!("pc_settings.json.corrupt.{ts}.bak"));
+                        let _ = fs::rename(&path, bak);
+                    }
+                },
+                Err(e) => eprintln!("[Settings] Failed to read pc_settings.json: {e}"),
             }
         }
         Self::default()
@@ -471,33 +425,92 @@ impl PcSettings {
     }
 }
 
+/// Resolves a Windows system executable safely from `%SystemRoot%\System32` (or `%SystemRoot%`),
+/// preventing CWD/app-dir binary hijacking.
+pub fn resolve_system_binary(rel_name: &str) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+            fn GetWindowsDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+        }
+        let mut buf = [0u16; 260];
+        let is_explorer = rel_name.eq_ignore_ascii_case("explorer.exe");
+        let len = unsafe {
+            if is_explorer {
+                GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
+            } else {
+                GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
+            }
+        };
+        if len > 0 && (len as usize) < buf.len() {
+            let base = String::from_utf16_lossy(&buf[..len as usize]);
+            let full = PathBuf::from(base).join(rel_name);
+            if full.is_file() {
+                return full;
+            }
+        }
+    }
+    PathBuf::from(rel_name)
+}
+
+pub fn resolve_powershell_binary() -> PathBuf {
+    resolve_system_binary(r"WindowsPowerShell\v1.0\powershell.exe")
+}
+
 /// Registers or removes Solenne from HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
 pub fn set_windows_autostart(enabled: bool) {
+    let reg_bin = resolve_system_binary("reg.exe");
     let reg_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     if enabled {
         if let Ok(exe) = std::env::current_exe() {
             let val = format!("\"{}\"", exe.display());
-            let _ = Command::new("reg")
+            let _ = Command::new(reg_bin)
                 .args(["add", reg_key, "/v", "Solenne", "/t", "REG_SZ", "/d", &val, "/f"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
         }
     } else {
-        let _ = Command::new("reg")
+        let _ = Command::new(reg_bin)
             .args(["delete", reg_key, "/v", "Solenne", "/f"])
             .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
 }
 
-/// Runs `adb reverse tcp:<port> tcp:<port>` silently to bridge USB-connected Android devices.
-/// Resolves adb.exe automatically from explicit setting, bundled app folder, Android SDK, or PATH.
-pub fn resolve_adb_binary(adb_path: &str) -> String {
+/// Validates that a user-configured adb_path strictly names `adb.exe` and contains no control chars.
+pub fn is_valid_adb_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("adb") || trimmed.eq_ignore_ascii_case("adb.exe") {
+        return true;
+    }
+    if trimmed.chars().any(|c| c.is_control() || c == '\0') {
+        return false;
+    }
+    if trimmed.starts_with(r"\\") {
+        return false; // reject UNC paths
+    }
+    let p = PathBuf::from(trimmed);
+    p.is_absolute()
+        && p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("adb.exe"))
+}
+
+/// Resolves adb.exe strictly from validated explicit `adb.exe` setting, bundled app folder, or Android SDK.
+pub fn resolve_adb_binary(adb_path: &str) -> Result<String, String> {
     let trimmed = adb_path.trim();
-    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("adb") && !trimmed.eq_ignore_ascii_case("adb.exe") {
+    if !is_valid_adb_path(trimmed) {
+        return Err("Invalid adb_path: must point to an absolute local adb.exe file".into());
+    }
+    if !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("adb")
+        && !trimmed.eq_ignore_ascii_case("adb.exe")
+    {
         let p = PathBuf::from(trimmed);
-        if p.exists() {
-            return trimmed.to_string();
+        if p.is_file() {
+            return Ok(trimmed.to_string());
         }
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -507,10 +520,9 @@ pub fn resolve_adb_binary(adb_path: &str) -> String {
                 dir.join("resources").join("adb").join("adb.exe"),
                 dir.join("adb.exe"),
                 dir.join("platform-tools").join("adb.exe"),
-                dir.join("resources").join("adb.exe"),
             ] {
-                if candidate.exists() {
-                    return candidate.to_string_lossy().to_string();
+                if candidate.is_file() {
+                    return Ok(candidate.to_string_lossy().to_string());
                 }
             }
         }
@@ -521,23 +533,19 @@ pub fn resolve_adb_binary(adb_path: &str) -> String {
             .join("Sdk")
             .join("platform-tools")
             .join("adb.exe");
-        if sdk_adb.exists() {
-            return sdk_adb.to_string_lossy().to_string();
+        if sdk_adb.is_file() {
+            return Ok(sdk_adb.to_string_lossy().to_string());
         }
     }
     let common_adb = PathBuf::from(r"C:\platform-tools\adb.exe");
-    if common_adb.exists() {
-        return common_adb.to_string_lossy().to_string();
+    if common_adb.is_file() {
+        return Ok(common_adb.to_string_lossy().to_string());
     }
-    if !trimmed.is_empty() {
-        trimmed.to_string()
-    } else {
-        "adb".to_string()
-    }
+    Err("ADB not found — install Android Platform Tools or place adb.exe next to Solenne".to_string())
 }
 
 pub fn run_adb_reverse(adb_path: &str, port: u16) -> Result<String, String> {
-    let bin = resolve_adb_binary(adb_path);
+    let bin = resolve_adb_binary(adb_path)?;
     let spec = format!("tcp:{port}");
     let out = Command::new(&bin)
         .args(["reverse", &spec, &spec])
@@ -551,7 +559,10 @@ pub fn run_adb_reverse(adb_path: &str, port: u16) -> Result<String, String> {
         Ok(format!("USB bridged (tcp:{port})"))
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        if err.is_empty() || err.to_lowercase().contains("no devices") || err.to_lowercase().contains("not found") {
+        if err.is_empty()
+            || err.to_lowercase().contains("no devices")
+            || err.to_lowercase().contains("not found")
+        {
             Err("No USB Android device detected — connect cable & enable USB debugging".into())
         } else {
             Err(err)
@@ -581,7 +592,6 @@ fn local_port_matches(spec: &str, target_port: u16) -> bool {
 }
 
 /// Parses `netsh advfirewall firewall show rule name=all dir=in verbose` output.
-/// Checks both Allow and Block inbound rules; never reports "Allowed" if a Block rule is active.
 pub(crate) fn parse_firewall_rules(output: &str, port: u16, exe_name: &str) -> String {
     let exe_lc = exe_name.trim().to_ascii_lowercase();
     let mut has_allow = false;
@@ -729,14 +739,13 @@ pub(crate) fn parse_firewall_rules(output: &str, port: u16, exe_name: &str) -> S
     }
 }
 
-/// Checks whether Windows Firewall allows or blocks inbound traffic for Solenne or the given TCP port.
 pub fn check_windows_firewall(port: u16) -> String {
     let exe_name = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_else(|| "solenne-pc.exe".to_string());
 
-    let out = Command::new("netsh")
+    let out = Command::new(resolve_system_binary("netsh.exe"))
         .args(["advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
@@ -750,7 +759,26 @@ pub fn check_windows_firewall(port: u16) -> String {
     }
 }
 
-/// Prompts UAC to add an inbound Windows Firewall allow rule for Solenne on Private and Public networks.
+/// Builds a scoped netsh firewall argument list restricted to Private profile, local subnet, and exe path.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn build_firewall_add_args(port: u16, exe_path: &str) -> Vec<String> {
+    vec![
+        "advfirewall".into(),
+        "firewall".into(),
+        "add".into(),
+        "rule".into(),
+        "name=\"Solenne PC Companion\"".into(),
+        "dir=in".into(),
+        "action=allow".into(),
+        "protocol=TCP".into(),
+        format!("localport={port}"),
+        "profile=private".into(),
+        "remoteip=localsubnet".into(),
+        format!("program=\"{exe_path}\""),
+    ]
+}
+
+/// Prompts UAC to add a tightly scoped inbound Windows Firewall rule for Solenne on Private networks only.
 pub fn add_windows_firewall_rule(port: u16) -> Result<String, String> {
     let existing = check_windows_firewall(port);
     if existing.starts_with("Blocked") {
@@ -759,10 +787,16 @@ pub fn add_windows_firewall_rule(port: u16) -> Result<String, String> {
     if existing.starts_with("Allowed") {
         return Ok(existing);
     }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve Solenne path: {e}"))?;
+    let exe_esc = exe.to_string_lossy().replace('\'', "''");
+    let netsh_esc = resolve_system_binary("netsh.exe")
+        .to_string_lossy()
+        .replace('\'', "''");
     let ps_cmd = format!(
-        "Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall','firewall','add','rule','name=\"Solenne PC Companion\"','dir=in','action=allow','protocol=TCP','localport={port}','profile=private,public,domain' -Verb RunAs -Wait"
+        "Start-Process -FilePath '{netsh_esc}' -ArgumentList 'advfirewall','firewall','add','rule','name=\"Solenne PC Companion\"','dir=in','action=allow','protocol=TCP','localport={port}','profile=private','remoteip=localsubnet','program=\"{exe_esc}\"' -Verb RunAs -Wait"
     );
-    let _ = Command::new("powershell.exe")
+    let _ = Command::new(resolve_powershell_binary())
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -778,35 +812,38 @@ pub fn add_windows_firewall_rule(port: u16) -> Result<String, String> {
     }
 }
 
-/// Opens %LOCALAPPDATA%\Solenne in Windows Explorer.
 pub fn open_data_folder() {
     let dir = SecurityState::data_dir();
     let _ = fs::create_dir_all(&dir);
-    let _ = Command::new("explorer.exe").arg(dir).spawn();
+    let _ = Command::new(resolve_system_binary("explorer.exe")).arg(dir).spawn();
 }
 
-/// Launches an application, Store AppUserModelID (`shell:AppsFolder\<id>`), .lnk, or .exe on Windows.
 pub fn open_windows_app(target: &str) -> Result<(), String> {
     let clean = target.trim();
-    if clean.is_empty() {
-        return Err("No application path or command configured".into());
+    if clean.is_empty() || clean.chars().any(|c| c.is_control() || c == '\0') {
+        return Err("Invalid application path or command configured".into());
     }
     if clean.to_lowercase().starts_with(r"shell:appsfolder\") {
-        return Command::new("explorer.exe")
+        let aumid = &clean[r"shell:appsfolder\".len()..];
+        if aumid.is_empty() || aumid.contains("..") || aumid.contains('"') {
+            return Err("Invalid Store/Start app identifier".into());
+        }
+        return Command::new(resolve_system_binary("explorer.exe"))
             .arg(clean)
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("Failed to launch Store/Start app '{clean}': {e}"));
+            .map_err(|e| format!("Failed to launch app: {e}"));
     }
-    shell_execute_open(clean).map_err(|e| format!("Failed to launch '{clean}': {e}"))
+    if clean.starts_with(r"\\") {
+        return Err("Refusing to launch remote UNC executable path".into());
+    }
+    shell_execute_open(clean).map_err(|e| format!("Failed to launch app ({e})"))
 }
 
-/// Launches a fresh window/instance of an app (used on Deck long-press).
-/// Passes `--new-window` to Chromium/Firefox browsers and `-n` to Electron IDEs when targeting an `.exe`.
 pub fn open_windows_app_new_window(target: &str) -> Result<(), String> {
     let clean = target.trim();
-    if clean.is_empty() {
-        return Err("No application path or command configured".into());
+    if clean.is_empty() || clean.chars().any(|c| c.is_control() || c == '\0') || clean.starts_with(r"\\") {
+        return Err("Invalid application path configured".into());
     }
     let stem = std::path::Path::new(clean)
         .file_stem()
@@ -818,7 +855,6 @@ pub fn open_windows_app_new_window(target: &str) -> Result<(), String> {
         "brave" | "chrome" | "msedge" | "vivaldi" | "opera" | "firefox" | "zen" | "arc" | "floorp" | "waterfox" => &["--new-window"],
         "code" | "code - insiders" | "antigravity" | "cursor" | "windsurf" | "vscodium" | "subl" | "sublime_text" => &["-n"],
         "wt" | "windowsterminal" => &["-w", "new"],
-        "explorer" | "notepad" | "mspaint" | "cmd" | "powershell" | "pwsh" => &[],
         _ => &[],
     };
     let force_direct_spawn = !extra_args.is_empty()
@@ -835,50 +871,93 @@ pub fn open_windows_app_new_window(target: &str) -> Result<(), String> {
     open_windows_app(clean)
 }
 
-/// Opens a file with its default Windows handler.
 pub fn open_windows_file(path: &str) -> Result<(), String> {
     let clean = path.trim();
-    if clean.is_empty() {
-        return Err("No file path configured".into());
+    if clean.is_empty() || clean.chars().any(|c| c.is_control() || c == '\0') || clean.starts_with(r"\\") {
+        return Err("Invalid file path configured".into());
     }
-    shell_execute_open(clean).map_err(|e| format!("Failed to open file '{clean}': {e}"))
+    let p = PathBuf::from(clean);
+    if !p.is_file() {
+        return Err("Configured file does not exist".into());
+    }
+    shell_execute_open(clean).map_err(|e| format!("Failed to open file ({e})"))
 }
 
-/// Opens a folder path in Windows Explorer.
 pub fn open_windows_folder(path: &str) -> Result<(), String> {
     let clean = path.trim();
-    if clean.is_empty() {
-        return Err("No folder path configured".into());
+    if clean.is_empty() || clean.chars().any(|c| c.is_control() || c == '\0') || clean.starts_with(r"\\") {
+        return Err("Invalid folder path configured".into());
     }
-    Command::new("explorer.exe")
+    let p = PathBuf::from(clean);
+    if !p.is_dir() {
+        return Err("Configured folder does not exist".into());
+    }
+    Command::new(resolve_system_binary("explorer.exe"))
         .arg(clean)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Failed to open folder '{clean}': {e}"))
+        .map_err(|e| format!("Failed to open folder ({e})"))
 }
 
-fn has_uri_scheme(s: &str) -> bool {
-    let Some(colon) = s.find(':') else {
-        return false;
-    };
+const ALLOWED_URI_SCHEMES: &[&str] = &[
+    "https",
+    "http",
+    "ms-settings",
+    "spotify",
+    "discord",
+    "steam",
+    "tg",
+    "mailto",
+    "obsidian",
+    "vscode",
+];
+
+fn extract_uri_scheme(s: &str) -> Option<&str> {
+    let colon = s.find(':')?;
     if colon <= 1 {
-        return false; // ignore single-char drive letters like C:\
+        return None;
     }
     let scheme = &s[..colon];
     if !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
-        return false;
+        return None;
     }
-    // Distinguish host:port (e.g. localhost:3000) from real URI schemes (ms-settings:, spotify:, https://)
     let rest = &s[colon + 1..];
     if rest.starts_with("//") {
-        return true;
+        return Some(scheme);
     }
     let port_part = rest.split('/').next().unwrap_or("");
-    !(!port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit()))
+    if !port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(scheme)
 }
 
-/// Opens a file, app, or URL directly via Win32 ShellExecuteW (safe against cmd.exe metacharacters like `&` or `|`).
+pub fn validate_safe_url(raw_url: &str) -> Result<String, String> {
+    let clean = raw_url.trim();
+    if clean.is_empty() {
+        return Err("No website URL configured".into());
+    }
+    if clean.chars().any(|c| c.is_control() || c == '\0') || clean.starts_with(r"\\") {
+        return Err("URL contains invalid control characters".into());
+    }
+    let url = if let Some(scheme) = extract_uri_scheme(clean) {
+        let lower = scheme.to_ascii_lowercase();
+        if !ALLOWED_URI_SCHEMES.contains(&lower.as_str()) {
+            return Err(format!("Blocked unsupported URI scheme: {lower}"));
+        }
+        clean.to_string()
+    } else if clean.contains(':') && !clean.starts_with("localhost:") {
+        return Err("Invalid or blocked URI scheme".into());
+    } else {
+        format!("https://{clean}")
+    };
+    Ok(url)
+}
+
 pub fn shell_execute_open(target: &str) -> Result<(), String> {
+    if target.is_empty() || target.chars().any(|c| c.is_control() || c == '\0') {
+        return Err("Target contains invalid control or NUL characters".into());
+    }
     #[link(name = "shell32")]
     extern "system" {
         fn ShellExecuteW(
@@ -909,28 +988,17 @@ pub fn shell_execute_open(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a website URL or Windows URI scheme (`ms-settings:*`, `spotify:*`, etc.) via native ShellExecuteW.
 pub fn open_windows_url(raw_url: &str) -> Result<(), String> {
-    let clean = raw_url.trim();
-    if clean.is_empty() {
-        return Err("No website URL configured".into());
-    }
-    let url = if has_uri_scheme(clean) {
-        clean.to_string()
-    } else {
-        format!("https://{clean}")
-    };
-    shell_execute_open(&url).map_err(|e| format!("Failed to open '{url}' ({e})"))
+    let url = validate_safe_url(raw_url)?;
+    shell_execute_open(&url).map_err(|e| format!("Failed to open URL ({e})"))
 }
 
-/// Runs a user-defined custom Windows shell / PowerShell / CLI command silently.
 pub fn run_custom_command(cmd_line: &str) -> Result<(), String> {
     let clean = cmd_line.trim();
-    if clean.is_empty() {
-        return Err("No custom command configured".into());
+    if clean.is_empty() || clean.contains('\0') {
+        return Err("No valid custom command configured".into());
     }
-    // Use raw_arg so embedded quotes (e.g. PowerShell -Command "...") aren't mangled with \" for cmd.exe
-    Command::new("cmd")
+    Command::new(resolve_system_binary("cmd.exe"))
         .arg("/C")
         .raw_arg(clean)
         .creation_flags(CREATE_NO_WINDOW)
@@ -939,7 +1007,6 @@ pub fn run_custom_command(cmd_line: &str) -> Result<(), String> {
         .map_err(|e| format!("Custom command failed: {e}"))
 }
 
-/// Empties the Windows Recycle Bin across all drives silently via native Win32 SHEmptyRecycleBinW.
 pub fn empty_windows_recycle_bin() {
     std::thread::spawn(|| {
         use windows::core::PCWSTR;
@@ -960,7 +1027,6 @@ pub fn empty_windows_recycle_bin() {
             )
         };
         if let Err(e) = res {
-            // E_UNEXPECTED (0x8000FFFF) is returned by Windows when the Recycle Bin is already empty.
             if e.code() != E_UNEXPECTED {
                 eprintln!("[Solenne Deck] SHEmptyRecycleBinW failed: {e}");
             }
@@ -971,7 +1037,71 @@ pub fn empty_windows_recycle_bin() {
     });
 }
 
-/// Fires a custom HTTP webhook request (POST by default, or `GET <url>` if prefixed with GET).
+fn is_blocked_webhook_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_unspecified()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_private()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64) // CGNAT
+        }
+        IpAddr::V6(v6) => {
+            if let Some(m) = v6.to_ipv4_mapped() {
+                is_blocked_webhook_ip(IpAddr::V4(m))
+            } else {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_unicast_link_local()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xFE00) == 0xFC00 // ULA
+            }
+        }
+    }
+}
+
+pub(crate) fn validate_webhook_url(raw_url: &str) -> Result<(String, u16), String> {
+    if raw_url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Webhook URL contains invalid characters".into());
+    }
+    let Some(rest) = raw_url.strip_prefix("https://") else {
+        return Err("Webhook URL must use https://".into());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err("Invalid webhook host".into());
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let Some(end) = authority.find(']') else {
+            return Err("Invalid IPv6 host".into());
+        };
+        let h = &authority[1..end];
+        let p = authority[end + 1..]
+            .strip_prefix(':')
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(443);
+        (h.to_string(), p)
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let p = p_str.parse::<u16>().map_err(|_| "Invalid webhook port")?;
+        (h.to_string(), p)
+    } else {
+        (authority.to_string(), 443)
+    };
+    if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
+        return Err("Blocked webhook target host".into());
+    }
+    // Check literal IP immediately before DNS resolution.
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_blocked_webhook_ip(ip) {
+            return Err("Blocked webhook targeting private/internal IP address".into());
+        }
+    }
+    Ok((host, port))
+}
+
+/// Fires a custom HTTPS webhook request with SSRF protection, zero redirects, and bounded concurrency.
 pub fn run_custom_webhook(raw_spec: &str) -> Result<(), String> {
     let clean = raw_spec.trim();
     if clean.is_empty() {
@@ -984,31 +1114,61 @@ pub fn run_custom_webhook(raw_spec: &str) -> Result<(), String> {
     } else {
         ("POST", clean)
     };
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Err("Webhook URL must start with http:// or https://".into());
+
+    let (host, port) = validate_webhook_url(url)?;
+    if ACTIVE_WEBHOOKS.load(Ordering::Relaxed) >= MAX_CONCURRENT_WEBHOOKS {
+        return Err("Too many webhooks currently running".into());
     }
+
     let url_owned = url.to_string();
     let method_owned = method.to_string();
+    ACTIVE_WEBHOOKS.fetch_add(1, Ordering::Relaxed);
     std::thread::spawn(move || {
-        let req = if method_owned == "GET" {
-            ureq::get(&url_owned)
-        } else {
-            ureq::post(&url_owned)
+        struct DropDec;
+        impl Drop for DropDec {
+            fn drop(&mut self) {
+                ACTIVE_WEBHOOKS.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        let _guard = DropDec;
+
+        // Resolve DNS and block any private/loopback/link-local/metadata addresses.
+        let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
+            return;
         };
-        let _ = req.timeout(std::time::Duration::from_secs(6)).call();
+        let resolved: Vec<_> = addrs.collect();
+        if resolved.is_empty() || resolved.iter().any(|sa| is_blocked_webhook_ip(sa.ip())) {
+            return;
+        }
+        let agent = ureq::AgentBuilder::new()
+            .https_only(true)
+            .redirects(0)
+            .timeout(Duration::from_secs(6))
+            .build();
+        let req = if method_owned == "GET" {
+            agent.get(&url_owned)
+        } else {
+            agent.post(&url_owned)
+        };
+        let _ = req.call();
     });
     Ok(())
 }
 
-/// Locks the Windows workstation cleanly.
+/// Locks the Windows workstation directly via Win32 LockWorkStation (no rundll32 spawn).
 pub fn lock_windows_workstation() {
-    let _ = Command::new("rundll32.exe")
-        .args(["user32.dll,LockWorkStation"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn LockWorkStation() -> i32;
+        }
+        unsafe {
+            let _ = LockWorkStation();
+        }
+    }
 }
 
-/// Turns off connected displays immediately via native Win32 WM_SYSCOMMAND / SC_MONITORPOWER.
 pub fn turn_off_display() {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -1024,11 +1184,10 @@ pub fn turn_off_display() {
     }
 }
 
-/// Toggles Windows 10/11 Dark Mode (`AppsUseLightTheme` & `SystemUsesLightTheme`) and broadcasts WM_SETTINGCHANGE.
 pub fn toggle_windows_dark_mode() {
     std::thread::spawn(|| {
         let ps = r"$k='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'; $cur=(Get-ItemProperty -Path $k -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme; $next=if($cur -eq 0){1}else{0}; Set-ItemProperty -Path $k -Name AppsUseLightTheme -Value $next -Type DWord -Force; Set-ItemProperty -Path $k -Name SystemUsesLightTheme -Value $next -Type DWord -Force";
-        let _ = Command::new("powershell.exe")
+        let _ = Command::new(resolve_powershell_binary())
             .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
             .creation_flags(CREATE_NO_WINDOW)
             .status();
@@ -1052,11 +1211,11 @@ pub fn toggle_windows_dark_mode() {
         let mut result = 0usize;
         unsafe {
             SendMessageTimeoutW(
-                0xFFFF, // HWND_BROADCAST
-                0x001A, // WM_SETTINGCHANGE
+                0xFFFF,
+                0x001A,
                 0,
                 param.as_ptr() as isize,
-                0x0002, // SMTO_ABORTIFHUNG
+                0x0002,
                 1000,
                 &mut result,
             );
@@ -1064,7 +1223,6 @@ pub fn toggle_windows_dark_mode() {
     });
 }
 
-/// Puts the Windows PC to sleep cleanly (avoids rundll32 SetSuspendState hibernate bug).
 pub fn sleep_windows_pc() {
     std::thread::spawn(|| {
         #[link(name = "powrprof")]
@@ -1077,17 +1235,29 @@ pub fn sleep_windows_pc() {
     });
 }
 
-/// Shuts down the Windows PC.
+pub fn hibernate_windows_pc() {
+    let _ = Command::new(resolve_system_binary("shutdown.exe"))
+        .arg("/h")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+pub fn sign_out_windows_pc() {
+    let _ = Command::new(resolve_system_binary("shutdown.exe"))
+        .arg("/l")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
 pub fn shutdown_windows_pc() {
-    let _ = Command::new("shutdown")
+    let _ = Command::new(resolve_system_binary("shutdown.exe"))
         .args(["/s", "/t", "0"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
 
-/// Restarts the Windows PC.
 pub fn restart_windows_pc() {
-    let _ = Command::new("shutdown")
+    let _ = Command::new(resolve_system_binary("shutdown.exe"))
         .args(["/r", "/t", "0"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
@@ -1156,5 +1326,49 @@ Action:                               Allow
 ";
         let status = parse_firewall_rules(sample, 9443, "solenne-pc.exe");
         assert_eq!(status, "Allowed (port 9443 rule found)");
+    }
+
+    #[test]
+    fn firewall_add_args_scope_to_private_localsubnet_and_program() {
+        let args = build_firewall_add_args(9443, r"C:\Apps\solenne-pc.exe");
+        assert!(args.contains(&"profile=private".to_string()));
+        assert!(args.contains(&"remoteip=localsubnet".to_string()));
+        assert!(args.iter().any(|a| a.starts_with("program=")));
+        assert!(!args.iter().any(|a| a.contains("public") || a.contains("domain")));
+    }
+
+    #[test]
+    fn validate_safe_url_blocks_dangerous_schemes_and_control_chars() {
+        assert!(validate_safe_url("https://github.com").is_ok());
+        assert!(validate_safe_url("ms-settings:sound").is_ok());
+        assert!(validate_safe_url("github.com").unwrap().starts_with("https://"));
+        assert!(validate_safe_url("file:///C:/Windows/System32/cmd.exe").is_err());
+        assert!(validate_safe_url("ms-msdt:/id PCWDiagnostic").is_err());
+        assert!(validate_safe_url("search-ms:query=test").is_err());
+        assert!(validate_safe_url("javascript:alert(1)").is_err());
+        assert!(validate_safe_url("https://example.com\0evil").is_err());
+        assert!(validate_safe_url(r"\\attacker\share\evil.exe").is_err());
+    }
+
+    #[test]
+    fn validate_webhook_url_blocks_ssrf_targets_and_http() {
+        assert!(validate_webhook_url("https://example.com/hook").is_ok());
+        assert!(validate_webhook_url("http://example.com/hook").is_err());
+        assert!(validate_webhook_url("https://127.0.0.1:9444/api").is_err());
+        assert!(validate_webhook_url("https://localhost/hook").is_err());
+        assert!(validate_webhook_url("https://169.254.169.254/latest").is_err());
+        assert!(validate_webhook_url("https://192.168.1.1/admin").is_err());
+        assert!(validate_webhook_url("https://10.0.0.5/internal").is_err());
+        assert!(validate_webhook_url("https://user@example.com/hook").is_err());
+        assert!(validate_webhook_url("https://[::1]/hook").is_err());
+    }
+
+    #[test]
+    fn adb_path_rejects_arbitrary_executables() {
+        assert!(is_valid_adb_path("adb"));
+        assert!(is_valid_adb_path(r"C:\platform-tools\adb.exe"));
+        assert!(!is_valid_adb_path(r"C:\Windows\System32\cmd.exe"));
+        assert!(!is_valid_adb_path(r"\\server\share\adb.exe"));
+        assert!(!is_valid_adb_path("C:\\evil\\adb.exe\0foo"));
     }
 }

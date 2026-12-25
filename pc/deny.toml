@@ -1,0 +1,19 @@
+# cargo-deny configuration for pc/
+# Run: cargo deny --manifest-path pc/Cargo.toml check
+
+[advisories]
+version = 2
+ignore = [
+    # paste 1.0.15 is an unmaintained proc-macro crate pulled transitively by Tauri/GTK/Windows ecosystem.
+    # No runtime vulnerability; track upstream removal.
+    "RUSTSEC-2024-0436",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

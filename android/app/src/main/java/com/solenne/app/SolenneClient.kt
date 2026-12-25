@@ -15,6 +15,8 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Base64
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,11 +28,18 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
+import java.net.URI
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
@@ -225,6 +234,72 @@ data class FaceDeckItem(
     val presetJson: String = "",
 )
 
+data class PairingUriParams(
+    val host: String,
+    val port: Int,
+    val fp: String,
+    val secret: String,
+)
+
+internal fun parsePairingUri(raw: String): PairingUriParams? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > 1024) return null
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    if (!"solenne".equals(uri.scheme, ignoreCase = true)) return null
+    if (!"pair".equals(uri.host, ignoreCase = true)) return null
+    if (uri.rawUserInfo != null || uri.rawFragment != null) return null
+    val rawPath = uri.rawPath.orEmpty()
+    if (rawPath.isNotEmpty() && rawPath != "/") return null
+    val query = uri.rawQuery ?: return null
+    val params = LinkedHashMap<String, String>()
+    for (part in query.split('&')) {
+        if (part.isEmpty()) continue
+        val eq = part.indexOf('=')
+        if (eq <= 0) return null
+        val k = runCatching { URLDecoder.decode(part.substring(0, eq), "UTF-8") }.getOrNull() ?: return null
+        val v = runCatching { URLDecoder.decode(part.substring(eq + 1), "UTF-8") }.getOrNull() ?: return null
+        if (params.containsKey(k)) return null
+        params[k] = v
+    }
+    if (params["v"] != "2") return null
+    val host = params["host"]?.trim() ?: return null
+    if (!SolenneSecurityUtils.isValidSolenneHost(host)) return null
+    val portStr = params["port"]
+    val port = if (portStr.isNullOrBlank()) 9443 else portStr.toIntOrNull() ?: return null
+    if (port !in 1..65535) return null
+    val fp = params["fp"]?.trim()?.lowercase(Locale.ROOT) ?: return null
+    if (!SolenneSecurityUtils.isValidHex64(fp)) return null
+    val secret = params["secret"]?.trim()?.lowercase(Locale.ROOT) ?: return null
+    if (!SolenneSecurityUtils.isValidHex32(secret)) return null
+    return PairingUriParams(host = host, port = port, fp = fp, secret = secret)
+}
+
+internal fun computePairingSas(
+    certFp: String,
+    serverNonce: String,
+    clientNonce: String,
+    code: String,
+): String {
+    val input = "solenne-sas-v1\u0000" +
+        certFp.lowercase(Locale.ROOT) + "|" +
+        serverNonce.lowercase(Locale.ROOT) + "|" +
+        clientNonce.lowercase(Locale.ROOT) + "|" +
+        code
+    val digest = SolenneSecurityUtils.sha256Bytes(input.toByteArray(Charsets.UTF_8))
+    val hex = SolenneSecurityUtils.bytesToHex(digest.copyOfRange(0, 8)).uppercase(Locale.ROOT)
+    return "${hex.substring(0, 4)}-${hex.substring(4, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}"
+}
+
+internal fun verifyAssetDigestMatches(hash: String, dataBytes: ByteArray): Boolean {
+    if (!SolenneSecurityUtils.isValidAssetHash(hash)) return false
+    val actual = SolenneSecurityUtils.sha256Hex(dataBytes)
+    return if (hash.length == 64) {
+        SolenneSecurityUtils.constantTimeEqualsHex(actual, hash)
+    } else {
+        SolenneSecurityUtils.constantTimeEqualsAscii(actual.take(hash.length), hash)
+    }
+}
+
 data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,
@@ -233,6 +308,7 @@ data class SolenneUiState(
     val statusText: String = "Searching for PC...",
     val discoveredHost: String = "",
     val errorText: String? = null,
+    val pairPendingSas: String? = null,
     val track: TrackInfo? = null,
     val playback: PlaybackInfo = PlaybackInfo(),
     val thumb: Bitmap? = null,
@@ -300,21 +376,58 @@ class SolenneClient(
     @Volatile var highResEnabled: Boolean = true
     @Volatile var animatedArtEnabled: Boolean = true
     @Volatile var softVolumeFadeEnabled: Boolean = true
+    @Volatile var onlineLyricsEnabled: Boolean = true
+    @Volatile var sponsorBlockEnabled: Boolean = true
+    @Volatile var mvLookupEnabled: Boolean = true
+
+    private val secureRandom = SecureRandom()
+    private val connLock = Any()
+    private val connSeqGen = AtomicLong(0L)
+    @Volatile private var activeConnSeq: Long = 0L
+    @Volatile private var stopped: Boolean = false
+    private var activeAttempt: ConnectionAttempt? = null
+
+    private val baseClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private class ConnectionAttempt(
+        val seq: Long,
+        val host: String,
+        val port: Int,
+        val pinnedFp: String?,
+        val pairCode: String?,
+        val pairSecret: String?,
+        val clientNonce: String,
+        val onAuthResult: CompletableDeferred<Boolean>? = null,
+    ) {
+        val observedFp = AtomicReference<String?>(null)
+        val serverNonce = AtomicReference<String?>(null)
+        val expectedSas = AtomicReference<String?>(null)
+        val sasVerified = AtomicBoolean(false)
+        val authed = AtomicBoolean(false)
+    }
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var isConnecting: Boolean = false
     @Volatile private var manualDisconnect: Boolean = false
     @Volatile private var appInForeground: Boolean = true
-    private var currentPairing: SavedPairing? = null
-    private var pendingPairCode: String? = null
-    private var pendingHost: String? = null
-    private var lastObservedCertFp: String? = null
+    @Volatile private var currentPairing: SavedPairing? = null
 
     private var nsdManager: NsdManager? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val serviceInfoCallbacks = ArrayList<Any>()
+    private val pendingResolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var resolveInFlight: Boolean = false
     private var multicastLock: WifiManager.MulticastLock? = null
     private var reconnectJob: Job? = null
     private var lanScanJob: Job? = null
+    private val fadeLock = Any()
     private var fadeJob: Job? = null
     @Volatile private var fadeRestoreVolume: Int? = null
     private var pingJob: Job? = null
@@ -329,10 +442,26 @@ class SolenneClient(
     @Volatile private var lastSentBatteryCharging: Boolean? = null
     private var backoffMs = 1000L
 
+    private fun generateClientNonceHex(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        return SolenneSecurityUtils.bytesToHex(bytes)
+    }
+
+    private fun clearPendingAssetChunks() {
+        synchronized(pendingAssetChunks) {
+            pendingAssetChunks.clear()
+        }
+    }
+
     fun start() {
+        if (stopped) return
         scope.launch {
-            currentPairing = store.load()
-            val savedHost = currentPairing?.host.orEmpty()
+            val loaded = store.load()
+            synchronized(connLock) {
+                currentPairing = loaded
+            }
+            val savedHost = loaded?.host.orEmpty()
             loadCachedWeather()?.let { cached ->
                 _state.update { it.copy(syncedWeather = cached) }
             }
@@ -343,21 +472,23 @@ class SolenneClient(
             }
             _state.update {
                 it.copy(
-                    isPaired = currentPairing != null,
+                    isPaired = loaded != null,
                     discoveredHost = it.discoveredHost.ifBlank { savedHost },
                 )
             }
+            if (stopped) return@launch
             registerBatteryMonitor()
             startMdnsDiscovery()
-            if (currentPairing == null) {
+            if (loaded == null) {
                 startLanScan()
             } else {
-                currentPairing?.let { connect(it.host, it.certFp, pairCode = null) }
+                connect(loaded.host, port = 9443, pinnedFp = loaded.certFp, pairCode = null, pairSecret = null)
             }
         }
     }
 
     fun rescanForPc() {
+        if (stopped) return
         manualDisconnect = false
         scope.launch {
             _state.update { it.copy(statusText = "Scanning Wi-Fi for PC...", errorText = null) }
@@ -368,22 +499,24 @@ class SolenneClient(
     }
 
     fun setAppInForeground(inForeground: Boolean) {
+        if (stopped) return
         appInForeground = inForeground
         if (!inForeground) {
-            lanScanJob?.cancel()
+            synchronized(connLock) { lanScanJob?.cancel() }
             stopMdnsDiscovery()
             if (manualDisconnect || !_state.value.isConnected) {
-                reconnectJob?.cancel()
+                synchronized(connLock) { reconnectJob?.cancel() }
             }
         } else if (!manualDisconnect) {
-            if (currentPairing == null) {
+            val p = synchronized(connLock) { currentPairing }
+            if (p == null) {
                 stopMdnsDiscovery()
                 startMdnsDiscovery()
                 startLanScan()
             } else if (!_state.value.isConnected && !isConnecting) {
                 stopMdnsDiscovery()
                 startMdnsDiscovery()
-                currentPairing?.let { connect(it.host, it.certFp, pairCode = null) }
+                connect(p.host, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
             }
         }
     }
@@ -419,31 +552,89 @@ class SolenneClient(
     }
 
     fun pair(host: String, code: String) {
+        if (stopped) return
         manualDisconnect = false
         val cleanHost = host.trim()
         val cleanCode = code.trim()
-        if (cleanHost.isEmpty() || cleanCode.length != 6) {
-            _state.update { it.copy(errorText = "Enter both your PC IP address and the 6-digit pairing code.") }
+        if (cleanHost.startsWith("solenne://", ignoreCase = true)) {
+            pairWithUri(cleanHost)
             return
         }
-        _state.update { it.copy(errorText = null, statusText = "Pairing with $cleanHost...") }
-        connect(cleanHost, pinnedFp = null, pairCode = cleanCode)
+        if (!SolenneSecurityUtils.isValidSolenneHost(cleanHost)) {
+            _state.update {
+                it.copy(
+                    pairPendingSas = null,
+                    errorText = "Enter a valid IPv4 address or hostname (no paths, symbols, or spaces).",
+                )
+            }
+            return
+        }
+        if (cleanCode.length != 6 || !cleanCode.all { it.isDigit() }) {
+            _state.update {
+                it.copy(
+                    pairPendingSas = null,
+                    errorText = "Enter the 6-digit pairing code shown on your PC.",
+                )
+            }
+            return
+        }
+        _state.update { it.copy(errorText = null, pairPendingSas = null, statusText = "Pairing with $cleanHost...") }
+        connect(cleanHost, port = 9443, pinnedFp = null, pairCode = cleanCode, pairSecret = null)
+    }
+
+    fun pairWithUri(rawUri: String) {
+        if (stopped) return
+        manualDisconnect = false
+        val parsed = parsePairingUri(rawUri)
+        if (parsed == null) {
+            _state.update {
+                it.copy(
+                    pairPendingSas = null,
+                    errorText = "Invalid pairing link. Expected solenne://pair?v=2&host=...&port=9443&fp=...&secret=...",
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                errorText = null,
+                pairPendingSas = null,
+                discoveredHost = parsed.host,
+                statusText = "Connecting to ${parsed.host} with pinned certificate...",
+            )
+        }
+        connect(
+            host = parsed.host,
+            port = parsed.port,
+            pinnedFp = parsed.fp,
+            pairCode = "",
+            pairSecret = parsed.secret,
+        )
     }
 
     fun disconnectManually() {
         manualDisconnect = true
-        reconnectJob?.cancel()
-        lanScanJob?.cancel()
+        cancelActiveFade(restoreTarget = true)
+        clearPendingAssetChunks()
+        val oldWs: WebSocket?
+        synchronized(connLock) {
+            reconnectJob?.cancel()
+            lanScanJob?.cancel()
+            pingJob?.cancel()
+            connSeqGen.incrementAndGet().also { activeConnSeq = it }
+            activeAttempt?.onAuthResult?.complete(false)
+            activeAttempt = null
+            oldWs = ws
+            ws = null
+            isConnecting = false
+        }
         stopMdnsDiscovery()
-        pingJob?.cancel()
-        val oldWs = ws
-        ws = null
-        isConnecting = false
         oldWs?.close(1000, "manual_disconnect")
         _state.update {
             it.copy(
                 isConnected = false,
                 isManuallyDisconnected = true,
+                pairPendingSas = null,
                 statusText = "Disconnected",
                 playback = it.playback.copy(state = "paused", rate = 0.0),
             )
@@ -451,12 +642,13 @@ class SolenneClient(
     }
 
     fun reconnectNow() {
+        if (stopped) return
         manualDisconnect = false
         backoffMs = 1000L
-        _state.update { it.copy(isManuallyDisconnected = false, errorText = null, statusText = "Connecting...") }
-        val p = currentPairing
+        _state.update { it.copy(isManuallyDisconnected = false, errorText = null, pairPendingSas = null, statusText = "Connecting...") }
+        val p = synchronized(connLock) { currentPairing }
         if (p != null) {
-            connect(p.host, p.certFp, pairCode = null)
+            connect(p.host, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
         } else {
             stopMdnsDiscovery()
             startMdnsDiscovery()
@@ -467,45 +659,101 @@ class SolenneClient(
     fun unpair() {
         scope.launch {
             manualDisconnect = false
-            reconnectJob?.cancel()
-            pingJob?.cancel()
-            thumbJob?.cancel()
-            artworkJob?.cancel()
+            cancelActiveFade(restoreTarget = true)
+            clearPendingAssetChunks()
+            val oldWs: WebSocket?
+            val wasAuthed: Boolean
+            val lastHost: String
+            synchronized(connLock) {
+                reconnectJob?.cancel()
+                pingJob?.cancel()
+                thumbJob?.cancel()
+                artworkJob?.cancel()
+                animatedJob?.cancel()
+                lyricsJob?.cancel()
+                sponsorBlockJob?.cancel()
+                wasAuthed = activeAttempt?.authed?.get() == true
+                activeAttempt?.onAuthResult?.complete(false)
+                activeAttempt = null
+                connSeqGen.incrementAndGet().also { activeConnSeq = it }
+                oldWs = ws
+                ws = null
+                isConnecting = false
+                lastHost = _state.value.discoveredHost.ifBlank { currentPairing?.host.orEmpty() }
+                currentPairing = null
+            }
             artworkProvider.cancelInFlight()
-            animatedJob?.cancel()
-            lyricsJob?.cancel()
-            sponsorBlockJob?.cancel()
             sponsorBlockProvider.cancelInFlight()
-            val oldWs = ws
-            ws = null
-            isConnecting = false
-            oldWs?.close(1000, "unpair")
-            val lastHost = _state.value.discoveredHost.ifBlank { currentPairing?.host.orEmpty() }
-            currentPairing = null
+            if (oldWs != null) {
+                if (wasAuthed) {
+                    runCatching {
+                        oldWs.send(JSONObject().put("type", "command").put("id", "unpair_self").toString())
+                    }
+                }
+                oldWs.close(1000, "unpair")
+            }
             store.clear()
             _state.value = SolenneUiState(
                 isPaired = false,
                 statusText = "Scanning Wi-Fi for PC...",
                 discoveredHost = lastHost,
             )
-            stopMdnsDiscovery()
-            startMdnsDiscovery()
-            startLanScan()
+            if (!stopped) {
+                stopMdnsDiscovery()
+                startMdnsDiscovery()
+                startLanScan()
+            }
+        }
+    }
+
+    fun clearPushedFaces() {
+        clearPendingAssetChunks()
+        scope.launch(Dispatchers.IO) {
+            runCatching { facesDeckCacheFile().delete() }
+            runCatching {
+                facesAssetsDir().listFiles()?.forEach { it.delete() }
+            }
+            runCatching {
+                context.getSharedPreferences("solenne_faces_prefs", Context.MODE_PRIVATE)
+                    .edit().clear().apply()
+            }
+            _state.update { it.copy(facesDeck = emptyList()) }
+        }
+    }
+
+    fun clearAllCachesAndWebData() {
+        clearPendingAssetChunks()
+        scope.launch(Dispatchers.IO) {
+            lyricsProvider.clearMemoryCache()
+            sponsorBlockProvider.clearMemoryCache()
+            animatedArtworkProvider.clearMemoryCaches()
+            SolenneMusicVideoMatcher.clearMemoryCaches()
+            SolenneOnPhoneVideoDownloader.clearAllCaches(context)
+            withContext(Dispatchers.Main) {
+                runCatching { CookieManager.getInstance().removeAllCookies(null) }
+                runCatching { WebStorage.getInstance().deleteAllData() }
+            }
         }
     }
 
     fun sendCommand(id: String, value: Any? = null) {
-        val socket = ws ?: return
+        val (socket, authed) = synchronized(connLock) {
+            ws to (activeAttempt?.authed?.get() == true)
+        }
+        if (socket == null || !authed) return
         val obj = JSONObject().put("type", "command").put("id", id)
         if (value != null) obj.put("value", value)
         socket.send(obj.toString())
     }
 
     private fun cancelActiveFade(restoreTarget: Boolean = false) {
-        fadeJob?.cancel()
-        fadeJob = null
-        val saved = fadeRestoreVolume
-        fadeRestoreVolume = null
+        val saved: Int?
+        synchronized(fadeLock) {
+            fadeJob?.cancel()
+            fadeJob = null
+            saved = fadeRestoreVolume
+            fadeRestoreVolume = null
+        }
         if (restoreTarget && saved != null) {
             sendCommand("volume_set", saved.coerceIn(0, 100))
         }
@@ -513,46 +761,62 @@ class SolenneClient(
 
     fun playPause() {
         val cur = _state.value
-        val activeVol = fadeRestoreVolume ?: cur.volume
+        val activeVol = synchronized(fadeLock) { fadeRestoreVolume ?: cur.volume }
         if (!softVolumeFadeEnabled || !cur.isConnected || cur.isMuted || activeVol <= 4) {
             cancelActiveFade(restoreTarget = false)
             sendCommand("media_play_pause")
             return
         }
         val wasPlaying = cur.playback.state == "playing"
-        fadeJob?.cancel()
-        fadeRestoreVolume = activeVol
-        fadeJob = scope.launch {
-            try {
-                if (wasPlaying) {
-                    val steps = 6
-                    for (i in 1..steps) {
-                        val v = ((activeVol * (steps - i)) / steps).coerceAtLeast(0)
-                        sendCommand("volume_set", v)
-                        delay(48L)
+        synchronized(fadeLock) {
+            fadeJob?.cancel()
+            fadeRestoreVolume = activeVol
+            var selfJob: Job? = null
+            selfJob = scope.launch {
+                try {
+                    if (wasPlaying) {
+                        val steps = 6
+                        for (i in 1..steps) {
+                            val v = ((activeVol * (steps - i)) / steps).coerceAtLeast(0)
+                            sendCommand("volume_set", v)
+                            delay(48L)
+                        }
+                        sendCommand("media_play_pause")
+                        delay(90L)
+                        sendCommand("volume_set", activeVol)
+                    } else {
+                        sendCommand("volume_set", 0)
+                        delay(35L)
+                        sendCommand("media_play_pause")
+                        val steps = 7
+                        for (i in 1..steps) {
+                            delay(52L)
+                            val v = ((activeVol * i) / steps).coerceIn(0, activeVol)
+                            sendCommand("volume_set", v)
+                        }
                     }
-                    sendCommand("media_play_pause")
-                    delay(90L)
-                    sendCommand("volume_set", activeVol)
-                } else {
-                    sendCommand("volume_set", 0)
-                    delay(35L)
-                    sendCommand("media_play_pause")
-                    val steps = 7
-                    for (i in 1..steps) {
-                        delay(52L)
-                        val v = ((activeVol * i) / steps).coerceIn(0, activeVol)
-                        sendCommand("volume_set", v)
+                } finally {
+                    synchronized(fadeLock) {
+                        if (fadeJob === selfJob) {
+                            fadeRestoreVolume = null
+                            fadeJob = null
+                        }
                     }
                 }
-            } finally {
-                fadeRestoreVolume = null
             }
+            fadeJob = selfJob
         }
     }
 
-    fun nextTrack() = sendCommand("media_next")
-    fun prevTrack() = sendCommand("media_prev")
+    fun nextTrack() {
+        cancelActiveFade(restoreTarget = true)
+        sendCommand("media_next")
+    }
+
+    fun prevTrack() {
+        cancelActiveFade(restoreTarget = true)
+        sendCommand("media_prev")
+    }
     fun toggleShuffle() = sendCommand("media_toggle_shuffle")
     fun cycleRepeat() = sendCommand("media_cycle_repeat")
     fun seekTo(ms: Long) = sendCommand("media_seek", ms.coerceAtLeast(0L))
@@ -580,10 +844,10 @@ class SolenneClient(
 
     fun toggleAppMute(id: String) = sendCommand("app_toggle_mute", id)
 
-    fun triggerDeckButton(buttonId: String, confirmed: Boolean = false, newWindow: Boolean = false) {
+    fun triggerDeckButton(buttonId: String, @Suppress("UNUSED_PARAMETER") confirmed: Boolean = false, newWindow: Boolean = false) {
+        // Omit client-supplied `confirmed` — PC enforces confirmation policy directly.
         val payload = JSONObject()
             .put("button_id", buttonId)
-            .put("confirmed", confirmed)
             .put("new_window", newWindow)
         sendCommand("deck_trigger", payload)
     }
@@ -616,19 +880,31 @@ class SolenneClient(
     fun setPcClipboard(text: String) = sendCommand("clipboard_set", text)
 
     fun stop() {
-        reconnectJob?.cancel()
-        lanScanJob?.cancel()
+        stopped = true
         cancelActiveFade(restoreTarget = false)
-        pingJob?.cancel()
-        artworkJob?.cancel()
-        animatedJob?.cancel()
-        lyricsJob?.cancel()
-        val oldWs = ws
-        ws = null
-        isConnecting = false
+        clearPendingAssetChunks()
+        val oldWs: WebSocket?
+        synchronized(connLock) {
+            reconnectJob?.cancel()
+            lanScanJob?.cancel()
+            pingJob?.cancel()
+            artworkJob?.cancel()
+            animatedJob?.cancel()
+            lyricsJob?.cancel()
+            sponsorBlockJob?.cancel()
+            activeAttempt?.onAuthResult?.complete(false)
+            activeAttempt = null
+            connSeqGen.incrementAndGet().also { activeConnSeq = it }
+            oldWs = ws
+            ws = null
+            isConnecting = false
+        }
         oldWs?.close(1000, "stop")
         unregisterBatteryMonitor()
         stopMdnsDiscovery()
+        runCatching { baseClient.dispatcher.executorService.shutdown() }
+        runCatching { baseClient.connectionPool.evictAll() }
+        runCatching { baseClient.cache?.close() }
         scope.cancel()
     }
 
@@ -656,7 +932,10 @@ class SolenneClient(
         statusOverride: Pair<Int, Boolean>? = null,
         force: Boolean = false,
     ) {
-        val activeWs = socket ?: return
+        val (activeWs, isAuthed) = synchronized(connLock) {
+            (socket ?: ws) to (activeAttempt?.authed?.get() == true)
+        }
+        if (activeWs == null || !isAuthed) return
         if (!force && !_state.value.isConnected) return
         val (pct, charging) = statusOverride ?: readBatteryStatus() ?: return
         if (!force && lastSentBatteryPct == pct && lastSentBatteryCharging == charging) return
@@ -670,169 +949,425 @@ class SolenneClient(
     }
 
     private fun registerBatteryMonitor() {
-        if (batteryReceiver != null) return
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                val info = extractBatteryStatus(intent) ?: return
-                sendDeviceStatus(socket = ws, statusOverride = info, force = false)
+        synchronized(connLock) {
+            if (stopped || batteryReceiver != null) return
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (stopped) return
+                    val info = extractBatteryStatus(intent) ?: return
+                    sendDeviceStatus(socket = ws, statusOverride = info, force = false)
+                }
             }
-        }
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(
-                    receiver,
-                    IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-                    Context.RECEIVER_NOT_EXPORTED,
-                )
-            } else {
-                @Suppress("UnspecifiedRegisterReceiverFlag")
-                context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.registerReceiver(
+                        receiver,
+                        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                        Context.RECEIVER_NOT_EXPORTED,
+                    )
+                } else {
+                    @Suppress("UnspecifiedRegisterReceiverFlag")
+                    context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                }
+                batteryReceiver = receiver
             }
-            batteryReceiver = receiver
         }
     }
 
     private fun unregisterBatteryMonitor() {
-        val receiver = batteryReceiver ?: return
-        batteryReceiver = null
+        val receiver = synchronized(connLock) {
+            val r = batteryReceiver
+            batteryReceiver = null
+            r
+        } ?: return
         runCatching { context.unregisterReceiver(receiver) }
     }
 
-    private fun buildClient(pinnedFp: String?): OkHttpClient {
+    private fun buildClient(pinnedFp: String?, observedFpOut: AtomicReference<String?>): OkHttpClient {
+        val expectedBytes = pinnedFp?.let { SolenneSecurityUtils.hexToBytes(it.lowercase(Locale.ROOT)) }
+        if (pinnedFp != null && (expectedBytes == null || expectedBytes.size != 32)) {
+            throw IllegalArgumentException("Invalid SHA-256 certificate pin")
+        }
+
         val trustManager = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                throw CertificateException("Client certificates are not accepted")
+            }
+
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 val cert = chain?.firstOrNull() ?: throw CertificateException("No server cert")
-                val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-                val fp = digest.joinToString("") { "%02x".format(it) }
-                lastObservedCertFp = fp
-                if (pinnedFp != null && !fp.equals(pinnedFp, ignoreCase = true)) {
+                cert.checkValidity()
+                val digest = SolenneSecurityUtils.sha256Bytes(cert.encoded)
+                val fpHex = SolenneSecurityUtils.bytesToHex(digest)
+                observedFpOut.set(fpHex)
+                if (expectedBytes != null && !MessageDigest.isEqual(digest, expectedBytes)) {
                     throw CertificateException("PC certificate mismatch!")
                 }
             }
+
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
         val sslContext = SSLContext.getInstance("TLS")
-        sslContext.init(null, arrayOf(trustManager), SecureRandom())
+        sslContext.init(null, arrayOf(trustManager), secureRandom)
 
-        return OkHttpClient.Builder()
+        return baseClient.newBuilder()
             .sslSocketFactory(sslContext.socketFactory, trustManager)
-            .hostnameVerifier { _, _ -> true }
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(20, TimeUnit.SECONDS)
+            .hostnameVerifier { _, session ->
+                val peerCert = runCatching {
+                    session.peerCertificates.firstOrNull() as? X509Certificate
+                }.getOrNull() ?: return@hostnameVerifier false
+                if (runCatching { peerCert.checkValidity() }.isFailure) return@hostnameVerifier false
+                val peerDigest = runCatching { SolenneSecurityUtils.sha256Bytes(peerCert.encoded) }.getOrNull()
+                    ?: return@hostnameVerifier false
+                if (expectedBytes != null) {
+                    MessageDigest.isEqual(peerDigest, expectedBytes)
+                } else {
+                    val obsBytes = observedFpOut.get()?.let { SolenneSecurityUtils.hexToBytes(it) }
+                        ?: return@hostnameVerifier false
+                    MessageDigest.isEqual(peerDigest, obsBytes)
+                }
+            }
             .build()
     }
 
-    private fun connect(host: String, pinnedFp: String?, pairCode: String?) {
-        reconnectJob?.cancel()
-        pingJob?.cancel()
+    private fun connect(
+        host: String,
+        port: Int = 9443,
+        pinnedFp: String?,
+        pairCode: String?,
+        pairSecret: String?,
+        onAuthResult: CompletableDeferred<Boolean>? = null,
+    ) {
+        if (stopped) {
+            onAuthResult?.complete(false)
+            return
+        }
+        if (!SolenneSecurityUtils.isValidSolenneHost(host) || port !in 1..65535) {
+            onAuthResult?.complete(false)
+            _state.update { it.copy(errorText = "Invalid PC host address.") }
+            return
+        }
+        val isPairing = pairCode != null || pairSecret != null
+        if (!isPairing && pinnedFp == null) {
+            onAuthResult?.complete(false)
+            _state.update { it.copy(errorText = "Refusing unpinned connection.") }
+            return
+        }
+        if (pairSecret != null && pinnedFp == null) {
+            onAuthResult?.complete(false)
+            _state.update { it.copy(errorText = "QR pairing requires a pinned certificate fingerprint.") }
+            return
+        }
 
-        val prevWs = ws
-        ws = null
+        val attempt = ConnectionAttempt(
+            seq = connSeqGen.incrementAndGet(),
+            host = host,
+            port = port,
+            pinnedFp = pinnedFp?.lowercase(Locale.ROOT),
+            pairCode = pairCode,
+            pairSecret = pairSecret?.lowercase(Locale.ROOT),
+            clientNonce = generateClientNonceHex(),
+            onAuthResult = onAuthResult,
+        )
+
+        val prevWs: WebSocket?
+        synchronized(connLock) {
+            if (stopped) {
+                onAuthResult?.complete(false)
+                return
+            }
+            reconnectJob?.cancel()
+            pingJob?.cancel()
+            activeConnSeq = attempt.seq
+            activeAttempt?.onAuthResult?.complete(false)
+            activeAttempt = attempt
+            prevWs = ws
+            ws = null
+            isConnecting = true
+        }
         prevWs?.close(1000, "reconnect")
+        clearPendingAssetChunks()
 
-        isConnecting = true
-        pendingPairCode = pairCode
-        pendingHost = host
-        lastObservedCertFp = null
-
-        val client = buildClient(pinnedFp)
-        val req = Request.Builder().url("wss://$host:9443").build()
+        val client = runCatching { buildClient(attempt.pinnedFp, attempt.observedFp) }.getOrElse { err ->
+            synchronized(connLock) {
+                if (attempt.seq == activeConnSeq) isConnecting = false
+            }
+            onAuthResult?.complete(false)
+            _state.update { it.copy(errorText = err.message ?: "TLS setup failed") }
+            return
+        }
+        val req = Request.Builder().url("wss://$host:$port").build()
         _state.update { it.copy(statusText = "Connecting to $host...") }
 
-        ws = client.newWebSocket(req, object : WebSocketListener() {
+        val socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (webSocket !== ws) return
+                if (stopped || attempt.seq != activeConnSeq) {
+                    webSocket.close(1000, "stale")
+                    return
+                }
                 backoffMs = 1000L
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (webSocket !== ws) return
-                handleMessage(webSocket, text)
+                if (stopped || attempt.seq != activeConnSeq) return
+                handleMessage(attempt, webSocket, text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket !== ws) return
-                isConnecting = false
-                pingJob?.cancel()
+                if (attempt.seq != activeConnSeq) return
+                clearPendingAssetChunks()
+                synchronized(connLock) {
+                    isConnecting = false
+                    pingJob?.cancel()
+                    if (ws === webSocket) ws = null
+                }
+                attempt.onAuthResult?.complete(false)
+                if (stopped) return
                 _state.update {
                     it.copy(
                         isConnected = false,
+                        pairPendingSas = if (attempt.pairCode != null || attempt.pairSecret != null) null else it.pairPendingSas,
                         statusText = "Waiting for PC...",
                         playback = it.playback.copy(state = "paused", rate = 0.0),
-                        errorText = if (pendingPairCode != null) t.message else null,
+                        errorText = if (attempt.pairCode != null || attempt.pairSecret != null) (t.message ?: "Connection failed") else null,
                     )
                 }
-                if (!manualDisconnect && currentPairing != null) scheduleReconnect()
+                val hasPairing = synchronized(connLock) { currentPairing != null }
+                if (!manualDisconnect && hasPairing) scheduleReconnect()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (webSocket !== ws) return
-                isConnecting = false
-                pingJob?.cancel()
+                if (attempt.seq != activeConnSeq) return
+                clearPendingAssetChunks()
+                synchronized(connLock) {
+                    isConnecting = false
+                    pingJob?.cancel()
+                    if (ws === webSocket) ws = null
+                }
+                attempt.onAuthResult?.complete(false)
+                if (stopped) return
                 _state.update {
                     it.copy(
                         isConnected = false,
+                        pairPendingSas = if (attempt.pairCode != null || attempt.pairSecret != null) null else it.pairPendingSas,
                         statusText = "Disconnected",
                         playback = it.playback.copy(state = "paused", rate = 0.0),
                     )
                 }
-                if (!manualDisconnect && currentPairing != null) scheduleReconnect()
+                val hasPairing = synchronized(connLock) { currentPairing != null }
+                if (!manualDisconnect && hasPairing) scheduleReconnect()
             }
         })
+        synchronized(connLock) {
+            if (!stopped && attempt.seq == activeConnSeq) {
+                ws = socket
+            } else {
+                socket.close(1000, "stale")
+            }
+        }
     }
 
-    private fun handleMessage(socket: WebSocket, text: String) {
-        val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
-        when (obj.optString("type")) {
+    private fun handleMessage(attempt: ConnectionAttempt, socket: WebSocket, text: String) {
+        if (text.length > MAX_WS_TEXT_CHARS) {
+            socket.close(1009, "message_too_large")
+            return
+        }
+        val obj = try {
+            JSONObject(text)
+        } catch (_: org.json.JSONException) {
+            return
+        } catch (_: StackOverflowError) {
+            return
+        } catch (_: OutOfMemoryError) {
+            return
+        }
+        val type = obj.optString("type")
+        when (type) {
             "hello" -> {
-                val code = pendingPairCode
-                if (code != null) {
+                val obsFp = attempt.observedFp.get()?.lowercase(Locale.ROOT)
+                if (obsFp.isNullOrBlank() || !SolenneSecurityUtils.isValidHex64(obsFp)) {
+                    socket.close(1008, "missing_cert_fp")
+                    return
+                }
+                val helloFp = obj.optString("cert_fp", "").trim().lowercase(Locale.ROOT)
+                val isPairing = attempt.pairCode != null || attempt.pairSecret != null
+                if (isPairing && !SolenneSecurityUtils.isValidHex64(helloFp)) {
+                    socket.close(1008, "missing_hello_fp")
+                    _state.update { it.copy(pairPendingSas = null, errorText = "PC did not provide a valid certificate fingerprint.") }
+                    return
+                }
+                if (helloFp.isNotEmpty() && !SolenneSecurityUtils.constantTimeEqualsHex(obsFp, helloFp)) {
+                    socket.close(1008, "cert_fp_mismatch")
+                    _state.update { it.copy(pairPendingSas = null, errorText = "Security warning: PC certificate fingerprint mismatch.") }
+                    return
+                }
+                val srvNonce = obj.optString("server_nonce", "").trim().lowercase(Locale.ROOT)
+                if (isPairing) {
+                    if (!SolenneSecurityUtils.isValidHex32(srvNonce)) {
+                        socket.close(1008, "missing_server_nonce")
+                        _state.update { it.copy(pairPendingSas = null, errorText = "PC handshake missing valid nonce. Update Solenne PC.") }
+                        return
+                    }
+                    attempt.serverNonce.set(srvNonce)
+                }
+
+                val pairSecret = attempt.pairSecret
+                val pairCode = attempt.pairCode
+                if (pairSecret != null) {
+                    if (attempt.pinnedFp == null || !SolenneSecurityUtils.constantTimeEqualsHex(obsFp, attempt.pinnedFp)) {
+                        socket.close(1008, "pin_mismatch")
+                        _state.update { it.copy(pairPendingSas = null, errorText = "Security warning: certificate pin mismatch.") }
+                        return
+                    }
                     val req = JSONObject()
                         .put("type", "pair_verify")
-                        .put("code", code)
+                        .put("code", "")
+                        .put("pair_secret", pairSecret)
                         .put("device_name", Build.MODEL ?: "Android")
+                        .put("client_nonce", attempt.clientNonce)
+                    socket.send(req.toString())
+                } else if (pairCode != null) {
+                    val sas = computePairingSas(obsFp, srvNonce, attempt.clientNonce, pairCode)
+                    attempt.expectedSas.set(sas)
+                    val req = JSONObject()
+                        .put("type", "pair_verify")
+                        .put("code", pairCode)
+                        .put("device_name", Build.MODEL ?: "Android")
+                        .put("client_nonce", attempt.clientNonce)
                     socket.send(req.toString())
                 } else {
-                    val token = currentPairing?.token ?: return
+                    if (attempt.pinnedFp == null || !SolenneSecurityUtils.constantTimeEqualsHex(obsFp, attempt.pinnedFp)) {
+                        socket.close(1008, "pin_mismatch")
+                        return
+                    }
+                    val token = synchronized(connLock) { currentPairing?.token } ?: return
                     val req = JSONObject()
                         .put("type", "auth")
                         .put("token", token)
                     socket.send(req.toString())
                 }
             }
-            "pair_ok" -> {
-                val token = obj.optString("token")
-                val host = pendingHost ?: return
-                val fp = lastObservedCertFp ?: return
-                pendingPairCode = null
-                val saved = SavedPairing(host, token, fp)
-                currentPairing = saved
-                scope.launch { store.save(saved) }
-                isConnecting = false
+            "pair_pending" -> {
+                if (attempt.pairCode == null || attempt.pairSecret != null) return
+                val expected = attempt.expectedSas.get() ?: run {
+                    socket.close(1008, "unexpected_pair_pending")
+                    return
+                }
+                val serverSas = obj.optString("sas", "").trim().uppercase(Locale.ROOT)
+                if (!SolenneSecurityUtils.constantTimeEqualsAscii(expected, serverSas)) {
+                    attempt.sasVerified.set(false)
+                    socket.close(1008, "sas_mismatch")
+                    _state.update {
+                        it.copy(
+                            pairPendingSas = null,
+                            errorText = "MITM detected / verification code mismatch. Pairing aborted.",
+                            statusText = "Pairing aborted",
+                        )
+                    }
+                    return
+                }
+                attempt.sasVerified.set(true)
+                val msg = obj.optString("message", "Confirm the verification code matches your PC and click Approve.")
                 _state.update {
-                    it.copy(isPaired = true, isConnected = true, isManuallyDisconnected = false, connectedHost = host, errorText = null, statusText = "Connected")
+                    it.copy(
+                        pairPendingSas = expected,
+                        errorText = null,
+                        statusText = msg,
+                    )
+                }
+            }
+            "pair_ok" -> {
+                val isQrPinned = attempt.pairSecret != null && attempt.pinnedFp != null
+                val isManualVerified = attempt.pairCode != null && attempt.pairSecret == null && attempt.sasVerified.get()
+                if (!isQrPinned && !isManualVerified) {
+                    socket.close(1008, "unverified_pair_ok")
+                    _state.update {
+                        it.copy(
+                            pairPendingSas = null,
+                            errorText = "Verification code was not confirmed. Pairing aborted.",
+                        )
+                    }
+                    return
+                }
+                val token = obj.optString("token", "").trim()
+                val fp = attempt.observedFp.get()?.lowercase(Locale.ROOT)
+                if (!SolenneSecurityUtils.isValidHex64(token) || fp.isNullOrBlank() || !SolenneSecurityUtils.isValidHex64(fp)) {
+                    socket.close(1008, "invalid_pair_ok")
+                    return
+                }
+                val deviceId = obj.optString("device_id", "")
+                val expiresAtMs = obj.optLong("expires_at_ms", 0L)
+                val saved = SavedPairing(
+                    host = attempt.host,
+                    token = token,
+                    certFp = fp,
+                    deviceId = deviceId,
+                    expiresAtMs = expiresAtMs,
+                )
+                attempt.authed.set(true)
+                synchronized(connLock) {
+                    currentPairing = saved
+                    isConnecting = false
+                }
+                scope.launch { store.save(saved) }
+                attempt.onAuthResult?.complete(true)
+                _state.update {
+                    it.copy(
+                        isPaired = true,
+                        isConnected = true,
+                        isManuallyDisconnected = false,
+                        connectedHost = attempt.host,
+                        discoveredHost = attempt.host,
+                        pairPendingSas = null,
+                        errorText = null,
+                        statusText = "Connected",
+                    )
                 }
                 sendDeviceStatus(socket = socket, force = true)
                 startPingLoop(socket)
             }
             "ack" -> {
                 if (obj.optString("ref_type") == "auth") {
-                    isConnecting = false
-                    val verifiedHost = pendingHost ?: currentPairing?.host.orEmpty()
-                    val existing = currentPairing
-                    if (existing != null && verifiedHost.isNotBlank() && existing.host != verifiedHost) {
-                        // Persist updated host ONLY after TLS certificate pinning and auth succeed.
-                        currentPairing = existing.copy(host = verifiedHost)
-                        scope.launch { store.updateHost(verifiedHost) }
+                    if (attempt.pairCode != null || attempt.pairSecret != null || attempt.pinnedFp == null) {
+                        socket.close(1008, "unexpected_auth_ack")
+                        return
                     }
+                    attempt.authed.set(true)
+                    val updatedPairing: SavedPairing?
+                    synchronized(connLock) {
+                        isConnecting = false
+                        val existing = currentPairing
+                        if (existing != null) {
+                            val ackDeviceId = obj.optString("device_id", "").ifBlank { existing.deviceId }
+                            val ackExpires = if (obj.has("expires_at_ms")) obj.optLong("expires_at_ms", existing.expiresAtMs) else existing.expiresAtMs
+                            val next = existing.copy(
+                                host = attempt.host,
+                                deviceId = ackDeviceId,
+                                expiresAtMs = ackExpires,
+                            )
+                            currentPairing = next
+                            updatedPairing = if (next != existing) next else null
+                        } else {
+                            updatedPairing = null
+                        }
+                    }
+                    if (updatedPairing != null) {
+                        scope.launch { store.save(updatedPairing) }
+                    }
+                    val curExpires = updatedPairing?.expiresAtMs ?: synchronized(connLock) { currentPairing?.expiresAtMs ?: 0L }
+                    if (curExpires > 0L && (curExpires - System.currentTimeMillis()) <= TOKEN_ROTATE_WINDOW_MS) {
+                        runCatching {
+                            socket.send(JSONObject().put("type", "command").put("id", "rotate_token").toString())
+                        }
+                    }
+                    attempt.onAuthResult?.complete(true)
                     _state.update {
                         it.copy(
                             isConnected = true,
                             isManuallyDisconnected = false,
-                            connectedHost = verifiedHost,
-                            discoveredHost = if (verifiedHost.isNotBlank()) verifiedHost else it.discoveredHost,
+                            connectedHost = attempt.host,
+                            discoveredHost = attempt.host,
+                            pairPendingSas = null,
                             errorText = null,
                             statusText = "Connected",
                         )
@@ -841,12 +1376,44 @@ class SolenneClient(
                     startPingLoop(socket)
                 }
             }
+            "token_rotated" -> {
+                if (!attempt.authed.get()) return
+                val newToken = obj.optString("token", "").trim()
+                if (!SolenneSecurityUtils.isValidHex64(newToken)) return
+                val updated = synchronized(connLock) {
+                    val existing = currentPairing ?: return@synchronized null
+                    val next = existing.copy(
+                        token = newToken,
+                        deviceId = obj.optString("device_id", "").ifBlank { existing.deviceId },
+                        expiresAtMs = if (obj.has("expires_at_ms")) obj.optLong("expires_at_ms", existing.expiresAtMs) else existing.expiresAtMs,
+                    )
+                    currentPairing = next
+                    next
+                } ?: return
+                scope.launch { store.save(updated) }
+            }
             "error" -> {
                 val code = obj.optString("code")
                 val msg = obj.optString("message", "Error")
-                _state.update { it.copy(errorText = msg) }
-                if (code == "unauthorized") unpair()
+                _state.update {
+                    it.copy(
+                        errorText = msg,
+                        pairPendingSas = if (code == "pair_failed") null else it.pairPendingSas,
+                    )
+                }
+                if (code == "unauthorized" && attempt.pairCode == null && attempt.pairSecret == null) {
+                    unpair()
+                }
             }
+            else -> {
+                if (!attempt.authed.get()) return
+                handleAuthedDataMessage(obj, text)
+            }
+        }
+    }
+
+    private fun handleAuthedDataMessage(obj: JSONObject, text: String) {
+        when (obj.optString("type")) {
             "track" -> {
                 val id = obj.optString("id")
                 val title = obj.optString("title")
@@ -1239,8 +1806,8 @@ class SolenneClient(
             }
             "faces_deck_sync" -> {
                 val raw = obj.optString("faces_json", "")
-                if (raw.isNotBlank()) {
-                    scope.launch(Dispatchers.Default) {
+                if (raw.isNotBlank() && raw.length <= MAX_ASSET_BYTES) {
+                    scope.launch(Dispatchers.IO) {
                         val items = parseFacesDeck(raw)
                         // Persist loaded clock faces permanently on the phone unless the user clears them manually.
                         if (items.isNotEmpty()) {
@@ -1253,7 +1820,7 @@ class SolenneClient(
             "artwork_thumb" -> {
                 val trackId = obj.optString("track_id")
                 val b64 = obj.optString("data_b64")
-                if (b64.isNotEmpty() && (_state.value.track?.id == trackId || _state.value.track == null)) {
+                if (b64.isNotEmpty() && b64.length <= MAX_ARTWORK_B64_CHARS && (_state.value.track?.id == trackId || _state.value.track == null)) {
                     thumbJob?.cancel()
                     thumbJob = scope.launch(Dispatchers.Default) {
                         val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return@launch
@@ -1387,21 +1954,89 @@ class SolenneClient(
         }
     }
 
-    private val pendingAssetChunks = java.util.concurrent.ConcurrentHashMap<String, Array<String?>>()
+    private class PendingAsset(
+        val total: Int,
+        val slots: Array<String?>,
+        var totalChars: Int,
+        val createdAtMs: Long,
+    )
+
+    private val pendingAssetChunks = HashMap<String, PendingAsset>()
 
     private fun facesAssetsDir(): File = File(context.filesDir, "faces_assets").apply { mkdirs() }
 
     private fun receiveFacesAssetChunk(hash: String, index: Int, total: Int, data: String) {
-        val slots = pendingAssetChunks.computeIfAbsent(hash) { arrayOfNulls(total) }
-        if (index in slots.indices) {
-            slots[index] = data
-        }
-        if (slots.all { it != null }) {
-            pendingAssetChunks.remove(hash)
-            val full = buildString {
-                for (part in slots) append(part)
+        val cleanHash = hash.trim().lowercase(Locale.ROOT)
+        if (!SolenneSecurityUtils.isValidAssetHash(cleanHash)) return
+        if (total !in 1..MAX_ASSET_CHUNKS || index !in 0 until total) return
+        if (data.length > MAX_ASSET_CHUNK_CHARS) return
+
+        val now = System.currentTimeMillis()
+        val assembled: String?
+        synchronized(pendingAssetChunks) {
+            // Evict stale incomplete transfers older than 60s
+            val iter = pendingAssetChunks.entries.iterator()
+            while (iter.hasNext()) {
+                if (now - iter.next().value.createdAtMs > ASSET_CHUNK_TTL_MS) {
+                    iter.remove()
+                }
             }
-            runCatching { File(facesAssetsDir(), "$hash.txt").writeText(full) }
+            val entry = pendingAssetChunks[cleanHash] ?: run {
+                if (pendingAssetChunks.size >= MAX_PENDING_ASSETS) return
+                PendingAsset(
+                    total = total,
+                    slots = arrayOfNulls(total),
+                    totalChars = 0,
+                    createdAtMs = now,
+                ).also { pendingAssetChunks[cleanHash] = it }
+            }
+            // Reject conflicting total or duplicate chunk index
+            if (entry.total != total) {
+                pendingAssetChunks.remove(cleanHash)
+                return
+            }
+            if (entry.slots[index] != null) return
+            if (entry.totalChars + data.length > MAX_ASSET_BYTES) {
+                pendingAssetChunks.remove(cleanHash)
+                return
+            }
+            entry.slots[index] = data
+            entry.totalChars += data.length
+            if (entry.slots.all { it != null }) {
+                pendingAssetChunks.remove(cleanHash)
+                assembled = buildString(entry.totalChars) {
+                    for (part in entry.slots) append(part)
+                }
+            } else {
+                assembled = null
+            }
+        }
+
+        if (assembled != null) {
+            scope.launch(Dispatchers.IO) {
+                val bytes = assembled.toByteArray(Charsets.UTF_8)
+                if (bytes.size > MAX_ASSET_BYTES) return@launch
+                if (!verifyAssetDigestMatches(cleanHash, bytes)) return@launch
+                val dir = facesAssetsDir()
+                val target = SolenneSecurityUtils.isCanonicalChildFile(dir, "$cleanHash.txt") ?: return@launch
+                writeFileAtomically(dir, target, bytes)
+            }
+        }
+    }
+
+    private fun writeFileAtomically(dir: File, target: File, bytes: ByteArray) {
+        runCatching {
+            val tmp = File.createTempFile("solenne_", ".tmp", dir)
+            try {
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            }
         }
     }
 
@@ -1410,7 +2045,7 @@ class SolenneClient(
         val dir = facesAssetsDir()
         return Regex("asset_ref:([a-f0-9]{16,64})").replace(raw) { m ->
             val hash = m.groupValues[1]
-            val f = File(dir, "$hash.txt")
+            val f = SolenneSecurityUtils.isCanonicalChildFile(dir, "$hash.txt") ?: return@replace m.value
             if (f.exists()) runCatching { f.readText() }.getOrDefault(m.value) else m.value
         }
     }
@@ -1419,7 +2054,7 @@ class SolenneClient(
 
     private fun parseFacesDeck(raw: String): List<FaceDeckItem> {
         val items = mutableListOf<FaceDeckItem>()
-        if (raw.isBlank()) return items
+        if (raw.isBlank() || raw.length > MAX_ASSET_BYTES) return items
         // Keep asset_ref:<hash> tokens lazy in RAM; SolenneFacesPage hydrates only the active face on Dispatchers.IO.
         runCatching {
             val arr = org.json.JSONArray(raw)
@@ -1443,7 +2078,9 @@ class SolenneClient(
     }
 
     private fun saveCachedFacesDeck(raw: String) {
-        runCatching { facesDeckCacheFile().writeText(raw) }
+        val bytes = raw.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_ASSET_BYTES) return
+        writeFileAtomically(context.filesDir, facesDeckCacheFile(), bytes)
     }
 
     private fun loadCachedFacesDeck(): List<FaceDeckItem> {
@@ -1685,6 +2322,14 @@ class SolenneClient(
                 return@launch
             }
             if (localLyricsTrackId == track.id) return@launch
+            if (!onlineLyricsEnabled) {
+                _state.update { cur ->
+                    if (cur.track?.id == track.id && localLyricsTrackId != track.id) {
+                        cur.copy(lyricsLoading = false)
+                    } else cur
+                }
+                return@launch
+            }
             val fetched = lyricsProvider.fetchLyrics(track)
             if (localLyricsTrackId == track.id) return@launch
             _state.update { cur ->
@@ -1697,6 +2342,7 @@ class SolenneClient(
 
     private fun fetchSponsorBlockForTrack(track: TrackInfo) {
         sponsorBlockJob?.cancel()
+        if (!sponsorBlockEnabled) return
         sponsorBlockJob = scope.launch {
             val segments = sponsorBlockProvider.fetchOfftopicSegments(track)
             if (segments.isEmpty()) return@launch
@@ -1733,37 +2379,41 @@ class SolenneClient(
     }
 
     private fun scheduleReconnect() {
-        if (manualDisconnect) return
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch {
-            delay(backoffMs)
-            if (manualDisconnect) return@launch
-            backoffMs = (backoffMs * 2).coerceAtMost(15_000)
-            val p = currentPairing ?: return@launch
-            // If PC IP changed on DHCP or mDNS missed it, probe LAN in background while foregrounded
-            if (appInForeground && backoffMs >= 4000L && (lanScanJob == null || lanScanJob?.isActive == false)) {
-                startLanScan()
-            }
-            if (!manualDisconnect) {
-                connect(p.host, p.certFp, pairCode = null)
+        if (manualDisconnect || stopped) return
+        synchronized(connLock) {
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch {
+                delay(backoffMs)
+                if (manualDisconnect || stopped) return@launch
+                backoffMs = (backoffMs * 2).coerceAtMost(15_000)
+                val p = synchronized(connLock) { currentPairing } ?: return@launch
+                // If PC IP changed on DHCP or mDNS missed it, probe LAN in background while foregrounded
+                val scanActive = synchronized(connLock) { lanScanJob?.isActive == true }
+                if (appInForeground && backoffMs >= 4000L && !scanActive) {
+                    startLanScan()
+                }
+                if (!manualDisconnect && !stopped) {
+                    connect(p.host, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
+                }
             }
         }
     }
 
-    private fun onPcHostFound(ip: String, mdnsFpPrefix: String? = null) {
-        if (manualDisconnect) return
+    private fun onPcHostFound(ip: String, mdnsFpPrefix: String? = null, fromMdns: Boolean = false) {
+        if (manualDisconnect || stopped) return
         val clean = ip.substringBefore('%').trim()
-        // Reject IPv6 / loopback / empty so wss://<ip>:9443 always gets a valid LAN IPv4
-        if (clean.isEmpty() || clean.contains(':') || clean.startsWith("127.")) return
-        val p = currentPairing
+        // Reject IPv6 / loopback / empty / malformed hosts so wss://<ip>:9443 always gets a valid LAN IPv4
+        if (clean.isEmpty() || clean.contains(':') || clean.startsWith("127.") || !SolenneSecurityUtils.isValidSolenneHost(clean)) return
+        val p = synchronized(connLock) { currentPairing }
         if (p != null) {
-            // Never let a different machine's mDNS advertisement hijack or overwrite our paired PC identity.
-            if (!mdnsFpPrefix.isNullOrBlank() && !p.certFp.startsWith(mdnsFpPrefix.lowercase(), ignoreCase = true)) {
+            // Require a non-empty matching `fp` TXT prefix on mDNS when paired so rogue devices cannot hijack discovery.
+            if (fromMdns && mdnsFpPrefix.isNullOrBlank()) return
+            if (!mdnsFpPrefix.isNullOrBlank() && !p.certFp.startsWith(mdnsFpPrefix.lowercase(Locale.ROOT), ignoreCase = true)) {
                 return
             }
             if (!_state.value.isConnected && !isConnecting && !manualDisconnect) {
                 // Connect using pinned certFp; only persist the new host inside ack("auth") after verification.
-                connect(clean, p.certFp, pairCode = null)
+                connect(clean, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
             }
             return
         }
@@ -1833,104 +2483,264 @@ class SolenneClient(
     /**
      * Fast parallel LAN TCP probe on port 9443 using the active interface's real subnet prefix
      * (safely clamped between /24 and /30 so huge networks never stall).
+     * When paired, continues past hosts that fail TLS pin verification.
      */
     private fun startLanScan() {
-        if (manualDisconnect || !appInForeground) return
-        lanScanJob?.cancel()
-        lanScanJob = scope.launch(Dispatchers.IO) {
-            val (localIp, prefixLen) = getLocalWifiIpv4WithPrefix() ?: return@launch
-            val selfInt = ipv4ToInt(localIp) ?: return@launch
-            val clampedPrefix = prefixLen.coerceIn(24, 30)
-            val hostBits = 32 - clampedPrefix
-            val mask = if (clampedPrefix == 0) 0 else (-1 shl hostBits)
-            val netStart = selfInt and mask
-            val totalAddrs = 1 shl hostBits
-            val candidates = ArrayList<String>(maxOf(0, totalAddrs - 2))
-            for (offset in 1 until (totalAddrs - 1)) {
-                val ipInt = netStart or offset
-                if (ipInt == selfInt) continue
-                candidates.add(intToIpv4(ipInt))
-            }
+        if (manualDisconnect || !appInForeground || stopped) return
+        synchronized(connLock) {
+            lanScanJob?.cancel()
+            lanScanJob = scope.launch(Dispatchers.IO) {
+                val (localIp, prefixLen) = getLocalWifiIpv4WithPrefix() ?: return@launch
+                val selfInt = ipv4ToInt(localIp) ?: return@launch
+                val clampedPrefix = prefixLen.coerceIn(24, 30)
+                val hostBits = 32 - clampedPrefix
+                val mask = if (clampedPrefix == 0) 0 else (-1 shl hostBits)
+                val netStart = selfInt and mask
+                val totalAddrs = 1 shl hostBits
+                val candidates = ArrayList<String>(maxOf(0, totalAddrs - 2))
+                for (offset in 1 until (totalAddrs - 1)) {
+                    val ipInt = netStart or offset
+                    if (ipInt == selfInt) continue
+                    candidates.add(intToIpv4(ipInt))
+                }
 
-            // Probe in concurrent batches of up to 64 IPs to stay gentle on device sockets
-            val found = java.util.concurrent.atomic.AtomicReference<String?>(null)
-            for (batchStart in candidates.indices step 64) {
-                if (found.get() != null || !isActive || manualDisconnect || !appInForeground) break
-                val batchEnd = minOf(batchStart + 64, candidates.size)
-                coroutineScope {
-                    for (i in batchStart until batchEnd) {
-                        val candidate = candidates[i]
-                        launch {
-                            if (found.get() != null || manualDisconnect) return@launch
-                            val reachable = runCatching {
-                                Socket().use { s ->
-                                    s.connect(InetSocketAddress(candidate, 9443), 260)
-                                    true
-                                }
-                            }.getOrDefault(false)
-                            if (reachable && !manualDisconnect && found.compareAndSet(null, candidate)) {
-                                onPcHostFound(candidate)
+                var foundMatch = false
+                val failedHosts = HashSet<String>()
+                for (batchStart in candidates.indices step 64) {
+                    if (foundMatch || !isActive || manualDisconnect || !appInForeground || stopped) break
+                    val batchEnd = minOf(batchStart + 64, candidates.size)
+                    val openHosts = java.util.Collections.synchronizedList(ArrayList<String>())
+                    coroutineScope {
+                        for (i in batchStart until batchEnd) {
+                            val candidate = candidates[i]
+                            if (candidate in failedHosts) continue
+                            launch {
+                                if (manualDisconnect || stopped) return@launch
+                                val reachable = runCatching {
+                                    Socket().use { s ->
+                                        s.connect(InetSocketAddress(candidate, 9443), 260)
+                                        true
+                                    }
+                                }.getOrDefault(false)
+                                if (reachable) openHosts.add(candidate)
                             }
                         }
                     }
+
+                    for (candidate in openHosts) {
+                        if (!isActive || manualDisconnect || !appInForeground || stopped) break
+                        val pairing = synchronized(connLock) { currentPairing }
+                        if (pairing == null) {
+                            onPcHostFound(candidate, fromMdns = false)
+                            foundMatch = true
+                            break
+                        }
+                        if (_state.value.isConnected) {
+                            foundMatch = true
+                            break
+                        }
+                        val authDeferred = CompletableDeferred<Boolean>()
+                        connect(
+                            host = candidate,
+                            port = 9443,
+                            pinnedFp = pairing.certFp,
+                            pairCode = null,
+                            pairSecret = null,
+                            onAuthResult = authDeferred,
+                        )
+                        val verified = withTimeoutOrNull(7_000L) { authDeferred.await() } ?: false
+                        if (verified) {
+                            foundMatch = true
+                            break
+                        }
+                        failedHosts.add(candidate)
+                    }
+                }
+                if (!foundMatch && !manualDisconnect && !_state.value.isPaired && _state.value.discoveredHost.isBlank()) {
+                    _state.update {
+                        it.copy(statusText = "PC not found on Wi-Fi. Make sure Solenne is running on your PC or enter its IP manually.")
+                    }
                 }
             }
-            if (found.get() == null && !manualDisconnect && !_state.value.isPaired && _state.value.discoveredHost.isBlank()) {
-                _state.update {
-                    it.copy(statusText = "PC not found on Wi-Fi. Make sure Solenne is running on your PC or enter its IP manually.")
-                }
+        }
+    }
+
+    private fun handleResolvedService(info: NsdServiceInfo) {
+        if (manualDisconnect || !appInForeground || stopped) return
+        val fpBytes = info.attributes?.get("fp")
+        val fpPrefix = fpBytes?.let { String(it, Charsets.UTF_8).trim() }
+        val ipv4 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            info.hostAddresses
+                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+                ?.hostAddress
+        } else {
+            @Suppress("DEPRECATION")
+            info.host?.hostAddress
+        }
+        if (ipv4 != null) onPcHostFound(ipv4, mdnsFpPrefix = fpPrefix, fromMdns = true)
+    }
+
+    private fun enqueueResolve(service: NsdServiceInfo) {
+        val nextToResolve: NsdServiceInfo?
+        val mgr: NsdManager?
+        synchronized(connLock) {
+            if (stopped || manualDisconnect || !appInForeground) return
+            if (pendingResolveQueue.size >= 32) return
+            pendingResolveQueue.addLast(service)
+            if (resolveInFlight) return
+            resolveInFlight = true
+            nextToResolve = pendingResolveQueue.removeFirstOrNull()
+            mgr = nsdManager
+        }
+        if (nextToResolve != null && mgr != null) {
+            resolveNextService(mgr, nextToResolve)
+        } else {
+            synchronized(connLock) { resolveInFlight = false }
+        }
+    }
+
+    private fun finishResolveAndDrain() {
+        val nextToResolve: NsdServiceInfo?
+        val mgr: NsdManager?
+        synchronized(connLock) {
+            if (stopped || manualDisconnect || !appInForeground) {
+                pendingResolveQueue.clear()
+                resolveInFlight = false
+                return
             }
+            nextToResolve = pendingResolveQueue.removeFirstOrNull()
+            if (nextToResolve == null) {
+                resolveInFlight = false
+                return
+            }
+            mgr = nsdManager
+        }
+        val serviceToResolve = nextToResolve
+        if (mgr != null && serviceToResolve != null) {
+            resolveNextService(mgr, serviceToResolve)
+        } else {
+            synchronized(connLock) { resolveInFlight = false }
         }
     }
 
     @Suppress("DEPRECATION")
-    private fun startMdnsDiscovery() {
-        if (manualDisconnect || !appInForeground) return
-        val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        if (multicastLock == null) {
-            multicastLock = wifi?.createMulticastLock("solenne_mdns")?.apply {
-                setReferenceCounted(false)
-            }
+    private fun resolveNextService(mgr: NsdManager, service: NsdServiceInfo) {
+        val ok = runCatching {
+            mgr.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                    finishResolveAndDrain()
+                }
+
+                override fun onServiceResolved(info: NsdServiceInfo) {
+                    handleResolvedService(info)
+                    finishResolveAndDrain()
+                }
+            })
+        }.isSuccess
+        if (!ok) {
+            finishResolveAndDrain()
         }
-        runCatching { if (multicastLock?.isHeld == false) multicastLock?.acquire() }
-        nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {}
-            override fun onServiceFound(service: NsdServiceInfo) {
-                if (manualDisconnect || !appInForeground) return
-                runCatching {
-                    nsdManager?.resolveService(service, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
-                        override fun onServiceResolved(info: NsdServiceInfo) {
-                            if (manualDisconnect || !appInForeground) return
-                            val fpBytes = info.attributes?.get("fp")
-                            val fpPrefix = fpBytes?.let { String(it, Charsets.UTF_8).trim() }
-                            val ipv4 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                                info.hostAddresses
-                                    .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-                                    ?.hostAddress
-                            } else {
-                                null
-                            } ?: info.host?.hostAddress
-                            if (ipv4 != null) onPcHostFound(ipv4, mdnsFpPrefix = fpPrefix)
-                        }
-                    })
+    }
+
+    private fun startMdnsDiscovery() {
+        synchronized(connLock) {
+            if (manualDisconnect || !appInForeground || stopped || discoveryListener != null) return
+            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (multicastLock == null) {
+                multicastLock = wifi?.createMulticastLock("solenne_mdns")?.apply {
+                    setReferenceCounted(false)
                 }
             }
-            override fun onServiceLost(service: NsdServiceInfo) {}
-            override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-        }
-        discoveryListener = listener
-        runCatching {
-            nsdManager?.discoverServices("_solenne._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+            runCatching { if (multicastLock?.isHeld == false) multicastLock?.acquire() }
+            val mgr = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            nsdManager = mgr
+            if (mgr == null) {
+                multicastLock?.let { if (it.isHeld) runCatching { it.release() } }
+                return
+            }
+
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {}
+                override fun onServiceFound(service: NsdServiceInfo) {
+                    if (manualDisconnect || !appInForeground || stopped) return
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val cb = object : NsdManager.ServiceInfoCallback {
+                            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
+                            override fun onServiceUpdated(info: NsdServiceInfo) {
+                                handleResolvedService(info)
+                            }
+                            override fun onServiceLost() {}
+                            override fun onServiceInfoCallbackUnregistered() {}
+                        }
+                        synchronized(connLock) {
+                            if (serviceInfoCallbacks.size < 16) {
+                                serviceInfoCallbacks.add(cb)
+                            } else {
+                                return
+                            }
+                        }
+                        runCatching { mgr.registerServiceInfoCallback(service, { r -> scope.launch { r.run() } }, cb) }
+                    } else {
+                        enqueueResolve(service)
+                    }
+                }
+                override fun onServiceLost(service: NsdServiceInfo) {}
+                override fun onDiscoveryStopped(serviceType: String) {}
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    synchronized(connLock) {
+                        discoveryListener = null
+                        pendingResolveQueue.clear()
+                        resolveInFlight = false
+                        multicastLock?.let { if (it.isHeld) runCatching { it.release() } }
+                    }
+                }
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            }
+            discoveryListener = listener
+            val started = runCatching {
+                mgr.discoverServices("_solenne._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+            }.isSuccess
+            if (!started) {
+                discoveryListener = null
+                multicastLock?.let { if (it.isHeld) runCatching { it.release() } }
+            }
         }
     }
 
     private fun stopMdnsDiscovery() {
-        discoveryListener?.let { runCatching { nsdManager?.stopServiceDiscovery(it) } }
-        discoveryListener = null
-        multicastLock?.let { if (it.isHeld) runCatching { it.release() } }
+        val listener: NsdManager.DiscoveryListener?
+        val callbacks: List<Any>
+        val mgr: NsdManager?
+        val lock: WifiManager.MulticastLock?
+        synchronized(connLock) {
+            listener = discoveryListener
+            discoveryListener = null
+            callbacks = serviceInfoCallbacks.toList()
+            serviceInfoCallbacks.clear()
+            pendingResolveQueue.clear()
+            resolveInFlight = false
+            mgr = nsdManager
+            lock = multicastLock
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            for (cb in callbacks) {
+                if (cb is NsdManager.ServiceInfoCallback) {
+                    runCatching { mgr?.unregisterServiceInfoCallback(cb) }
+                }
+            }
+        }
+        listener?.let { runCatching { mgr?.stopServiceDiscovery(it) } }
+        lock?.let { if (it.isHeld) runCatching { it.release() } }
+    }
+
+    companion object {
+        private const val MAX_WS_TEXT_CHARS = 2 * 1024 * 1024
+        private const val MAX_ARTWORK_B64_CHARS = 4 * 1024 * 1024
+        private const val MAX_ASSET_BYTES = 24 * 1024 * 1024
+        private const val MAX_ASSET_CHUNKS = 512
+        private const val MAX_ASSET_CHUNK_CHARS = 131_072
+        private const val MAX_PENDING_ASSETS = 16
+        private const val ASSET_CHUNK_TTL_MS = 60_000L
+        private const val TOKEN_ROTATE_WINDOW_MS = 14L * 24L * 60L * 60L * 1000L
     }
 }

@@ -68,7 +68,13 @@ class LyricsProvider(
         .readTimeout(3500, TimeUnit.MILLISECONDS)
         .callTimeout(4500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .build()
+
+    fun clearMemoryCache() {
+        synchronized(cache) { cache.clear() }
+        deadHostUntilMs.clear()
+    }
 
     // Skip slow/dead LyricsPlus mirrors for 5 minutes so they never stall subsequent songs
     private val deadHostUntilMs = ConcurrentHashMap<String, Long>()
@@ -332,87 +338,114 @@ class LyricsProvider(
     }
 
     private fun parseTtml(raw: String, source: String): LyricsResult? {
-        val pRegex = Regex(
-            """<p\b([^>]*)>(.*?)</p>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
-        val spanRegex = Regex(
-            """<span\b([^>]*)>(.*?)</span>""",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        )
-        val beginAttr = Regex("""begin\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        val endAttr = Regex("""end\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        val tagStrip = Regex("""<[^>]+>""")
+        if (raw.length > SolenneSecurityUtils.MAX_LYRICS_IMPORT_BYTES) return null
+        return runCatching {
+            val factory = org.xmlpull.v1.XmlPullParserFactory.newInstance().apply {
+                isNamespaceAware = false
+                runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+            }
+            val parser = factory.newPullParser()
+            parser.setInput(java.io.StringReader(raw))
 
-        val synced = mutableListOf<LyricLine>()
-        var anyWordSync = false
+            val synced = mutableListOf<LyricLine>()
+            var anyWordSync = false
 
-        for (pm in pRegex.findAll(raw)) {
-            val attrs = pm.groupValues[1]
-            val inner = pm.groupValues[2]
-            val lineStart = beginAttr.find(attrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) } ?: continue
-            val lineEnd = endAttr.find(attrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) } ?: 0L
+            var inP = false
+            var pStart: Long? = null
+            var pEnd = 0L
+            var inSpan = false
+            var spanStart: Long? = null
+            var spanEnd: Long? = null
+            val pText = StringBuilder()
+            val spanText = StringBuilder()
+            val pWords = mutableListOf<LyricWord>()
+            var pHasSpan = false
 
-            val spanMatches = spanRegex.findAll(inner).toList()
-            if (spanMatches.isNotEmpty()) {
-                val sb = StringBuilder()
-                val words = mutableListOf<LyricWord>()
-                for (sm in spanMatches) {
-                    val sAttrs = sm.groupValues[1]
-                    val ws = beginAttr.find(sAttrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) }
-                    val we = endAttr.find(sAttrs)?.groupValues?.get(1)?.let { parseTtmlTimeMs(it) }
-                    val wText = decodeHtmlEntities(sm.groupValues[2].replace(tagStrip, ""))
-                    if (wText.isEmpty()) continue
-                    if (ws != null) {
-                        val trimmedWord = wText.trim()
-                        if (trimmedWord.isNotEmpty()) {
-                            if (sb.isNotEmpty() && !sb.endsWith(" ") && !wText.startsWith(" ")) sb.append(' ')
-                            val cs = sb.length
-                            sb.append(trimmedWord)
-                            val ce = sb.length
-                            words.add(LyricWord(ws, we ?: (ws + 260L), cs, ce))
+            var event = parser.eventType
+            while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                        val tag = parser.name?.lowercase(java.util.Locale.ROOT)
+                        if (tag == "p") {
+                            inP = true
+                            pStart = parser.getAttributeValue(null, "begin")?.let { parseTtmlTimeMs(it) }
+                            pEnd = parser.getAttributeValue(null, "end")?.let { parseTtmlTimeMs(it) } ?: 0L
+                            pText.setLength(0)
+                            pWords.clear()
+                            pHasSpan = false
+                        } else if (tag == "span" && inP) {
+                            inSpan = true
+                            pHasSpan = true
+                            spanStart = parser.getAttributeValue(null, "begin")?.let { parseTtmlTimeMs(it) }
+                            spanEnd = parser.getAttributeValue(null, "end")?.let { parseTtmlTimeMs(it) }
+                            spanText.setLength(0)
                         }
-                    } else {
-                        sb.append(wText)
+                    }
+                    org.xmlpull.v1.XmlPullParser.TEXT -> {
+                        val txt = parser.text.orEmpty()
+                        if (inSpan) {
+                            spanText.append(txt)
+                        } else if (inP) {
+                            pText.append(txt)
+                        }
+                    }
+                    org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                        val tag = parser.name?.lowercase(java.util.Locale.ROOT)
+                        if (tag == "span" && inSpan) {
+                            val rawWord = spanText.toString()
+                            if (rawWord.isNotEmpty()) {
+                                if (spanStart != null) {
+                                    val trimmedWord = rawWord.trim()
+                                    if (trimmedWord.isNotEmpty()) {
+                                        if (pText.isNotEmpty() && !pText.endsWith(" ") && !rawWord.startsWith(" ")) {
+                                            pText.append(' ')
+                                        }
+                                        val cs = pText.length
+                                        pText.append(trimmedWord)
+                                        val ce = pText.length
+                                        pWords.add(LyricWord(spanStart, spanEnd ?: (spanStart + 260L), cs, ce))
+                                    }
+                                } else {
+                                    pText.append(rawWord)
+                                }
+                            }
+                            inSpan = false
+                            spanStart = null
+                            spanEnd = null
+                        } else if (tag == "p" && inP) {
+                            val lineStart = pStart
+                            if (lineStart != null) {
+                                val fullText = pText.toString().replace(Regex("""\s+"""), " ").trim()
+                                if (fullText.isNotEmpty()) {
+                                    val wordsCopy = if (pHasSpan) pWords.toList() else emptyList()
+                                    if (wordsCopy.isNotEmpty()) anyWordSync = true
+                                    val effectiveEnd = if (pEnd > lineStart) pEnd else wordsCopy.lastOrNull()?.endMs ?: 0L
+                                    synced.add(
+                                        LyricLine(
+                                            timeMs = lineStart,
+                                            endMs = effectiveEnd,
+                                            text = fullText,
+                                            words = wordsCopy,
+                                            romanized = LyricsTransliterator.romanizeIfNeeded(fullText),
+                                        ),
+                                    )
+                                }
+                            }
+                            inP = false
+                            inSpan = false
+                            pStart = null
+                        }
                     }
                 }
-                val fullText = sb.toString().replace(Regex("""\s+"""), " ").trim()
-                if (fullText.isNotEmpty()) {
-                    if (words.isNotEmpty()) anyWordSync = true
-                    val effectiveEnd = if (lineEnd > lineStart) lineEnd else words.lastOrNull()?.endMs ?: 0L
-                    synced.add(
-                        LyricLine(
-                            timeMs = lineStart,
-                            endMs = effectiveEnd,
-                            text = fullText,
-                            words = words,
-                            romanized = LyricsTransliterator.romanizeIfNeeded(fullText),
-                        ),
-                    )
-                }
-            } else {
-                val text = decodeHtmlEntities(inner.replace(tagStrip, " "))
-                    .replace(Regex("""\s+"""), " ")
-                    .trim()
-                if (text.isNotEmpty()) {
-                    synced.add(
-                        LyricLine(
-                            timeMs = lineStart,
-                            endMs = lineEnd,
-                            text = text,
-                            romanized = LyricsTransliterator.romanizeIfNeeded(text),
-                        ),
-                    )
-                }
+                event = parser.next()
             }
-        }
 
-        if (synced.isEmpty()) return null
-        return LyricsResult(
-            synced = synced.sortedBy { it.timeMs },
-            source = source,
-            hasWordSync = anyWordSync,
-        )
+            if (synced.isEmpty()) null else LyricsResult(
+                synced = synced.sortedBy { it.timeMs },
+                source = source,
+                hasWordSync = anyWordSync,
+            )
+        }.getOrNull()
     }
 
     private fun parseTtmlTimeMs(raw: String): Long? {
@@ -887,11 +920,13 @@ class LyricsProvider(
         val req = Request.Builder()
             .url("https://p1.petitlyrics.com/api/GetPetitLyricsData.php")
             .post(form)
-            .header("User-Agent", "Solenne/1.0")
+            .header("User-Agent", "Solenne/1.0.0")
             .build()
         val xml = runCatching {
             http.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
+                if (resp.isSuccessful) {
+                    SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
+                } else null
             }
         }.getOrNull() ?: return null
 
@@ -950,8 +985,9 @@ class LyricsProvider(
 
     private fun httpGet(
         url: String,
-        userAgent: String = "Solenne/2.6 (https://github.com/omkarnub/Solenne)",
+        userAgent: String = "Solenne/1.0.0",
     ): String? {
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(url)) return null
         return runCatching {
             val req = Request.Builder()
                 .url(url)
@@ -959,7 +995,9 @@ class LyricsProvider(
                 .header("Accept", "application/json")
                 .build()
             http.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
+                if (resp.isSuccessful) {
+                    SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
+                } else null
             }
         }.getOrNull()
     }
@@ -1011,11 +1049,9 @@ class LyricsProvider(
  */
 object LyricsTransliterator {
     private val icuTransliterator: Any? by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
-            }.getOrNull()
-        } else null
+        runCatching {
+            android.icu.text.Transliterator.getInstance("Any-Latin; Latin-ASCII")
+        }.getOrNull()
     }
 
     private fun hasNonLatinScript(input: String): Boolean {
@@ -1042,15 +1078,13 @@ object LyricsTransliterator {
 
         // Primary Morphe-grade path: Android ICU Any-Latin; Latin-ASCII (handles Kanji, Pinyin,
         // Hangul, Kana, Devanagari, Gurmukhi, Bengali, Tamil, Telugu, Cyrillic, Arabic, Greek, Thai)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val tr = icuTransliterator as? android.icu.text.Transliterator
-            if (tr != null) {
-                val icuOut = runCatching { tr.transliterate(input) }.getOrNull()
-                if (!icuOut.isNullOrBlank()) {
-                    val cleaned = cleanRomanizedOutput(icuOut, input)
-                    if (cleaned != null && !hasNonLatinScript(cleaned)) {
-                        return cleaned
-                    }
+        val tr = icuTransliterator as? android.icu.text.Transliterator
+        if (tr != null) {
+            val icuOut = runCatching { tr.transliterate(input) }.getOrNull()
+            if (!icuOut.isNullOrBlank()) {
+                val cleaned = cleanRomanizedOutput(icuOut, input)
+                if (cleaned != null && !hasNonLatinScript(cleaned)) {
+                    return cleaned
                 }
             }
         }

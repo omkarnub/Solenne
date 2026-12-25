@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore by preferencesDataStore(name = "solenne_settings")
@@ -119,6 +118,11 @@ data class SolenneSettings(
     val clockShowNowPlayingLocal: Boolean = true,
     val clockNightRedLocal: Boolean = true,
 
+    // Privacy & External Data Lookups
+    val onlineLyricsEnabled: Boolean = true,
+    val sponsorBlockEnabled: Boolean = true,
+    val mvLookupEnabled: Boolean = true,
+
 )
 
 class SettingsStore(private val context: Context) {
@@ -223,9 +227,13 @@ class SettingsStore(private val context: Context) {
         val CW_SHOW_NP = booleanPreferencesKey("cw_show_np_local")
         val CW_NIGHT_RED = booleanPreferencesKey("cw_night_red_local")
 
+        val ONLINE_LYRICS_ENABLED = booleanPreferencesKey("privacy_online_lyrics")
+        val SPONSOR_BLOCK_ENABLED = booleanPreferencesKey("privacy_sponsor_block")
+        val MV_LOOKUP_ENABLED = booleanPreferencesKey("privacy_mv_lookup")
+
     }
 
-    val flow: Flow<SolenneSettings> = context.settingsDataStore.data.map { p ->
+    private fun mapPreferences(p: Preferences): SolenneSettings {
         val rawAnim = p[Keys.LYRICS_ANIM] ?: "smooth"
         val normalizedStdAnim = when (rawAnim) {
             "smooth", "karaoke", "character", "sharp" -> rawAnim
@@ -257,7 +265,7 @@ class SettingsStore(private val context: Context) {
             "custom" -> "custom"
             else -> "inter"
         }
-        SolenneSettings(
+        return SolenneSettings(
             layoutMode = migratedLayout,
             dockShowClock = migratedDockClock,
             cinemaMusicVideoEnabled = migratedCinemaVideo,
@@ -357,13 +365,17 @@ class SettingsStore(private val context: Context) {
             clockShowHourlyLocal = p[Keys.CW_SHOW_HOURLY] ?: true,
             clockShowNowPlayingLocal = p[Keys.CW_SHOW_NP] ?: true,
             clockNightRedLocal = p[Keys.CW_NIGHT_RED] ?: true,
+            onlineLyricsEnabled = p[Keys.ONLINE_LYRICS_ENABLED] ?: true,
+            sponsorBlockEnabled = p[Keys.SPONSOR_BLOCK_ENABLED] ?: true,
+            mvLookupEnabled = p[Keys.MV_LOOKUP_ENABLED] ?: true,
         )
     }
 
+    val flow: Flow<SolenneSettings> = context.settingsDataStore.data.map(::mapPreferences)
+
     suspend fun update(transform: (SolenneSettings) -> SolenneSettings) {
-        val current = flow.first()
-        val s = transform(current)
         context.settingsDataStore.edit { p ->
+            val s = transform(mapPreferences(p))
             p[Keys.LAYOUT_MODE] = s.layoutMode.coerceIn(1, 5)
             p[Keys.DOCK_SHOW_CLOCK] = s.dockShowClock
             p[Keys.CINEMA_MUSIC_VIDEO] = s.cinemaMusicVideoEnabled
@@ -468,6 +480,9 @@ class SettingsStore(private val context: Context) {
             p[Keys.CW_SHOW_HOURLY] = s.clockShowHourlyLocal
             p[Keys.CW_SHOW_NP] = s.clockShowNowPlayingLocal
             p[Keys.CW_NIGHT_RED] = s.clockNightRedLocal
+            p[Keys.ONLINE_LYRICS_ENABLED] = s.onlineLyricsEnabled
+            p[Keys.SPONSOR_BLOCK_ENABLED] = s.sponsorBlockEnabled
+            p[Keys.MV_LOOKUP_ENABLED] = s.mvLookupEnabled
 
         }
     }

@@ -106,10 +106,8 @@ pub fn scan_installed_apps(force_refresh: bool) -> Result<Vec<InstalledApp>, Str
         if let Ok(mut g) = cache_lock().write() {
             *g = apps.clone();
         }
-        let dir = SecurityState::data_dir();
-        let _ = fs::create_dir_all(&dir);
         if let Ok(json) = serde_json::to_string(&apps) {
-            let _ = fs::write(cache_file_path(), json);
+            let _ = crate::security::atomic_write_bytes(&cache_file_path(), json.as_bytes());
         }
     }
 
@@ -244,7 +242,8 @@ fn hbitmap_to_png_data_url(hbmp: HBITMAP) -> Option<String> {
             ..Default::default()
         };
 
-        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let byte_count = w.checked_mul(h)?.checked_mul(4)?;
+        let mut bgra = vec![0u8; byte_count as usize];
         let lines = GetDIBits(
             hdc,
             hbmp,
@@ -322,15 +321,27 @@ pub fn extract_exe_icon_png_cached(exe_path: &str) -> String {
 }
 
 /// Downscales an app icon data URL to 36x36 PNG for compact phone DeckSync payloads.
+/// Enforces strict size and pixel limits to block PNG decompression bombs.
 pub fn downscale_icon_for_phone(data_url: &str) -> String {
+    const MAX_ICON_DATA_URL_LEN: usize = 512 * 1024;
+    if data_url.len() > MAX_ICON_DATA_URL_LEN {
+        return String::new();
+    }
     let Some(b64) = data_url.strip_prefix("data:image/png;base64,") else {
-        return data_url.to_string();
+        return String::new();
     };
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else {
-        return data_url.to_string();
+        return String::new();
     };
-    let Ok(img) = image::load_from_memory_with_format(&bytes, ImageFormat::Png) else {
-        return data_url.to_string();
+    let mut reader = image::ImageReader::new(Cursor::new(&bytes));
+    reader.set_format(ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let Ok(img) = reader.decode() else {
+        return String::new();
     };
     if img.width() <= 36 && img.height() <= 36 {
         return data_url.to_string();
@@ -344,7 +355,7 @@ pub fn downscale_icon_for_phone(data_url: &str) -> String {
         let encoded = base64::engine::general_purpose::STANDARD.encode(&out);
         format!("data:image/png;base64,{encoded}")
     } else {
-        data_url.to_string()
+        String::new()
     }
 }
 

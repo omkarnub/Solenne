@@ -1643,16 +1643,29 @@
     filtered.forEach((p) => {
       const card = document.createElement("div");
       card.className = `preset-card ${p.id === preset.id ? "active" : ""}`;
-      card.innerHTML = `
-        <div class="preset-thumb">${p.thumbnailDataUrl ? `<img src="${p.thumbnailDataUrl}" alt="" />` : "No preview"}</div>
-        <div class="preset-meta">
-          <div class="preset-meta-name">${escHtml(p.name)}</div>
-          <div class="preset-meta-btns">
+      const thumbDiv = document.createElement("div");
+      thumbDiv.className = "preset-thumb";
+      if (p.thumbnailDataUrl && SFM.Security.isSafeImageDataUrl(p.thumbnailDataUrl)) {
+        const img = document.createElement("img");
+        img.src = p.thumbnailDataUrl;
+        img.alt = "";
+        thumbDiv.appendChild(img);
+      } else {
+        thumbDiv.textContent = "No preview";
+      }
+      const metaDiv = document.createElement("div");
+      metaDiv.className = "preset-meta";
+      const nameDiv = document.createElement("div");
+      nameDiv.className = "preset-meta-name";
+      nameDiv.textContent = p.name || "";
+      const btnsDiv = document.createElement("div");
+      btnsDiv.className = "preset-meta-btns";
+      btnsDiv.innerHTML = `
             <button type="button" data-a="dup" title="Duplicate">Dup</button>
             <button type="button" data-a="ren" title="Rename">Ren</button>
-            <button type="button" data-a="del" title="Delete">Del</button>
-          </div>
-        </div>`;
+            <button type="button" data-a="del" title="Delete">Del</button>`;
+      metaDiv.append(nameDiv, btnsDiv);
+      card.append(thumbDiv, metaDiv);
 
       card.addEventListener("click", async (e) => {
         const b = e.target.closest("button");
@@ -1749,20 +1762,51 @@
     renderInspector();
   }
 
+  /* File size & count caps (F-047) */
+  const MAX_IMG_OR_HTML_BYTES = 10 * 1024 * 1024;  // 10 MiB
+  const MAX_VIDEO_BYTES = 25 * 1024 * 1024;        // 25 MiB
+  const MAX_FONT_BYTES = 5 * 1024 * 1024;          // 5 MiB
+  const MAX_ZIP_BYTES = 20 * 1024 * 1024;          // 20 MiB
+  const MAX_UPLOAD_FILES = 100;
+
+  function bridgeAuthHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    const tok = window.__SOLENNE_BRIDGE_TOKEN__;
+    if (typeof tok === "string" && tok.length > 0) {
+      h["X-Solenne-Token"] = tok;
+    }
+    return h;
+  }
+
   /* Load single .html OR a whole folder of HTML faces into the Scene Queue! */
   async function loadUploadedFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    if (fileList.length > MAX_UPLOAD_FILES) {
+      showToast(`Too many files (max ${MAX_UPLOAD_FILES})`);
+      return;
+    }
+
     // Direct user media support: Image, GIF, MP4, WebM
     if (fileList.length === 1) {
       const f = fileList[0];
       const isVid = f.type.startsWith("video/") || /\.(mp4|webm|mov)$/i.test(f.name);
       const isImg = f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name);
       if (isVid || isImg) {
+        const cap = isVid ? MAX_VIDEO_BYTES : MAX_IMG_OR_HTML_BYTES;
+        if (f.size > cap) {
+          showToast(`File too large (max ${Math.round(cap / (1024 * 1024))} MiB)`);
+          return;
+        }
         const dataUrl = await new Promise((res, rej) => {
           const r = new FileReader();
           r.onload = () => res(r.result);
           r.onerror = rej;
           r.readAsDataURL(f);
         });
+        if (!SFM.Security.isSafeMediaDataUrl(dataUrl)) {
+          showToast("Unsupported media format (use PNG, JPEG, WebP, GIF, MP4, or WebM)");
+          return;
+        }
         pushUndo();
         preset.background = {
           ...preset.background,
@@ -1781,13 +1825,24 @@
       }
     }
 
-    const allFiles = {};
+    const allFiles = Object.create(null);
     const htmlPaths = [];
     for (const f of fileList) {
-      const rel = (f.webkitRelativePath || f.name).replace(/^\/+/, "");
+      const rawRel = String(f.webkitRelativePath || f.name || "");
+      if (!SFM.Security.isSafeRelPath(rawRel)) {
+        showToast(`Rejected unsafe file path: ${rawRel}`);
+        return;
+      }
+      const isVid = f.type.startsWith("video/") || /\.(mp4|webm)$/i.test(rawRel);
+      const isFont = /\.(ttf|otf|woff2?)$/i.test(rawRel);
+      const cap = isVid ? MAX_VIDEO_BYTES : (isFont ? MAX_FONT_BYTES : MAX_IMG_OR_HTML_BYTES);
+      if (f.size > cap) {
+        showToast(`File "${f.name}" exceeds ${Math.round(cap / (1024 * 1024))} MiB limit`);
+        return;
+      }
       const buf = new Uint8Array(await f.arrayBuffer());
-      allFiles[rel] = { mime: f.type || "application/octet-stream", base64: SFM.Zip.bytesToBase64(buf) };
-      if (/\.html?$/i.test(rel)) htmlPaths.push(rel);
+      allFiles[rawRel] = { mime: f.type || "application/octet-stream", base64: SFM.Zip.bytesToBase64(buf) };
+      if (/\.html?$/i.test(rawRel)) htmlPaths.push(rawRel);
     }
     if (!htmlPaths.length) {
       showToast("No image, video, or .html files found");
@@ -2007,7 +2062,7 @@
       sec.className = "wcat-section";
       const title = document.createElement("div");
       title.className = "wcat-title";
-      title.innerHTML = `<span>${cat}</span><span>${items.length}</span>`;
+      title.innerHTML = `<span>${escHtml(cat)}</span><span>${items.length}</span>`;
       const grid = document.createElement("div");
       grid.className = "widget-picker-grid";
       items.forEach((w) => {
@@ -2022,8 +2077,8 @@
             <div class="wp-glass-shell"><div class="w-content">${previewHtml}</div></div>
           </div>
           <div class="wp-meta">
-            <b>${w.name}</b>
-            <span>${w.variants.map((v) => v.name).join(" · ")}</span>
+            <b>${escHtml(w.name)}</b>
+            <span>${escHtml(w.variants.map((v) => v.name).join(" · "))}</span>
           </div>`;
         btn.addEventListener("click", () => {
           pushUndo();
@@ -2068,14 +2123,29 @@
 
     $("customFontInput").addEventListener("change", async (e) => {
       const f = e.target.files[0]; if (!f) return;
+      if (f.size > MAX_FONT_BYTES) {
+        showToast("Font file too large (max 5 MiB)");
+        e.target.value = "";
+        return;
+      }
+      if (!SFM.Security.isSafeFontFileName(f.name)) {
+        showToast("Invalid font file name or extension");
+        e.target.value = "";
+        return;
+      }
       const bytes = new Uint8Array(await f.arrayBuffer());
-      const name = f.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9 _-]/g, "");
+      const name = f.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9 _-]/g, "").slice(0, 64);
+      if (!SFM.Security.isSafeFontName(name)) {
+        showToast("Invalid font name");
+        e.target.value = "";
+        return;
+      }
       const id = "custom_" + Date.now().toString(36);
       const b64 = SFM.Zip.bytesToBase64(bytes);
       // Persist custom font into %APPDATA%\Solenne\custom_fonts\ when served by standalone Face Studio
       fetch("/api/custom-fonts", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: bridgeAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ fileName: f.name, base64: b64 })
       }).catch(() => {});
       preset.customFonts = preset.customFonts || [];
@@ -2107,8 +2177,15 @@
     $("importBtn").addEventListener("click", () => $("importFileInput").click());
     $("importFileInput").addEventListener("change", async (e) => {
       const f = e.target.files[0]; if (!f) return;
+      const isZip = /\.zip$/i.test(f.name);
+      const maxSize = isZip ? MAX_ZIP_BYTES : MAX_IMG_OR_HTML_BYTES;
+      if (f.size > maxSize) {
+        showToast(`Import too large (max ${Math.round(maxSize / (1024 * 1024))} MiB)`);
+        e.target.value = "";
+        return;
+      }
       try {
-        let imported = /\.zip$/i.test(f.name)
+        let imported = isZip
           ? await SFM.Presets.importZipFile(f)
           : SFM.Presets.importLegacyJson(JSON.parse(await f.text()));
         for (const p of imported) await SFM.Presets.savePreset(p);
@@ -2176,12 +2253,16 @@
       onMissingAssets: (url) => showBanner(`Missing asset in scene: ${url}`, true),
       onPlaybackInfo: (info) => { playbackNote = info.note || "Live scene"; if (selectedId === "background") renderInspector(); },
       onPickSelector: (selector) => {
+        const cleanSel = SFM.Security.sanitizeSelector(selector);
+        if (!cleanSel) return;
         pushUndo();
-        preset.background.hiddenSelectors = preset.background.hiddenSelectors || [];
-        if (!preset.background.hiddenSelectors.includes(selector)) preset.background.hiddenSelectors.push(selector);
+        preset.background.hiddenSelectors = SFM.Security.sanitizeSelectors(preset.background.hiddenSelectors);
+        if (!preset.background.hiddenSelectors.includes(cleanSel) && preset.background.hiddenSelectors.length < 64) {
+          preset.background.hiddenSelectors.push(cleanSel);
+        }
         SFM.Background.setHiddenSelectors(preset.background.hiddenSelectors);
         renderInspector();
-        showToast(`Hidden: ${selector}`);
+        showToast(`Hidden: ${cleanSel}`);
       }
     });
 
@@ -2191,18 +2272,20 @@
     library = await SFM.Presets.loadLibrary();
     stylePresets = await SFM.Presets.loadStylePresets();
     try {
-      const r = await fetch("/api/custom-fonts");
+      const r = await fetch("/api/custom-fonts", { headers: bridgeAuthHeaders() });
       if (r.ok) {
         const list = await r.json();
         if (Array.isArray(list)) {
           for (const cf of list) {
             if (!cf || !cf.url || !cf.name) continue;
+            if (!SFM.Security.isSafeFontName(cf.name) || !SFM.Security.isSafeCustomFontUrl(cf.url)) continue;
             const ff = new FontFace(cf.name, `url("${cf.url}")`);
             await ff.load();
             document.fonts.add(ff);
-            if (!SFM.BUILTIN_FONTS.some((b) => b.id === cf.id)) {
+            const safeId = SFM.Security.safeId(cf.id, "custom");
+            if (!SFM.BUILTIN_FONTS.some((b) => b.id === safeId)) {
               SFM.BUILTIN_FONTS.push({
-                id: cf.id,
+                id: safeId,
                 name: cf.name,
                 family: `'${cf.name}', sans-serif`,
                 tag: "User · Custom",

@@ -24,22 +24,24 @@ use metrics::{ProcessMetricsSampler, ResourceUsage};
 use weather::{fetch_weather, WeatherData};
 use pc_settings::{
     add_windows_firewall_rule, check_windows_firewall, default_deck_profiles, lock_windows_workstation,
-    open_data_folder as open_solenne_folder, run_adb_reverse, set_windows_autostart, PcSettings,
+    open_data_folder as open_solenne_folder, resolve_system_binary, run_adb_reverse,
+    set_windows_autostart, PcSettings,
 };
+use deck_studio::actions::{TriggerOrigin, CONFIRM_PREFIX};
 use protocol::{AppAudioSession, ClipboardEntry, NotificationItem, ServerMessage};
 use qrcode::render::svg;
 use qrcode::QrCode;
-use security::{PairedDeviceInfo, SecurityState};
-use server::{run_ws_server, start_mdns, ConnectedDevice, PhoneDeckCommand, WS_PORT};
+use security::{PairedDeviceInfo, PendingPairApprovalInfo, SecurityState};
+use server::{run_ws_server, start_mdns, ConnectedDevice, PendingApprovalsMap, PhoneDeckCommand, WS_PORT};
 use serde::Serialize;
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc as std_mpsc, Arc, RwLock as StdRwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{mpsc as std_mpsc, Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tokio::sync::{broadcast, mpsc, Mutex, Notify, RwLock};
+use tokio::sync::{broadcast, mpsc, watch, Mutex, Notify, RwLock};
 use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +72,21 @@ struct LogEntry {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct PendingDeckConfirmInfo {
+    approval_id: String,
+    button_id: String,
+    button_name: String,
+    reason: String,
+    expires_in_secs: u64,
+}
+
+struct PendingDeckConfirmEntry {
+    info: PendingDeckConfirmInfo,
+    new_window: bool,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct GuiState {
     pc_name: String,
     pc_ip: String,
@@ -82,6 +99,8 @@ struct GuiState {
     audio_sessions: Vec<AppAudioSession>,
     connected_devices: Vec<ConnectedDevice>,
     paired_devices: Vec<PairedDeviceInfo>,
+    pending_pair_approvals: Vec<PendingPairApprovalInfo>,
+    pending_deck_confirm: Option<PendingDeckConfirmInfo>,
     pairing_code: Option<String>,
     pairing_qr_svg: Option<String>,
     pairing_ttl_secs: u64,
@@ -111,8 +130,14 @@ struct RuntimeStatus {
 const STORE_PDP_URI: &str = "ms-windows-store://pdp/?productid=9NN7L4MWN5ZV";
 const RELEASE_DOWNLOAD_PREFIX: &str =
     "https://github.com/omkarnub/Solenne/releases/download/";
+const MAX_UPDATE_BYTES: u64 = 300 * 1024 * 1024;
+const MAX_UPDATE_REDIRECTS: usize = 5;
+const MAX_CUSTOM_FACES: usize = 64;
+const MAX_CUSTOM_FACES_BYTES: usize = 64 * 1024 * 1024;
 const BRIDGE_MAX_HEADER_BYTES: usize = 64 * 1024;
 const BRIDGE_MAX_BODY_BYTES: usize = 24 * 1024 * 1024;
+
+static CUSTOM_FACES_LOCK: StdMutex<()> = StdMutex::new(());
 
 fn generate_bridge_token() -> String {
     use rand::RngCore;
@@ -146,9 +171,12 @@ struct TrayHandles {
 
 pub(crate) struct AppState {
     security: Arc<Mutex<SecurityState>>,
+    pending_pair_approvals: PendingApprovalsMap,
+    pending_deck_confirm: Arc<Mutex<Option<PendingDeckConfirmEntry>>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     connected: Arc<RwLock<Vec<ConnectedDevice>>>,
     sharing_paused: Arc<AtomicBool>,
+    share_song_info: Arc<AtomicBool>,
     mic_muted: Arc<AtomicBool>,
     sleep_timer_end_epoch: Arc<AtomicU64>,
     sleep_timer_notify: Arc<Notify>,
@@ -158,14 +186,17 @@ pub(crate) struct AppState {
     firewall_status: Arc<StdRwLock<String>>,
     runtime_status: RuntimeStatus,
     bridge_token: String,
+    bridge_port: Arc<AtomicU16>,
     local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
+    local_lyrics_gen: Arc<AtomicU64>,
     resource_usage: Arc<StdRwLock<ResourceUsage>>,
     weather: Arc<StdRwLock<WeatherData>>,
     logs: Arc<StdRwLock<Vec<LogEntry>>>,
     tray_handles: Arc<TrayHandles>,
+    revoke_tx: watch::Sender<u64>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
-    media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
-    audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
+    media_cmd_tx: mpsc::Sender<MediaCommand>,
+    audio_cmd_tx: std_mpsc::SyncSender<AudioCommand>,
     hotkey_ctrl: HotkeyController,
     _mdns: Option<mdns_sd::ServiceDaemon>,
 }
@@ -251,14 +282,22 @@ fn build_clock_weather_msg(s: &PcSettings, w: &WeatherData) -> ServerMessage {
 
 async fn execute_deck_action_core(
     button_id: &str,
-    confirmed: bool,
+    origin: TriggerOrigin,
+    pc_confirmed: bool,
     new_window: bool,
     cur: &PcSettings,
-    audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
+    audio_cmd_tx: std_mpsc::SyncSender<AudioCommand>,
     logs: &Arc<StdRwLock<Vec<LogEntry>>>,
 ) -> Result<(), String> {
-    match deck_studio::actions::execute_button(button_id, confirmed, new_window, cur, audio_cmd_tx)
-        .await
+    match deck_studio::actions::execute_button(
+        button_id,
+        origin,
+        pc_confirmed,
+        new_window,
+        cur,
+        audio_cmd_tx,
+    )
+    .await
     {
         Ok(msg) => {
             push_log(logs, "info", msg);
@@ -416,7 +455,7 @@ fn list_active_ipv4_adapters() -> Vec<AdapterCandidate> {
 
     let mut out = Vec::new();
     let mut buf_len: u32 = 16 * 1024;
-    let mut buf: Vec<u8> = vec![0u8; buf_len as usize];
+    let mut buf: Vec<u64> = vec![0u64; (buf_len as usize).div_ceil(8)];
 
     unsafe {
         let mut rc = GetAdaptersAddresses(
@@ -427,7 +466,7 @@ fn list_active_ipv4_adapters() -> Vec<AdapterCandidate> {
             &mut buf_len,
         );
         if rc == ERROR_BUFFER_OVERFLOW.0 {
-            buf.resize(buf_len as usize, 0);
+            buf.resize((buf_len as usize).div_ceil(8), 0);
             rc = GetAdaptersAddresses(
                 AF_INET.0 as u32,
                 GAA_FLAG_INCLUDE_PREFIX,
@@ -490,9 +529,45 @@ fn detect_local_lan_ip() -> String {
     select_best_lan_ip(&adapters, route_ip)
 }
 
-fn render_pair_qr_svg(host: &str, port: u16, code: &str, cert_fp: &str) -> Option<String> {
-    let fp_short: String = cert_fp.chars().take(16).collect();
-    let payload = format!("solenne://pair?host={host}&port={port}&code={code}&fp={fp_short}");
+fn percent_encode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode_uri_component(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn render_pair_qr_svg(host: &str, port: u16, qr_secret: &str, cert_fp: &str) -> Option<String> {
+    let host_enc = percent_encode_uri_component(host);
+    let fp_clean = cert_fp.trim().to_ascii_lowercase();
+    let secret_clean = qr_secret.trim().to_ascii_lowercase();
+    let payload = format!(
+        "solenne://pair?v=2&host={host_enc}&port={port}&fp={fp_clean}&secret={secret_clean}"
+    );
     let qr = QrCode::new(payload.as_bytes()).ok()?;
     Some(
         qr.render::<svg::Color>()
@@ -601,6 +676,8 @@ fn sync_tray_labels(
 #[allow(clippy::too_many_arguments)]
 async fn build_gui_state(
     security: &Arc<Mutex<SecurityState>>,
+    pending_pair_approvals: &PendingApprovalsMap,
+    pending_deck_confirm: &Arc<Mutex<Option<PendingDeckConfirmEntry>>>,
     snapshot: &Arc<RwLock<MediaSnapshot>>,
     connected: &Arc<RwLock<Vec<ConnectedDevice>>>,
     sharing_paused: &Arc<AtomicBool>,
@@ -697,11 +774,46 @@ async fn build_gui_state(
         let paired = sec.list_paired_devices();
         let fp = sec.cert_fp.clone();
         match active {
-            Some((c, ttl)) => {
-                let qr = render_pair_qr_svg(&pc_ip, WS_PORT, &c, &fp);
+            Some((c, qr_secret, ttl)) => {
+                let qr = render_pair_qr_svg(&pc_ip, WS_PORT, &qr_secret, &fp);
                 (Some(c), qr, ttl, paired)
             }
             None => (None, None, 0, paired),
+        }
+    };
+
+    let now_inst = Instant::now();
+    let pending_approvals_list: Vec<PendingPairApprovalInfo> = {
+        let mut map = pending_pair_approvals.lock().await;
+        map.retain(|_, v| v.expires_at > now_inst);
+        map.values()
+            .map(|entry| {
+                let mut info = entry.info.clone();
+                info.expires_in_secs = entry
+                    .expires_at
+                    .saturating_duration_since(now_inst)
+                    .as_secs();
+                info
+            })
+            .collect()
+    };
+
+    let pending_deck = {
+        let mut guard = pending_deck_confirm.lock().await;
+        if let Some(ref entry) = *guard {
+            if entry.expires_at <= now_inst {
+                *guard = None;
+                None
+            } else {
+                let mut info = entry.info.clone();
+                info.expires_in_secs = entry
+                    .expires_at
+                    .saturating_duration_since(now_inst)
+                    .as_secs();
+                Some(info)
+            }
+        } else {
+            None
         }
     };
 
@@ -748,6 +860,8 @@ async fn build_gui_state(
         audio_sessions,
         connected_devices,
         paired_devices,
+        pending_pair_approvals: pending_approvals_list,
+        pending_deck_confirm: pending_deck,
         pairing_code,
         pairing_qr_svg,
         pairing_ttl_secs,
@@ -772,6 +886,8 @@ async fn build_gui_state(
 fn emit_state_async(
     app: AppHandle,
     security: Arc<Mutex<SecurityState>>,
+    pending_pair_approvals: PendingApprovalsMap,
+    pending_deck_confirm: Arc<Mutex<Option<PendingDeckConfirmEntry>>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     connected: Arc<RwLock<Vec<ConnectedDevice>>>,
     sharing_paused: Arc<AtomicBool>,
@@ -801,6 +917,8 @@ fn emit_state_async(
         }
         let state = build_gui_state(
             &security,
+            &pending_pair_approvals,
+            &pending_deck_confirm,
             &snapshot,
             &connected,
             &sharing_paused,
@@ -825,12 +943,14 @@ fn emit_state_async(
 fn spawn_local_lyrics_lookup(
     track: (String, String, String),
     local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
+    local_lyrics_gen: Arc<AtomicU64>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     settings: Arc<StdRwLock<PcSettings>>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
 ) {
     let (track_id, title, artist) = track;
+    let gen = local_lyrics_gen.fetch_add(1, Ordering::SeqCst) + 1;
     tauri::async_runtime::spawn(async move {
         let found = tokio::task::spawn_blocking(move || {
             local_lyrics
@@ -841,6 +961,10 @@ fn spawn_local_lyrics_lookup(
         .await
         .ok()
         .flatten();
+
+        if local_lyrics_gen.load(Ordering::SeqCst) != gen {
+            return;
+        }
 
         let mut snap = snapshot.write().await;
         let still_same =
@@ -874,6 +998,8 @@ fn spawn_local_lyrics_lookup(
 pub(crate) async fn current_gui_from_state(state: &State<'_, AppState>) -> GuiState {
     build_gui_state(
         &state.security,
+        &state.pending_pair_approvals,
+        &state.pending_deck_confirm,
         &state.snapshot,
         &state.connected,
         &state.sharing_paused,
@@ -928,6 +1054,128 @@ async fn rename_device(
 }
 
 #[tauri::command]
+async fn approve_pairing(
+    pending_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let (entry, stale_others) = {
+        let mut map = state.pending_pair_approvals.lock().await;
+        let selected = map.remove(pending_id.trim());
+        let others: Vec<_> = if selected.is_some() {
+            map.drain().map(|(_, v)| v).collect()
+        } else {
+            Vec::new()
+        };
+        (selected, others)
+    };
+    let Some(entry) = entry else {
+        return Err("Pairing request expired or not found".into());
+    };
+    for other in stale_others {
+        let _ = other.reply_tx.send(None);
+    }
+    if entry.expires_at <= Instant::now() {
+        return Err("Pairing request has expired".into());
+    }
+    let creds = {
+        let mut sec = state.security.lock().await;
+        sec.approve_pending_pairing(&entry.device_name)
+    };
+    push_log(
+        &state.logs,
+        "info",
+        format!("Approved pairing for '{}'", entry.device_name),
+    );
+    let _ = entry.reply_tx.send(Some(creds));
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn reject_pairing(
+    pending_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    if let Some(entry) = state.pending_pair_approvals.lock().await.remove(pending_id.trim()) {
+        push_log(
+            &state.logs,
+            "warn",
+            format!("Rejected pairing request from '{}'", entry.device_name),
+        );
+        let _ = entry.reply_tx.send(None);
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
+async fn approve_deck_action(
+    approval_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let entry = {
+        let mut guard = state.pending_deck_confirm.lock().await;
+        match guard.take() {
+            Some(e) if e.info.approval_id == approval_id.trim() && e.expires_at > Instant::now() => {
+                Some(e)
+            }
+            Some(e) if e.expires_at > Instant::now() => {
+                *guard = Some(e);
+                None
+            }
+            _ => None,
+        }
+    };
+    let Some(entry) = entry else {
+        return Err("Approval request expired or not found".into());
+    };
+    let cur = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    let res = execute_deck_action_core(
+        &entry.info.button_id,
+        TriggerOrigin::PcLocal,
+        true,
+        entry.new_window,
+        &cur,
+        state.audio_cmd_tx.clone(),
+        &state.logs,
+    )
+    .await;
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    res.map(|_| gui)
+}
+
+#[tauri::command]
+async fn reject_deck_action(
+    approval_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let mut guard = state.pending_deck_confirm.lock().await;
+    if guard
+        .as_ref()
+        .is_some_and(|e| e.info.approval_id == approval_id.trim())
+    {
+        if let Some(entry) = guard.take() {
+            push_log(
+                &state.logs,
+                "warn",
+                format!("Rejected remote deck action '{}'", entry.info.button_name),
+            );
+        }
+    }
+    drop(guard);
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
 async fn revoke_device(
     id: String,
     app: AppHandle,
@@ -939,11 +1187,8 @@ async fn revoke_device(
     };
     if revoked {
         push_log(&state.logs, "warn", "Unpaired a device");
-        let _ = state.broadcast_tx.send(ServerMessage::Error {
-            code: "device_revoked".into(),
-            message: id.clone(),
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        // Immediately notify all live WS sessions to re-check authorization without leaking device IDs.
+        state.revoke_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
     let gui = current_gui_from_state(&state).await;
     let _ = app.emit("solenne://state", gui.clone());
@@ -973,6 +1218,14 @@ async fn toggle_sharing_paused(
         }
         if let Some(pb) = snap.playback { let _ = state.broadcast_tx.send(pb); }
         if let Some(vol) = snap.volume { let _ = state.broadcast_tx.send(vol); }
+        if let Some(st) = snap.system_toggles { let _ = state.broadcast_tx.send(st); }
+        if let Some(mx) = snap.audio_mixer { let _ = state.broadcast_tx.send(mx); }
+        if let Some(ds) = snap.deck_sync { let _ = state.broadcast_tx.send(ds); }
+        if let Some(cw) = snap.clock_weather { let _ = state.broadcast_tx.send(cw); }
+        if let Some(ss) = snap.system_stats { let _ = state.broadcast_tx.send(ss); }
+        if let Some(wl) = snap.windows_list { let _ = state.broadcast_tx.send(wl); }
+        if let Some(cs) = snap.clipboard_sync { let _ = state.broadcast_tx.send(cs); }
+        if let Some(nf) = snap.notification_feed { let _ = state.broadcast_tx.send(nf); }
     }
 
     let gui = current_gui_from_state(&state).await;
@@ -1071,10 +1324,11 @@ async fn set_sleep_timer(
         state.sleep_timer_end_epoch.store(0, Ordering::Relaxed);
         push_log(&state.logs, "info", "Sleep timer cancelled");
     } else {
-        let target = now_unix_secs() + minutes * 60;
+        let capped = minutes.min(24 * 60);
+        let target = now_unix_secs().saturating_add(capped.saturating_mul(60));
         state.sleep_timer_end_epoch.store(target, Ordering::Relaxed);
         state.sleep_timer_notify.notify_one();
-        push_log(&state.logs, "info", format!("Sleep timer set for {minutes} min"));
+        push_log(&state.logs, "info", format!("Sleep timer set for {capped} min"));
     }
     let gui = current_gui_from_state(&state).await;
     let _ = app.emit("solenne://state", gui.clone());
@@ -1093,7 +1347,12 @@ async fn rescan_local_lyrics(
         .unwrap_or_default();
     let idx = state.local_lyrics.clone();
     let count = tokio::task::spawn_blocking(move || {
-        idx.write().map(|mut g| g.rebuild(&folders)).unwrap_or(0)
+        let mut fresh = LocalLyricsIndex::default();
+        let n = fresh.rebuild(&folders);
+        if let Ok(mut g) = idx.write() {
+            *g = fresh;
+        }
+        n
     })
     .await
     .unwrap_or(0);
@@ -1228,6 +1487,9 @@ async fn clear_logs(app: AppHandle, state: State<'_, AppState>) -> Result<GuiSta
     if let Ok(mut g) = state.logs.write() {
         g.clear();
     }
+    let empty_feed = ServerMessage::NotificationFeed { items: Vec::new() };
+    state.snapshot.write().await.notification_feed = Some(empty_feed.clone());
+    let _ = state.broadcast_tx.send(empty_feed);
     let gui = current_gui_from_state(&state).await;
     let _ = app.emit("solenne://state", gui.clone());
     Ok(gui)
@@ -1240,14 +1502,14 @@ async fn media_command(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     match action.as_str() {
-        "play_pause" => { let _ = state.media_cmd_tx.send(MediaCommand::PlayPause); }
-        "next" => { let _ = state.media_cmd_tx.send(MediaCommand::Next); }
-        "prev" => { let _ = state.media_cmd_tx.send(MediaCommand::Prev); }
-        "toggle_shuffle" => { let _ = state.media_cmd_tx.send(MediaCommand::ToggleShuffle); }
-        "cycle_repeat" => { let _ = state.media_cmd_tx.send(MediaCommand::CycleRepeat); }
+        "play_pause" => { let _ = state.media_cmd_tx.try_send(MediaCommand::PlayPause); }
+        "next" => { let _ = state.media_cmd_tx.try_send(MediaCommand::Next); }
+        "prev" => { let _ = state.media_cmd_tx.try_send(MediaCommand::Prev); }
+        "toggle_shuffle" => { let _ = state.media_cmd_tx.try_send(MediaCommand::ToggleShuffle); }
+        "cycle_repeat" => { let _ = state.media_cmd_tx.try_send(MediaCommand::CycleRepeat); }
         "seek" => {
             if let Some(ms) = value {
-                let _ = state.media_cmd_tx.send(MediaCommand::Seek(ms));
+                let _ = state.media_cmd_tx.try_send(MediaCommand::Seek(ms));
             }
         }
         _ => {}
@@ -1290,12 +1552,15 @@ async fn toggle_app_mute(id: String, state: State<'_, AppState>) -> Result<(), S
 
 #[tauri::command]
 async fn refresh_weather(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
-    let city = state
+    let (city, allow_ip_geo) = state
         .settings
         .read()
-        .map(|g| g.weather_city.clone())
+        .map(|g| (g.weather_city.clone(), g.weather_auto_location))
         .unwrap_or_default();
-    let w = tokio::task::spawn_blocking(move || fetch_weather(&city))
+    if !city.trim().is_empty() {
+        weather::clear_cached_ip_coords();
+    }
+    let w = tokio::task::spawn_blocking(move || fetch_weather(&city, allow_ip_geo))
         .await
         .unwrap_or_default();
     if let Ok(mut g) = state.weather.write() {
@@ -1359,6 +1624,7 @@ async fn execute_deck_action(
     let cur = state.settings.read().map(|g| g.clone()).unwrap_or_default();
     if let Err(err) = execute_deck_action_core(
         &button_id,
+        TriggerOrigin::PcLocal,
         confirmed.unwrap_or(false),
         false,
         &cur,
@@ -1463,9 +1729,15 @@ async fn update_pc_settings(
 
     if weather_city_changed {
         let city = next.weather_city.clone();
+        let allow_ip_geo = next.weather_auto_location;
+        if !city.trim().is_empty() {
+            weather::clear_cached_ip_coords();
+        }
         let w_arc = state.weather.clone();
         let app_w = app.clone();
         let sec_w = state.security.clone();
+        let pend_pair_w = state.pending_pair_approvals.clone();
+        let pend_deck_w = state.pending_deck_confirm.clone();
         let snap_w = state.snapshot.clone();
         let conn_w = state.connected.clone();
         let pause_w = state.sharing_paused.clone();
@@ -1481,7 +1753,7 @@ async fn update_pc_settings(
         let logs_w = state.logs.clone();
         let tray_w = state.tray_handles.clone();
         tauri::async_runtime::spawn(async move {
-            let fetched = tokio::task::spawn_blocking(move || fetch_weather(&city))
+            let fetched = tokio::task::spawn_blocking(move || fetch_weather(&city, allow_ip_geo))
                 .await
                 .unwrap_or_default();
             if let Ok(mut g) = w_arc.write() {
@@ -1493,8 +1765,8 @@ async fn update_pc_settings(
                 let _ = bcast_w.send(cw_msg);
             }
             emit_state_async(
-                app_w, sec_w, snap_w, conn_w, pause_w, mic_w, sleep_w, set_w, ustat_w, fw_w,
-                rt_w, lyr_w, res_w, w_arc, logs_w, tray_w,
+                app_w, sec_w, pend_pair_w, pend_deck_w, snap_w, conn_w, pause_w, mic_w, sleep_w,
+                set_w, ustat_w, fw_w, rt_w, lyr_w, res_w, w_arc, logs_w, tray_w,
             );
         });
     }
@@ -1511,10 +1783,11 @@ async fn update_pc_settings(
             f.pinned_source = next.media_source_mode.clone();
             f.ignored_apps = cleaned_ignored;
         }
-        let _ = state.media_cmd_tx.send(MediaCommand::RefreshFilter);
+        let _ = state.media_cmd_tx.try_send(MediaCommand::RefreshFilter);
     }
 
     if share_changed {
+        state.share_song_info.store(next.share_song_info, Ordering::Relaxed);
         if !next.share_song_info {
             let _ = state.broadcast_tx.send(ServerMessage::Track {
                 id: String::new(),
@@ -1534,8 +1807,11 @@ async fn update_pc_settings(
 
     if folders_changed {
         let idx_arc = state.local_lyrics.clone();
+        let lyr_gen_arc = state.local_lyrics_gen.clone();
         let app_c = app.clone();
         let sec_c = state.security.clone();
+        let pend_pair_c = state.pending_pair_approvals.clone();
+        let pend_deck_c = state.pending_deck_confirm.clone();
         let snap_c = state.snapshot.clone();
         let conn_c = state.connected.clone();
         let pause_c = state.sharing_paused.clone();
@@ -1553,10 +1829,12 @@ async fn update_pc_settings(
         tauri::async_runtime::spawn(async move {
             let idx_for_build = idx_arc.clone();
             let count = tokio::task::spawn_blocking(move || {
-                idx_for_build
-                    .write()
-                    .map(|mut guard| guard.rebuild(&cleaned_folders))
-                    .unwrap_or(0)
+                let mut fresh = LocalLyricsIndex::default();
+                let n = fresh.rebuild(&cleaned_folders);
+                if let Ok(mut guard) = idx_for_build.write() {
+                    *guard = fresh;
+                }
+                n
             })
             .await
             .unwrap_or(0);
@@ -1567,6 +1845,8 @@ async fn update_pc_settings(
                 if !title.trim().is_empty() {
                     let app_n = app_c.clone();
                     let sec_n = sec_c.clone();
+                    let pend_pair_n = pend_pair_c.clone();
+                    let pend_deck_n = pend_deck_c.clone();
                     let snap_n = snap_c.clone();
                     let conn_n = conn_c.clone();
                     let pause_n = pause_c.clone();
@@ -1583,22 +1863,23 @@ async fn update_pc_settings(
                     let tray_n = tray_c.clone();
                     let notify_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                         emit_state_async(
-                            app_n.clone(), sec_n.clone(), snap_n.clone(), conn_n.clone(),
-                            pause_n.clone(), mic_n.clone(), sleep_n.clone(), set_n.clone(),
-                            ustat_n.clone(), fw_n.clone(), rt_n.clone(), idx_n.clone(),
-                            res_n.clone(), w_n.clone(), logs_n.clone(), tray_n.clone(),
+                            app_n.clone(), sec_n.clone(), pend_pair_n.clone(), pend_deck_n.clone(),
+                            snap_n.clone(), conn_n.clone(), pause_n.clone(), mic_n.clone(),
+                            sleep_n.clone(), set_n.clone(), ustat_n.clone(), fw_n.clone(),
+                            rt_n.clone(), idx_n.clone(), res_n.clone(), w_n.clone(),
+                            logs_n.clone(), tray_n.clone(),
                         );
                     });
                     spawn_local_lyrics_lookup(
-                        (id, title, artist), idx_arc.clone(), snap_c.clone(), set_c.clone(),
-                        bcast_c, notify_cb,
+                        (id, title, artist), idx_arc.clone(), lyr_gen_arc, snap_c.clone(),
+                        set_c.clone(), bcast_c, notify_cb,
                     );
                 }
             }
 
             emit_state_async(
-                app_c, sec_c, snap_c, conn_c, pause_c, mic_c, sleep_c, set_c, ustat_c,
-                fw_c, rt_c, idx_arc, res_c, w_c, logs_c, tray_c,
+                app_c, sec_c, pend_pair_c, pend_deck_c, snap_c, conn_c, pause_c, mic_c, sleep_c,
+                set_c, ustat_c, fw_c, rt_c, idx_arc, res_c, w_c, logs_c, tray_c,
             );
         });
     }
@@ -1651,8 +1932,6 @@ fn quit_app(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(80));
         app_exit.exit(0);
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        std::process::exit(0);
     });
 }
 
@@ -1679,7 +1958,131 @@ struct UpdateDownloadProgress {
 
 fn is_allowed_update_url(url: &str) -> bool {
     let trimmed = url.trim();
-    trimmed.starts_with(RELEASE_DOWNLOAD_PREFIX) && !trimmed.contains("..")
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains("..")
+        || lower.contains("%2e%2e")
+        || trimmed.chars().any(|c| c.is_control() || c == '\\' || c == '@')
+    {
+        return false;
+    }
+    trimmed.starts_with(RELEASE_DOWNLOAD_PREFIX)
+}
+
+fn is_allowed_update_redirect_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains("..")
+        || lower.contains("%2e%2e")
+        || trimmed.chars().any(|c| c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+    // Split authority on '/', '?', and '#' and reject userinfo ('@') to prevent query/authority confusion.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    )
+}
+
+fn extract_release_tag_from_url(url: &str) -> Option<&str> {
+    let rest = url.trim().strip_prefix(RELEASE_DOWNLOAD_PREFIX)?;
+    let (tag, asset) = rest.split_once('/')?;
+    if tag.is_empty() || asset.is_empty() || asset.contains('/') {
+        return None;
+    }
+    Some(tag)
+}
+
+fn update_cache_root() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(SecurityState::data_dir);
+    base.join("Solenne").join("updates")
+}
+
+fn cleanup_old_update_files() {
+    let dir = update_cache_root();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn verify_ed25519_signature(
+    message: &[u8],
+    sig_hex: &str,
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    let pk_bytes = hex::decode(pubkey_hex.trim())
+        .map_err(|_| "Embedded update public key is invalid hex".to_string())?;
+    if pk_bytes.len() != 32 {
+        return Err("Embedded update public key must be 32 bytes".to_string());
+    }
+    let sig_bytes = hex::decode(sig_hex.trim())
+        .map_err(|_| "Update signature file is not valid hex".to_string())?;
+    if sig_bytes.len() != 64 {
+        return Err("Update signature must be 64 bytes (Ed25519)".to_string());
+    }
+    UnparsedPublicKey::new(&ED25519, &pk_bytes)
+        .verify(message, &sig_bytes)
+        .map_err(|_| "Update Ed25519 signature verification failed".to_string())
+}
+
+fn get_with_allowed_redirects(
+    agent: &ureq::Agent,
+    initial_url: &str,
+    ua: &str,
+    allow_github_cdn: bool,
+) -> Result<ureq::Response, String> {
+    let mut current = initial_url.to_string();
+    for _ in 0..=MAX_UPDATE_REDIRECTS {
+        let ok = if current == initial_url {
+            is_allowed_update_url(&current)
+        } else if allow_github_cdn {
+            is_allowed_update_redirect_url(&current)
+        } else {
+            is_allowed_update_url(&current)
+        };
+        if !ok {
+            return Err("Refusing update redirect to untrusted URL".to_string());
+        }
+        match agent.get(&current).set("User-Agent", ua).call() {
+            Ok(resp) => {
+                let status = resp.status();
+                if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                    let loc = resp
+                        .header("Location")
+                        .ok_or_else(|| "Redirect missing Location header".to_string())?;
+                    if !is_allowed_update_redirect_url(loc) {
+                        return Err("Refusing update redirect to untrusted host".to_string());
+                    }
+                    current = loc.to_string();
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                return Err(format!("HTTP {code} fetching update resource"));
+            }
+            Err(e) => return Err(format!("Download request failed: {e}")),
+        }
+    }
+    Err("Too many redirects while fetching update".to_string())
 }
 
 fn parse_sha256_sums(contents: &str, asset_name: &str) -> Option<String> {
@@ -1709,6 +2112,8 @@ fn parse_sha256_sums(contents: &str, asset_name: &str) -> Option<String> {
 
 fn build_update_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
+        .https_only(true)
+        .redirects(0)
         .timeout_connect(std::time::Duration::from_secs(20))
         .timeout(std::time::Duration::from_secs(600))
         .build()
@@ -1840,11 +2245,34 @@ async fn check_pc_update() -> Result<PcUpdateInfo, String> {
     .map_err(|e| format!("Update check task failed: {e}"))?
 }
 
+fn parse_semver_key(v: &str) -> ((u32, u32, u32), bool, String) {
+    let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
+    let (core, pre) = match clean.split_once('-') {
+        Some((c, p)) => (c, p.to_ascii_lowercase()),
+        None => (clean, String::new()),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // Stable release (pre empty -> true) sorts above prerelease (false).
+    ((major, minor, patch), pre.is_empty(), pre)
+}
+
+fn validate_update_version_upgrade(current: &str, target: &str) -> Result<(), String> {
+    if parse_semver_key(target) <= parse_semver_key(current) {
+        return Err(format!(
+            "Refusing update downgrade or same-version install ({current} -> {target})"
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn download_and_install_pc_update(
     download_url: String,
     version: String,
-    checksum_url: Option<String>,
+    _checksum_url: Option<String>,
     asset_name: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1860,55 +2288,141 @@ async fn download_and_install_pc_update(
         return Err("Refusing to download update from untrusted URL".to_string());
     }
 
-    let derived_checksum_url = checksum_url
-        .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty())
-        .or_else(|| {
-            url.rsplit_once('/')
-                .map(|(dir, _)| format!("{dir}/SHA256SUMS.txt"))
-        });
-    if let Some(ref c_url) = derived_checksum_url {
-        if !is_allowed_update_url(c_url) {
-            return Err("Refusing to fetch checksum file from untrusted URL".to_string());
-        }
+    // Bind the downgrade check to the actual release tag in download_url, not just caller-supplied version.
+    let url_tag = extract_release_tag_from_url(&url)
+        .ok_or_else(|| "Invalid GitHub release download URL format".to_string())?;
+    let current_ver = env!("CARGO_PKG_VERSION");
+    validate_update_version_upgrade(current_ver, url_tag)?;
+    validate_update_version_upgrade(current_ver, &version)?;
+    if parse_semver_key(url_tag) != parse_semver_key(&version) {
+        return Err("Update version does not match release URL tag".to_string());
+    }
+
+    let Some(pubkey_hex) = option_env!("SOLENNE_UPDATE_PUBKEY_HEX")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(
+            "In-app updates are disabled in this build (no SOLENNE_UPDATE_PUBKEY_HEX signing key configured). Download updates manually from GitHub Releases."
+                .to_string(),
+        );
+    };
+
+    // Always derive checksum and signature URLs from the release asset directory itself.
+    let (release_dir, url_asset) = url
+        .rsplit_once('/')
+        .ok_or_else(|| "Invalid update download URL".to_string())?;
+    let derived_checksum_url = format!("{release_dir}/SHA256SUMS.txt");
+    let derived_sig_url = format!("{release_dir}/SHA256SUMS.txt.sig");
+    if !is_allowed_update_url(&derived_checksum_url) || !is_allowed_update_url(&derived_sig_url) {
+        return Err("Refusing to fetch checksum/signature from untrusted URL".to_string());
     }
 
     let target_asset_name = asset_name
         .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| url.rsplit('/').next().unwrap_or("").to_string());
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
+        .unwrap_or_else(|| url_asset.to_string());
 
     let safe_ver: String = version
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
         .collect();
     let ext = if url.to_ascii_lowercase().ends_with(".msi") { "msi" } else { "exe" };
-    let dest = std::env::temp_dir().join(format!(
+    let run_dir = update_cache_root().join(format!("run-{}", security::random_hex(12)));
+    std::fs::create_dir_all(&run_dir)
+        .map_err(|e| format!("Cannot create private update directory: {e}"))?;
+    security::restrict_path_to_current_user(&run_dir, true);
+    let dest = run_dir.join(format!(
         "Solenne-Update-{}.{ext}",
         if safe_ver.is_empty() { "latest" } else { &safe_ver }
     ));
 
     let app_prog = app.clone();
     let dest_dl = dest.clone();
+    let run_dir_cleanup = run_dir.clone();
+    let pubkey_owned = pubkey_hex.to_string();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
 
+        let cleanup = || {
+            let _ = std::fs::remove_dir_all(&run_dir_cleanup);
+        };
+
         let ua = format!("Solenne-PC/{}", env!("CARGO_PKG_VERSION"));
         let agent = build_update_agent();
-        let resp = agent
-            .get(&url)
-            .set("User-Agent", &ua)
-            .call()
-            .map_err(|e| format!("Download failed: {e}"))?;
+
+        // 1. Fetch & verify SHA256SUMS.txt + detached Ed25519 signature FIRST (fail closed).
+        let sums_resp = get_with_allowed_redirects(&agent, &derived_checksum_url, &ua, true)
+            .map_err(|e| {
+                cleanup();
+                format!("Update verification failed: could not fetch SHA256SUMS.txt ({e})")
+            })?;
+        let mut sums_bytes = Vec::new();
+        sums_resp
+            .into_reader()
+            .take(128 * 1024)
+            .read_to_end(&mut sums_bytes)
+            .map_err(|e| {
+                cleanup();
+                format!("Failed to read SHA256SUMS.txt: {e}")
+            })?;
+
+        let sig_resp = get_with_allowed_redirects(&agent, &derived_sig_url, &ua, true)
+            .map_err(|e| {
+                cleanup();
+                format!("Update verification failed: could not fetch SHA256SUMS.txt.sig ({e})")
+            })?;
+        let mut sig_text = String::new();
+        sig_resp
+            .into_reader()
+            .take(1024)
+            .read_to_string(&mut sig_text)
+            .map_err(|e| {
+                cleanup();
+                format!("Failed to read update signature: {e}")
+            })?;
+
+        if let Err(e) = verify_ed25519_signature(&sums_bytes, &sig_text, &pubkey_owned) {
+            cleanup();
+            return Err(format!("Update verification failed: {e}"));
+        }
+
+        let sums_text = String::from_utf8(sums_bytes).map_err(|_| {
+            cleanup();
+            "Update verification failed: SHA256SUMS.txt is not valid UTF-8".to_string()
+        })?;
+        let Some(expected_hex) = parse_sha256_sums(&sums_text, &target_asset_name) else {
+            cleanup();
+            return Err(format!(
+                "Update verification failed: no SHA-256 entry found for {target_asset_name} in SHA256SUMS.txt."
+            ));
+        };
+
+        // 2. Download installer into private random-suffix directory using create_new(true).
+        let resp = get_with_allowed_redirects(&agent, &url, &ua, true).map_err(|e| {
+            cleanup();
+            format!("Download failed: {e}")
+        })?;
         let total = resp
             .header("Content-Length")
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
+        if total > MAX_UPDATE_BYTES {
+            cleanup();
+            return Err("Update installer exceeds maximum allowed size".to_string());
+        }
 
-        let mut reader = resp.into_reader();
-        let mut file = std::fs::File::create(&dest_dl)
-            .map_err(|e| format!("Cannot create installer file: {e}"))?;
+        let mut reader = resp.into_reader().take(MAX_UPDATE_BYTES + 1);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest_dl)
+            .map_err(|e| {
+                cleanup();
+                format!("Cannot create installer file: {e}")
+            })?;
+        security::restrict_path_to_current_user(&dest_dl, false);
         let mut hasher = Sha256::new();
 
         let mut buf = [0u8; 65536];
@@ -1919,20 +2433,25 @@ async fn download_and_install_pc_update(
                 Ok(n) => n,
                 Err(e) => {
                     drop(file);
-                    let _ = std::fs::remove_file(&dest_dl);
+                    cleanup();
                     return Err(format!("Read error: {e}"));
                 }
             };
             if n == 0 {
                 break;
             }
+            downloaded = downloaded.saturating_add(n as u64);
+            if downloaded > MAX_UPDATE_BYTES {
+                drop(file);
+                cleanup();
+                return Err("Update installer exceeded maximum allowed size".to_string());
+            }
             if let Err(e) = file.write_all(&buf[..n]) {
                 drop(file);
-                let _ = std::fs::remove_file(&dest_dl);
+                cleanup();
                 return Err(format!("Write error: {e}"));
             }
             hasher.update(&buf[..n]);
-            downloaded += n as u64;
             if downloaded - last_emit >= 131072 || (total > 0 && downloaded >= total) {
                 last_emit = downloaded;
                 let pct = downloaded
@@ -1952,41 +2471,40 @@ async fn download_and_install_pc_update(
         }
         if let Err(e) = file.flush() {
             drop(file);
-            let _ = std::fs::remove_file(&dest_dl);
+            cleanup();
             return Err(format!("Flush error: {e}"));
         }
         drop(file);
 
         let actual_hex = hex::encode(hasher.finalize());
-        if let Some(c_url) = derived_checksum_url {
-            match agent.get(&c_url).set("User-Agent", &ua).call() {
-                Ok(c_resp) => {
-                    let sums_text = c_resp.into_string().map_err(|e| {
-                        let _ = std::fs::remove_file(&dest_dl);
-                        format!("Failed to read SHA256SUMS.txt: {e}")
-                    })?;
-                    let Some(expected_hex) = parse_sha256_sums(&sums_text, &target_asset_name) else {
-                        let _ = std::fs::remove_file(&dest_dl);
-                        return Err(format!(
-                            "Update verification failed: no SHA-256 entry found for {target_asset_name} in SHA256SUMS.txt."
-                        ));
-                    };
-                    if !security::constant_time_eq(expected_hex.as_bytes(), actual_hex.as_bytes()) {
-                        let _ = std::fs::remove_file(&dest_dl);
-                        return Err(
-                            "Update verification failed: SHA-256 checksum mismatch. The download was removed for your safety."
-                                .to_string(),
-                        );
-                    }
-                }
-                Err(ureq::Error::Status(404, _)) => {
-                    // Older releases may not publish SHA256SUMS.txt.
-                }
-                Err(e) => {
-                    let _ = std::fs::remove_file(&dest_dl);
-                    return Err(format!("Failed to fetch SHA256SUMS.txt for verification: {e}"));
-                }
+        if !security::constant_time_eq(expected_hex.as_bytes(), actual_hex.as_bytes()) {
+            cleanup();
+            return Err(
+                "Update verification failed: SHA-256 checksum mismatch. The download was removed for your safety."
+                    .to_string(),
+            );
+        }
+
+        // 3. Re-read & re-verify SHA-256 right before launch to guard against tampering.
+        let mut verify_file = std::fs::File::open(&dest_dl).map_err(|e| {
+            cleanup();
+            format!("Failed to reopen installer for final verification: {e}")
+        })?;
+        let mut rehasher = Sha256::new();
+        loop {
+            let n = verify_file.read(&mut buf).map_err(|e| {
+                cleanup();
+                format!("Failed to re-read installer: {e}")
+            })?;
+            if n == 0 {
+                break;
             }
+            rehasher.update(&buf[..n]);
+        }
+        let recheck_hex = hex::encode(rehasher.finalize());
+        if !security::constant_time_eq(expected_hex.as_bytes(), recheck_hex.as_bytes()) {
+            cleanup();
+            return Err("Update verification failed on pre-launch check".to_string());
         }
 
         let _ = app_prog.emit(
@@ -2003,9 +2521,15 @@ async fn download_and_install_pc_update(
     .map_err(|e| format!("Download task failed: {e}"))??;
 
     push_log(&state.logs, "info", format!("Launching verified installer: {}", dest.display()));
-    std::process::Command::new(&dest)
-        .spawn()
-        .map_err(|e| format!("Failed to launch installer: {e}"))?;
+    let spawn_res = if ext == "msi" {
+        std::process::Command::new(resolve_system_binary("msiexec.exe"))
+            .arg("/i")
+            .arg(&dest)
+            .spawn()
+    } else {
+        std::process::Command::new(&dest).spawn()
+    };
+    spawn_res.map_err(|e| format!("Failed to launch installer: {e}"))?;
 
     let app_exit = app.clone();
     std::thread::spawn(move || {
@@ -2020,11 +2544,12 @@ async fn download_and_install_pc_update(
 #[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
-    let allowed = trimmed.starts_with("https://")
-        || trimmed.starts_with("http://")
-        || trimmed == STORE_PDP_URI;
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c == '\0') {
+        return Err("Invalid URL".to_string());
+    }
+    let allowed = trimmed.starts_with("https://") || trimmed == STORE_PDP_URI;
     if !allowed {
-        return Err("Only http/https URLs or the Microsoft Store listing are allowed".to_string());
+        return Err("Only https:// URLs or the Microsoft Store listing are allowed".to_string());
     }
     pc_settings::shell_execute_open(trimmed)
         .map_err(|e| format!("Failed to open URL: {e}"))
@@ -2059,6 +2584,7 @@ fn spawn_or_focus_face_studio(app: &AppHandle, _theme_mode: &str, _glass_tint: u
 fn launch_face_studio(
     app: &AppHandle,
     bridge_token: &str,
+    bridge_port: u16,
     settings: &Arc<StdRwLock<PcSettings>>,
     logs: &Arc<StdRwLock<Vec<LogEntry>>>,
 ) -> Result<(), String> {
@@ -2070,7 +2596,7 @@ fn launch_face_studio(
             candidates.push(dir.join("resources").join("face-studio").join("solenne-face-studio.exe"));
             candidates.push(dir.join("solenne-face-studio.exe"));
             candidates.push(dir.join("face-studio").join("solenne-face-studio.exe"));
-            // Dev layout: pc/target/{debug,release}/solenne-pc.exe -> ../../../face-studio/target/release/
+            #[cfg(debug_assertions)]
             if let Some(root) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
                 candidates.push(
                     root.join("face-studio")
@@ -2081,6 +2607,7 @@ fn launch_face_studio(
             }
         }
     }
+    #[cfg(debug_assertions)]
     candidates.push(std::path::PathBuf::from(
         "face-studio/target/release/solenne-face-studio.exe",
     ));
@@ -2088,12 +2615,13 @@ fn launch_face_studio(
     for bin in candidates {
         if bin.is_file() {
             use std::os::windows::process::CommandExt;
-            if std::process::Command::new(&bin)
-                .env("SOLENNE_BRIDGE_TOKEN", bridge_token)
-                .creation_flags(0x0800_0000)
-                .spawn()
-                .is_ok()
-            {
+            let mut cmd = std::process::Command::new(&bin);
+            cmd.env("SOLENNE_BRIDGE_TOKEN", bridge_token)
+                .creation_flags(0x0800_0000);
+            if bridge_port > 0 {
+                cmd.env("SOLENNE_BRIDGE_PORT", bridge_port.to_string());
+            }
+            if cmd.spawn().is_ok() {
                 push_log(
                     logs,
                     "info",
@@ -2114,7 +2642,8 @@ fn launch_face_studio(
 
 #[tauri::command]
 async fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    launch_face_studio(&app, &state.bridge_token, &state.settings, &state.logs)
+    let port = state.bridge_port.load(Ordering::Relaxed);
+    launch_face_studio(&app, &state.bridge_token, port, &state.settings, &state.logs)
 }
 
 
@@ -2131,8 +2660,14 @@ fn read_custom_faces_vec() -> Vec<serde_json::Value> {
 }
 
 fn write_custom_faces_vec(list: &[serde_json::Value]) -> Result<(), String> {
+    if list.len() > MAX_CUSTOM_FACES {
+        return Err(format!("Custom faces limit reached (max {MAX_CUSTOM_FACES})"));
+    }
     let json = serde_json::to_string(list)
         .map_err(|e| format!("Failed to serialize custom faces: {e}"))?;
+    if json.len() > MAX_CUSTOM_FACES_BYTES {
+        return Err("Custom faces storage quota exceeded (max 64 MiB)".to_string());
+    }
     security::atomic_write_bytes(&custom_faces_path(), json.as_bytes())
         .map_err(|e| format!("Failed to save custom faces: {e}"))
 }
@@ -2143,21 +2678,47 @@ fn upsert_custom_face_on_disk(face_json: &str) -> Result<serde_json::Value, Stri
     let id = face
         .get("id")
         .and_then(|v| v.as_str())
+        .map(str::trim)
         .unwrap_or("")
         .to_string();
-    let mut list = read_custom_faces_vec();
-    if !id.is_empty() {
-        list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+    if id.is_empty() || id.len() > 128 {
+        return Err("Face JSON must include a non-empty 'id' field".to_string());
     }
+    let _guard = CUSTOM_FACES_LOCK
+        .lock()
+        .map_err(|_| "Custom faces lock poisoned".to_string())?;
+    let mut list = read_custom_faces_vec();
+    list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
     list.insert(0, face.clone());
     write_custom_faces_vec(&list)?;
     Ok(face)
 }
 
 fn delete_custom_face_on_disk(id: &str) -> Result<(), String> {
+    let clean_id = id.trim();
+    if clean_id.is_empty() {
+        return Err("Face id cannot be empty".to_string());
+    }
+    let _guard = CUSTOM_FACES_LOCK
+        .lock()
+        .map_err(|_| "Custom faces lock poisoned".to_string())?;
     let mut list = read_custom_faces_vec();
-    list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(id));
-    write_custom_faces_vec(&list)
+    list.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(clean_id));
+    write_custom_faces_vec(&list)?;
+    // Also prune the deleted face from faces_deck.json so stale entries are not pushed later.
+    let deck_path = SecurityState::data_dir().join("faces_deck.json");
+    if let Ok(raw) = std::fs::read_to_string(&deck_path) {
+        if let Ok(mut deck) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+            let before = deck.len();
+            deck.retain(|item| item.get("id").and_then(|v| v.as_str()) != Some(clean_id));
+            if deck.len() != before {
+                if let Ok(serialized) = serde_json::to_string(&deck) {
+                    let _ = security::atomic_write_bytes(&deck_path, serialized.as_bytes());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2218,40 +2779,30 @@ fn broadcast_faces_payload(
     broadcast_tx: &broadcast::Sender<ServerMessage>,
     logs: &Arc<StdRwLock<Vec<LogEntry>>>,
     faces_json: &str,
-) -> usize {
+) -> Result<usize, String> {
     let dir = SecurityState::data_dir();
-    let _ = security::atomic_write_bytes(&dir.join("faces_deck.json"), faces_json.as_bytes());
+    security::atomic_write_bytes(&dir.join("faces_deck.json"), faces_json.as_bytes())
+        .map_err(|e| format!("Failed to write faces_deck.json: {e}"))?;
     let count = serde_json::from_str::<Vec<serde_json::Value>>(faces_json)
         .map(|v| v.len())
         .unwrap_or(0);
-    let msgs = crate::protocol::build_faces_deck_messages(faces_json);
-    let total = msgs.len().max(1);
-    let mut receivers = 0usize;
-    for (idx, msg) in msgs.into_iter().enumerate() {
-        receivers = receivers.max(broadcast_tx.send(msg).unwrap_or(0));
-        let current = idx + 1;
-        let pct = ((current * 100) / total).min(100);
-        let stage = if current == total {
-            format!("Finalizing {count} face(s)…")
-        } else {
-            format!("Sending chunk {current} / {total}…")
-        };
-        let _ = app.emit(
-            "faces-push-progress",
-            serde_json::json!({
-                "current": current,
-                "total": total,
-                "pct": pct,
-                "stage": stage
-            }),
-        );
-    }
+    // Notify authenticated phones; server.rs streams the deck off-lock via spawn_blocking.
+    let receivers = broadcast_tx.send(ServerMessage::FacesDeckUpdated).unwrap_or(0);
+    let _ = app.emit(
+        "faces-push-progress",
+        serde_json::json!({
+            "current": 1,
+            "total": 1,
+            "pct": 100,
+            "stage": format!("Sent {count} face preset(s)")
+        }),
+    );
     push_log(
         logs,
         "info",
-        format!("Pushed {count} face preset(s) to {receivers} connected phone(s)"),
+        format!("Updated {count} face preset(s) for {receivers} connected phone(s)"),
     );
-    receivers
+    Ok(receivers)
 }
 
 fn is_allowed_bridge_origin(origin: &str) -> bool {
@@ -2301,13 +2852,29 @@ async fn write_bridge_response(
     let _ = stream.shutdown().await;
 }
 
+fn is_allowed_bridge_host(host: &str, bound_port: u16) -> bool {
+    let lo = host.trim().to_ascii_lowercase();
+    if lo.is_empty() {
+        return false;
+    }
+    if bound_port == 0 {
+        // Test helper fallback when listener port is not enforced explicitly.
+        return lo == "127.0.0.1"
+            || lo == "localhost"
+            || lo.starts_with("127.0.0.1:")
+            || lo.starts_with("localhost:");
+    }
+    lo == format!("127.0.0.1:{bound_port}") || lo == format!("localhost:{bound_port}")
+}
+
 async fn handle_bridge_connection<F>(
     mut stream: tokio::net::TcpStream,
     expected_token: &str,
+    bound_port: u16,
     on_push_face: F,
     on_faces_updated: Arc<dyn Fn() + Send + Sync>,
 ) where
-    F: Fn(&str) -> usize + Send + Sync,
+    F: Fn(&str) -> Result<usize, String> + Send + Sync,
 {
     use tokio::io::AsyncReadExt;
 
@@ -2355,6 +2922,7 @@ async fn handle_bridge_connection<F>(
     let Some(he) = header_end else { return; };
     let hdr_str = String::from_utf8_lossy(&hdr_buf[..he - 4]);
 
+    let mut host_hdr: Option<String> = None;
     let mut origin_hdr: Option<String> = None;
     let mut token_hdr: Option<String> = None;
     let mut content_len: Option<usize> = None;
@@ -2364,9 +2932,41 @@ async fn handle_bridge_connection<F>(
         };
         let key = k.trim();
         let val = v.trim();
-        if key.eq_ignore_ascii_case("origin") {
+        if key.eq_ignore_ascii_case("host") {
+            if host_hdr.is_some() {
+                write_bridge_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"error":"duplicate host header"}"#,
+                    None,
+                )
+                .await;
+                return;
+            }
+            host_hdr = Some(val.to_string());
+        } else if key.eq_ignore_ascii_case("origin") {
+            if origin_hdr.is_some() {
+                write_bridge_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"error":"duplicate origin header"}"#,
+                    None,
+                )
+                .await;
+                return;
+            }
             origin_hdr = Some(val.to_string());
         } else if key.eq_ignore_ascii_case("x-solenne-token") {
+            if token_hdr.is_some() {
+                write_bridge_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"error":"duplicate token header"}"#,
+                    None,
+                )
+                .await;
+                return;
+            }
             token_hdr = Some(val.to_string());
         } else if key.eq_ignore_ascii_case("transfer-encoding") {
             write_bridge_response(
@@ -2415,6 +3015,20 @@ async fn handle_bridge_connection<F>(
                 content_len = Some(parsed);
             }
         }
+    }
+
+    if !host_hdr
+        .as_deref()
+        .is_some_and(|h| is_allowed_bridge_host(h, bound_port))
+    {
+        write_bridge_response(
+            &mut stream,
+            "421 Misdirected Request",
+            r#"{"error":"invalid host"}"#,
+            None,
+        )
+        .await;
+        return;
     }
 
     let allow_origin = match origin_hdr.as_deref() {
@@ -2542,11 +3156,16 @@ async fn handle_bridge_connection<F>(
                 on_faces_updated();
                 let arr_json =
                     serde_json::to_string(&vec![face]).unwrap_or_else(|_| "[]".into());
-                let receivers = on_push_face(&arr_json);
-                (
-                    "200 OK",
-                    serde_json::json!({"ok": true, "receivers": receivers}).to_string(),
-                )
+                match on_push_face(&arr_json) {
+                    Ok(receivers) => (
+                        "200 OK",
+                        serde_json::json!({"ok": true, "receivers": receivers}).to_string(),
+                    ),
+                    Err(e) => (
+                        "500 Internal Server Error",
+                        serde_json::json!({"ok": false, "error": e}).to_string(),
+                    ),
+                }
             }
             Err(e) => (
                 "400 Bad Request",
@@ -2554,16 +3173,21 @@ async fn handle_bridge_connection<F>(
             ),
         },
         ("DELETE", p) if p.starts_with("/api/custom-faces/") => {
-            let id = p.trim_start_matches("/api/custom-faces/");
-            match delete_custom_face_on_disk(id) {
-                Ok(_) => {
-                    on_faces_updated();
-                    ("200 OK", r#"{"ok":true}"#.to_string())
+            let raw_id = p.trim_start_matches("/api/custom-faces/");
+            let id = percent_decode_uri_component(raw_id);
+            if id.trim().is_empty() {
+                ("400 Bad Request", r#"{"ok":false,"error":"empty id"}"#.to_string())
+            } else {
+                match delete_custom_face_on_disk(&id) {
+                    Ok(_) => {
+                        on_faces_updated();
+                        ("200 OK", r#"{"ok":true}"#.to_string())
+                    }
+                    Err(e) => (
+                        "500 Internal Server Error",
+                        serde_json::json!({"ok": false, "error": e}).to_string(),
+                    ),
                 }
-                Err(e) => (
-                    "500 Internal Server Error",
-                    serde_json::json!({"ok": false, "error": e}).to_string(),
-                ),
             }
         }
         _ => ("404 Not Found", r#"{"error":"not found"}"#.to_string()),
@@ -2575,23 +3199,32 @@ async fn handle_bridge_connection<F>(
 fn spawn_face_studio_bridge(
     app: AppHandle,
     bridge_token: String,
+    bridge_port: Arc<AtomicU16>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     logs: Arc<StdRwLock<Vec<LogEntry>>>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let listener = match tokio::net::TcpListener::bind("127.0.0.1:9444").await {
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
             Ok(l) => {
-                push_log(&logs, "info", "Face Studio bridge listening on http://127.0.0.1:9444");
+                let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
+                bridge_port.store(port, Ordering::Relaxed);
+                push_log(&logs, "info", format!("Face Studio bridge listening on http://127.0.0.1:{port}"));
                 l
             }
             Err(e) => {
-                push_log(&logs, "warn", format!("Face Studio bridge could not bind :9444: {e}"));
+                push_log(&logs, "warn", format!("Face Studio bridge could not bind loopback port: {e}"));
                 return;
             }
         };
+        let bound_port = bridge_port.load(Ordering::Relaxed);
         let token_arc = Arc::new(bridge_token);
+        let conn_sem = Arc::new(tokio::sync::Semaphore::new(8));
         loop {
             let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            let Ok(permit) = conn_sem.clone().try_acquire_owned() else {
+                drop(stream);
                 continue;
             };
             let app_c = app.clone();
@@ -2600,12 +3233,14 @@ fn spawn_face_studio_bridge(
             let logs_c = logs.clone();
             let tok_c = token_arc.clone();
             tauri::async_runtime::spawn(async move {
+                let _permit = permit;
                 let on_updated: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                     let _ = app_u.emit("custom-faces-updated", serde_json::json!({}));
                 });
                 handle_bridge_connection(
                     stream,
                     &tok_c,
+                    bound_port,
                     |arr_json| broadcast_faces_payload(&app_c, &bcast_c, &logs_c, arr_json),
                     on_updated,
                 )
@@ -2617,10 +3252,11 @@ fn spawn_face_studio_bridge(
 
 #[tauri::command]
 async fn push_faces_to_phone(app: AppHandle, state: State<'_, AppState>, faces_json: String) -> Result<usize, String> {
-    Ok(broadcast_faces_payload(&app, &state.broadcast_tx, &state.logs, &faces_json))
+    broadcast_faces_payload(&app, &state.broadcast_tx, &state.logs, &faces_json)
 }
 
 fn main() {
+    cleanup_old_update_files();
     let (sec_state, tls_config) = match SecurityState::load_or_init() {
         Ok(pair) => pair,
         Err(e) => {
@@ -2632,15 +3268,20 @@ fn main() {
     let mdns_daemon = start_mdns(&cert_fp);
 
     let security = Arc::new(Mutex::new(sec_state));
+    let pending_pair_approvals: PendingApprovalsMap =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let pending_deck_confirm: Arc<Mutex<Option<PendingDeckConfirmEntry>>> =
+        Arc::new(Mutex::new(None));
     let snapshot = Arc::new(RwLock::new(MediaSnapshot::default()));
     let connected = Arc::new(RwLock::new(Vec::<ConnectedDevice>::new()));
     let sharing_paused = Arc::new(AtomicBool::new(false));
     let mic_muted = Arc::new(AtomicBool::new(false));
     let sleep_timer_end_epoch = Arc::new(AtomicU64::new(0));
     let sleep_timer_notify = Arc::new(Notify::new());
-    let has_client = Arc::new(AtomicBool::new(false));
-    let client_wake = Arc::new(Notify::new());
+    let (client_active_tx, client_active_rx) = watch::channel(false);
+    let (revoke_tx, revoke_rx) = watch::channel(0u64);
     let loaded_settings = PcSettings::load();
+    let share_song_info = Arc::new(AtomicBool::new(loaded_settings.share_song_info));
     let media_filter = Arc::new(StdRwLock::new(MediaFilterConfig {
         pinned_source: loaded_settings.media_source_mode.clone(),
         ignored_apps: loaded_settings.ignored_apps.clone(),
@@ -2654,16 +3295,18 @@ fn main() {
         is_store_msix: is_packaged_msix(),
     };
     let bridge_token = generate_bridge_token();
+    let bridge_port = Arc::new(AtomicU16::new(0));
     let local_lyrics = Arc::new(StdRwLock::new(LocalLyricsIndex::default()));
+    let local_lyrics_gen = Arc::new(AtomicU64::new(0));
     let resource_usage = Arc::new(StdRwLock::new(ResourceUsage::default()));
     let weather = Arc::new(StdRwLock::new(WeatherData::default()));
     let logs = Arc::new(StdRwLock::new(Vec::<LogEntry>::new()));
     push_log(&logs, "info", format!("Solenne PC v{} started", env!("CARGO_PKG_VERSION")));
 
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let (event_tx, mut event_rx) = mpsc::channel::<ServerMessage>(128);
     let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(64);
-    let (media_cmd_tx, media_cmd_rx) = mpsc::unbounded_channel::<MediaCommand>();
-    let (deck_cmd_tx, mut deck_cmd_rx) = mpsc::unbounded_channel::<PhoneDeckCommand>();
+    let (media_cmd_tx, media_cmd_rx) = mpsc::channel::<MediaCommand>(64);
+    let (deck_cmd_tx, mut deck_cmd_rx) = mpsc::channel::<PhoneDeckCommand>(32);
 
     let app_result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -2709,6 +3352,8 @@ fn main() {
             let notify_ui: Arc<dyn Fn() + Send + Sync> = {
                 let app_c = app_handle.clone();
                 let sec_c = security.clone();
+                let pend_pair_c = pending_pair_approvals.clone();
+                let pend_deck_c = pending_deck_confirm.clone();
                 let snap_c = snapshot.clone();
                 let conn_c = connected.clone();
                 let pause_c = sharing_paused.clone();
@@ -2725,19 +3370,20 @@ fn main() {
                 let tray_c = tray_handles.clone();
                 Arc::new(move || {
                     emit_state_async(
-                        app_c.clone(), sec_c.clone(), snap_c.clone(), conn_c.clone(),
-                        pause_c.clone(), mic_c.clone(), sleep_c.clone(), set_c.clone(),
-                        ustat_c.clone(), fw_c.clone(), rt_c.clone(), lyr_c.clone(),
-                        res_c.clone(), w_c.clone(), logs_c.clone(), tray_c.clone(),
+                        app_c.clone(), sec_c.clone(), pend_pair_c.clone(), pend_deck_c.clone(),
+                        snap_c.clone(), conn_c.clone(), pause_c.clone(), mic_c.clone(),
+                        sleep_c.clone(), set_c.clone(), ustat_c.clone(), fw_c.clone(),
+                        rt_c.clone(), lyr_c.clone(), res_c.clone(), w_c.clone(),
+                        logs_c.clone(), tray_c.clone(),
                     );
                 })
             };
 
             let audio_is_active: Arc<dyn Fn() -> bool + Send + Sync> = {
                 let app_a = app_handle.clone();
-                let client_a = has_client.clone();
+                let rx_a = client_active_rx.clone();
                 Arc::new(move || {
-                    client_a.load(Ordering::Relaxed) || app_a.get_webview_window("main").is_some()
+                    *rx_a.borrow() || app_a.get_webview_window("main").is_some()
                 })
             };
             let audio_cmd_tx = spawn_audio_thread(
@@ -2746,14 +3392,17 @@ fn main() {
                 notify_ui.clone(),
                 audio_is_active,
             );
-            obs_sync::spawn_obs_sync_task(has_client.clone(), client_wake.clone());
+            obs_sync::spawn_obs_sync_task(client_active_rx.clone());
 
             let sec_tray = security.clone();
             let set_tray = settings.clone();
+            let snap_tray = snapshot.clone();
+            let bcast_tray = broadcast_tx.clone();
             let pause_tray = sharing_paused.clone();
             let logs_tray = logs.clone();
             let notify_tray = notify_ui.clone();
             let bridge_tok_tray = bridge_token.clone();
+            let bridge_port_tray = bridge_port.clone();
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
@@ -2764,7 +3413,8 @@ fn main() {
                         let _ = spawn_or_show_main_window(app, &set_tray);
                     }
                     "face_studio" => {
-                        let _ = launch_face_studio(app, &bridge_tok_tray, &set_tray, &logs_tray);
+                        let port = bridge_port_tray.load(Ordering::Relaxed);
+                        let _ = launch_face_studio(app, &bridge_tok_tray, port, &set_tray, &logs_tray);
                     }
                     "pair" => {
                         let sec_c = sec_tray.clone();
@@ -2785,9 +3435,23 @@ fn main() {
                             "prof_gaming" => "Gaming",
                             _ => "Music",
                         };
-                        if let Ok(mut g) = set_tray.write() {
+                        let deck_msg = if let Ok(mut g) = set_tray.write() {
                             g.active_profile = next_prof.to_string();
                             g.save();
+                            Some(build_deck_sync_msg(&g))
+                        } else {
+                            None
+                        };
+                        if let Some(msg) = deck_msg {
+                            let snap_c = snap_tray.clone();
+                            let bcast_c = bcast_tray.clone();
+                            tauri::async_runtime::spawn(async move {
+                                snap_c.write().await.deck_sync = Some(msg.clone());
+                                let _ = bcast_c.send(msg);
+                            });
+                        }
+                        if let Some(ac_msg) = auto_context::notify_manual_profile_selected(next_prof) {
+                            let _ = bcast_tray.send(ac_msg);
                         }
                         push_log(&logs_tray, "info", format!("Switched profile to {next_prof} (tray)"));
                         notify_tray();
@@ -2844,7 +3508,6 @@ fn main() {
             {
                 let sleep_watch = sleep_timer_end_epoch.clone();
                 let sleep_notify = sleep_timer_notify.clone();
-                let snap_watch = snapshot.clone();
                 let media_watch = media_cmd_tx.clone();
                 let logs_watch = logs.clone();
                 let notify_watch = notify_ui.clone();
@@ -2858,13 +3521,7 @@ fn main() {
                         let now = now_unix_secs();
                         if now >= end_ts {
                             sleep_watch.store(0, Ordering::Relaxed);
-                            let playing = matches!(
-                                &snap_watch.read().await.playback,
-                                Some(ServerMessage::Playback { state, .. }) if state == "playing"
-                            );
-                            if playing {
-                                let _ = media_watch.send(MediaCommand::PlayPause);
-                            }
+                            let _ = media_watch.send(MediaCommand::Pause).await;
                             push_log(&logs_watch, "info", "Sleep timer finished — paused playback");
                             notify_watch();
                             continue;
@@ -2885,7 +3542,7 @@ fn main() {
                 let logs_tel = logs.clone();
                 let set_tel = settings.clone();
                 let conn_tel = connected.clone();
-                let wake_tel = client_wake.clone();
+                let mut active_rx_tel = client_active_rx.clone();
                 tauri::async_runtime::spawn(async move {
                     let mut collector: Option<system_telemetry::FullTelemetryCollector> = None;
                     let mut last_windows: Vec<protocol::WindowItem> = Vec::new();
@@ -2896,8 +3553,10 @@ fn main() {
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     loop {
                         if conn_tel.read().await.is_empty() {
-                            // Zero-CPU idle: park completely until a phone connects (no eager PowerShell spawns on tray boot).
-                            wake_tel.notified().await;
+                            // Zero-CPU idle: park completely until a phone connects.
+                            if active_rx_tel.changed().await.is_err() {
+                                break;
+                            }
                             continue;
                         }
                         interval.tick().await;
@@ -2936,9 +3595,17 @@ fn main() {
                             if !clip_sync_enabled && !clip_history.is_empty() {
                                 clip_history.clear();
                             }
+                            let share_titles = set_tel
+                                .read()
+                                .map(|g| g.share_window_titles)
+                                .unwrap_or(true);
                             let (wins, clip_opt) = tokio::task::spawn_blocking(move || {
                                 (
-                                    system_telemetry::list_open_windows(),
+                                    if share_titles {
+                                        system_telemetry::list_open_windows()
+                                    } else {
+                                        Vec::new()
+                                    },
                                     if clip_sync_enabled {
                                         system_telemetry::read_pc_clipboard_text()
                                     } else {
@@ -2974,8 +3641,15 @@ fn main() {
                                     g.iter()
                                         .rev()
                                         .take(15)
+                                        .filter(|e| {
+                                            let m = e.message.as_str();
+                                            !m.contains(":\\")
+                                                && !m.contains("127.0.0.1")
+                                                && !m.contains("Weather updated")
+                                                && !m.contains("Pairing code")
+                                        })
                                         .map(|e| NotificationItem {
-                                            title: if e.level == "warn" {
+                                            title: if e.level == "warn" || e.level == "error" {
                                                 "Warning".into()
                                             } else {
                                                 "Solenne PC".into()
@@ -3029,22 +3703,28 @@ fn main() {
                 let w_boot = weather.clone();
                 let bcast_boot = broadcast_tx.clone();
                 let city_boot = loaded_settings.weather_city.clone();
+                let auto_geo_boot = loaded_settings.weather_auto_location;
                 let notify_w = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
                     let deck_msg = set_seed.read().ok().map(|cur_s| build_deck_sync_msg(&cur_s));
                     if let Some(deck_msg) = deck_msg {
                         snap_seed.write().await.deck_sync = Some(deck_msg);
                     }
-                    let fetched = tokio::task::spawn_blocking(move || fetch_weather(&city_boot))
+                    if !city_boot.trim().is_empty() || auto_geo_boot {
+                        let fetched = tokio::task::spawn_blocking(move || {
+                            fetch_weather(&city_boot, auto_geo_boot)
+                        })
                         .await
                         .unwrap_or_default();
-                    if let Ok(mut g) = w_boot.write() {
-                        *g = fetched.clone();
-                    }
-                    let cw_msg = set_seed.read().ok().map(|cur_s| build_clock_weather_msg(&cur_s, &fetched));
-                    if let Some(cw_msg) = cw_msg {
-                        snap_seed.write().await.clock_weather = Some(cw_msg.clone());
-                        let _ = bcast_boot.send(cw_msg);
+                        if let Ok(mut g) = w_boot.write() {
+                            *g = fetched.clone();
+                        }
+                        let cw_msg =
+                            set_seed.read().ok().map(|cur_s| build_clock_weather_msg(&cur_s, &fetched));
+                        if let Some(cw_msg) = cw_msg {
+                            snap_seed.write().await.clock_weather = Some(cw_msg.clone());
+                            let _ = bcast_boot.send(cw_msg);
+                        }
                     }
                     notify_w();
                 });
@@ -3053,19 +3733,22 @@ fn main() {
             // Phone Touch Deck command executor
             {
                 let set_deck = settings.clone();
+                let pend_deck = pending_deck_confirm.clone();
                 let audio_deck = audio_cmd_tx.clone();
                 let logs_deck = logs.clone();
                 let snap_deck = snapshot.clone();
                 let bcast_deck = broadcast_tx.clone();
+                let app_deck = app_handle.clone();
                 let notify_deck = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
                     while let Some(cmd) = deck_cmd_rx.recv().await {
                         match cmd {
-                            PhoneDeckCommand::Trigger { button_id, confirmed, new_window } => {
+                            PhoneDeckCommand::Trigger { button_id, new_window, reply_tx } => {
                                 let cur = set_deck.read().map(|g| g.clone()).unwrap_or_default();
-                                if let Err(err) = execute_deck_action_core(
+                                match execute_deck_action_core(
                                     &button_id,
-                                    confirmed,
+                                    TriggerOrigin::PhoneRemote,
+                                    false,
                                     new_window,
                                     &cur,
                                     audio_deck.clone(),
@@ -3073,7 +3756,50 @@ fn main() {
                                 )
                                 .await
                                 {
-                                    push_log(&logs_deck, "warn", format!("Phone Deck: {err}"));
+                                    Ok(()) => {
+                                        let _ = reply_tx.try_send(ServerMessage::Ack {
+                                            ref_type: "deck_trigger".into(),
+                                            device_id: None,
+                                            expires_at_ms: None,
+                                        });
+                                    }
+                                    Err(err) if err.starts_with(CONFIRM_PREFIX) => {
+                                        let reason = err
+                                            .strip_prefix(CONFIRM_PREFIX)
+                                            .unwrap_or(&err)
+                                            .to_string();
+                                        let btn_name = deck_studio::actions::find_button(&cur, &button_id)
+                                            .map(|b| b.name)
+                                            .unwrap_or_else(|| button_id.clone());
+                                        let approval_id = security::random_hex(12);
+                                        *pend_deck.lock().await = Some(PendingDeckConfirmEntry {
+                                            info: PendingDeckConfirmInfo {
+                                                approval_id,
+                                                button_id,
+                                                button_name: btn_name,
+                                                reason: reason.clone(),
+                                                expires_in_secs: 60,
+                                            },
+                                            new_window,
+                                            expires_at: Instant::now() + std::time::Duration::from_secs(60),
+                                        });
+                                        let _ = spawn_or_show_main_window(&app_deck, &set_deck);
+                                        let _ = app_deck.emit(
+                                            "solenne://toast",
+                                            format!("Approval required on PC: {reason}"),
+                                        );
+                                        let _ = reply_tx.try_send(ServerMessage::Error {
+                                            code: "approval_required".into(),
+                                            message: "Approve this action on the PC first".into(),
+                                        });
+                                    }
+                                    Err(err) => {
+                                        push_log(&logs_deck, "warn", format!("Phone Deck: {err}"));
+                                        let _ = reply_tx.try_send(ServerMessage::Error {
+                                            code: "deck_error".into(),
+                                            message: err,
+                                        });
+                                    }
                                 }
                                 notify_deck();
                             }
@@ -3124,7 +3850,7 @@ fn main() {
                 let set_ac = settings.clone();
                 let snap_ac = snapshot.clone();
                 let conn_ac = connected.clone();
-                let wake_ac = client_wake.clone();
+                let mut active_rx_ac = client_active_rx.clone();
                 let bcast_ac = broadcast_tx.clone();
                 let logs_ac = logs.clone();
                 let notify_ac = notify_ui.clone();
@@ -3134,7 +3860,9 @@ fn main() {
                     let mut engine = Some(auto_context::AutoContextEngine::new());
                     loop {
                         if conn_ac.read().await.is_empty() {
-                            wake_ac.notified().await;
+                            if active_rx_ac.changed().await.is_err() {
+                                break;
+                            }
                             continue;
                         }
                         interval.tick().await;
@@ -3264,21 +3992,29 @@ fn main() {
                     init_hk,
                     move |action| match action {
                         HotkeyAction::OpenWindow => {
-                            if app_hk.get_webview_window("main").is_some() {
-                                destroy_main_window_to_tray(&app_hk);
-                            } else {
-                                let _ = spawn_or_show_main_window(&app_hk, &set_hk);
-                            }
+                            let app_m = app_hk.clone();
+                            let set_m = set_hk.clone();
+                            let _ = app_hk.run_on_main_thread(move || {
+                                if app_m.get_webview_window("main").is_some() {
+                                    destroy_main_window_to_tray(&app_m);
+                                } else {
+                                    let _ = spawn_or_show_main_window(&app_m, &set_m);
+                                }
+                            });
                         }
                         HotkeyAction::PairDevice => {
-                            let _ = spawn_or_show_main_window(&app_hk, &set_hk);
-                            let _ = app_hk.emit("solenne://navigate", "devices");
+                            let app_m = app_hk.clone();
+                            let set_m = set_hk.clone();
+                            let _ = app_hk.run_on_main_thread(move || {
+                                let _ = spawn_or_show_main_window(&app_m, &set_m);
+                                let _ = app_m.emit("solenne://navigate", "devices");
+                            });
                             let sec_p = sec_hk.clone();
                             let logs_p = logs_hk.clone();
                             let notify_p = notify_hk.clone();
                             tauri::async_runtime::spawn(async move {
-                                let (code, _) = sec_p.lock().await.generate_pairing_code();
-                                push_log(&logs_p, "info", format!("Pairing code {code} (hotkey)"));
+                                let _ = sec_p.lock().await.generate_pairing_code();
+                                push_log(&logs_p, "info", "Generated new pairing code (hotkey)");
                                 notify_p();
                             });
                         }
@@ -3319,9 +4055,12 @@ fn main() {
 
             app.manage(AppState {
                 security: security.clone(),
+                pending_pair_approvals: pending_pair_approvals.clone(),
+                pending_deck_confirm: pending_deck_confirm.clone(),
                 snapshot: snapshot.clone(),
                 connected: connected.clone(),
                 sharing_paused: sharing_paused.clone(),
+                share_song_info: share_song_info.clone(),
                 mic_muted: mic_muted.clone(),
                 sleep_timer_end_epoch: sleep_timer_end_epoch.clone(),
                 sleep_timer_notify: sleep_timer_notify.clone(),
@@ -3331,11 +4070,14 @@ fn main() {
                 firewall_status: firewall_status.clone(),
                 runtime_status: runtime_status.clone(),
                 bridge_token: bridge_token.clone(),
+                bridge_port: bridge_port.clone(),
                 local_lyrics: local_lyrics.clone(),
+                local_lyrics_gen: local_lyrics_gen.clone(),
                 resource_usage: resource_usage.clone(),
                 weather: weather.clone(),
                 logs: logs.clone(),
                 tray_handles: tray_handles.clone(),
+                revoke_tx: revoke_tx.clone(),
                 broadcast_tx: broadcast_tx.clone(),
                 media_cmd_tx: media_cmd_tx.clone(),
                 audio_cmd_tx: audio_cmd_tx.clone(),
@@ -3343,10 +4085,11 @@ fn main() {
                 _mdns: mdns_daemon,
             });
 
-            // 0. Face Studio local loopback bridge (127.0.0.1:9444, session-token authenticated)
+            // 0. Face Studio local loopback bridge (127.0.0.1:0, session-token authenticated)
             spawn_face_studio_bridge(
                 app_handle.clone(),
                 bridge_token.clone(),
+                bridge_port.clone(),
                 broadcast_tx.clone(),
                 logs.clone(),
             );
@@ -3358,6 +4101,7 @@ fn main() {
                 let set_bcast = settings.clone();
                 let notify_c = notify_ui.clone();
                 let lyr_c = local_lyrics.clone();
+                let lyr_gen_c = local_lyrics_gen.clone();
                 tauri::async_runtime::spawn(async move {
                     while let Some(msg) = event_rx.recv().await {
                         let is_private_media = matches!(
@@ -3391,8 +4135,9 @@ fn main() {
                         if let Some((id, title, artist)) = track_for_local_lyrics {
                             if !title.trim().is_empty() {
                                 spawn_local_lyrics_lookup(
-                                    (id, title, artist), lyr_c.clone(), snap_bcast.clone(),
-                                    set_bcast.clone(), bcast_clone.clone(), notify_c.clone(),
+                                    (id, title, artist), lyr_c.clone(), lyr_gen_c.clone(),
+                                    snap_bcast.clone(), set_bcast.clone(), bcast_clone.clone(),
+                                    notify_c.clone(),
                                 );
                             }
                         }
@@ -3434,9 +4179,13 @@ fn main() {
             // 3. TLS WebSocket Server
             {
                 let sec_srv = security.clone();
+                let pend_srv = pending_pair_approvals.clone();
                 let snap_srv = snapshot.clone();
                 let conn_srv = connected.clone();
                 let pause_srv = sharing_paused.clone();
+                let share_srv = share_song_info.clone();
+                let revoke_tx_srv = revoke_tx.clone();
+                let revoke_rx_srv = revoke_rx.clone();
                 let set_dock = settings.clone();
                 let pause_dock = sharing_paused.clone();
                 let media_dock = media_cmd_tx.clone();
@@ -3444,22 +4193,31 @@ fn main() {
                 let logs_dock = logs.clone();
                 let app_dock = app_handle.clone();
                 let notify_c = notify_ui.clone();
-
-                let has_client_evt = has_client.clone();
-                let wake_evt = client_wake.clone();
-                let on_clients_changed: Arc<dyn Fn(Option<bool>) + Send + Sync> =
-                    Arc::new(move |dock_evt| {
-                        if let Some(is_connect) = dock_evt {
-                            has_client_evt.store(is_connect, Ordering::Relaxed);
-                            if is_connect {
-                                wake_evt.notify_waiters();
-                            }
-                            let cur = set_dock.read().map(|g| g.clone()).unwrap_or_default();
-                            if is_connect {
-                                pause_dock.store(false, Ordering::Relaxed);
-                                push_log(&logs_dock, "info", "Phone connected");
+                let conn_evt = connected.clone();
+                let active_tx_evt = client_active_tx.clone();
+                let prev_had_clients = Arc::new(AtomicBool::new(false));
+                let on_clients_changed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    let conn_inner = conn_evt.clone();
+                    let active_tx_inner = active_tx_evt.clone();
+                    let prev_inner = prev_had_clients.clone();
+                    let set_inner = set_dock.clone();
+                    let pause_inner = pause_dock.clone();
+                    let media_inner = media_dock.clone();
+                    let audio_inner = audio_dock.clone();
+                    let logs_inner = logs_dock.clone();
+                    let app_inner = app_dock.clone();
+                    let notify_inner = notify_c.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let has_now = !conn_inner.read().await.is_empty();
+                        let had_before = prev_inner.swap(has_now, Ordering::SeqCst);
+                        let _ = active_tx_inner.send(has_now);
+                        if has_now != had_before {
+                            let cur = set_inner.read().map(|g| g.clone()).unwrap_or_default();
+                            if has_now {
+                                pause_inner.store(false, Ordering::Relaxed);
+                                push_log(&logs_inner, "info", "Phone connected");
                                 if cur.notify_connected {
-                                    let _ = app_dock.emit("solenne://toast", "Phone connected");
+                                    let _ = app_inner.emit("solenne://toast", "Phone connected");
                                 }
                                 match cur.on_connect_action.as_str() {
                                     "profile_music" | "profile_study" | "profile_gaming" => {
@@ -3468,36 +4226,37 @@ fn main() {
                                             "profile_gaming" => "Gaming",
                                             _ => "Music",
                                         };
-                                        if let Ok(mut g) = set_dock.write() {
+                                        if let Ok(mut g) = set_inner.write() {
                                             g.active_profile = prof.into();
                                             g.save();
                                         }
                                     }
-                                    "vol_50" => { let _ = audio_dock.send(AudioCommand::SetMaster(50)); }
-                                    "vol_75" => { let _ = audio_dock.send(AudioCommand::SetMaster(75)); }
-                                    "unmute_audio" => { let _ = audio_dock.send(AudioCommand::ToggleMute); }
+                                    "vol_50" => { let _ = audio_inner.try_send(AudioCommand::SetMaster(50)); }
+                                    "vol_75" => { let _ = audio_inner.try_send(AudioCommand::SetMaster(75)); }
+                                    "unmute_audio" => { let _ = audio_inner.try_send(AudioCommand::SetMute(false)); }
                                     _ => {}
                                 }
                             } else {
-                                push_log(&logs_dock, "info", "Phone disconnected");
+                                push_log(&logs_inner, "info", "Phone disconnected");
                                 if cur.notify_disconnected {
-                                    let _ = app_dock.emit("solenne://toast", "Phone disconnected");
+                                    let _ = app_inner.emit("solenne://toast", "Phone disconnected");
                                 }
                                 match cur.on_disconnect_action.as_str() {
-                                    "pause_media" => { let _ = media_dock.send(MediaCommand::PlayPause); }
-                                    "mute_audio" => { let _ = audio_dock.send(AudioCommand::ToggleMute); }
-                                    "mute_mic" => { let _ = audio_dock.send(AudioCommand::ToggleMicMute); }
+                                    "pause_media" => { let _ = media_inner.try_send(MediaCommand::Pause); }
+                                    "mute_audio" => { let _ = audio_inner.try_send(AudioCommand::SetMute(true)); }
+                                    "mute_mic" => { let _ = audio_inner.try_send(AudioCommand::SetMicMute(true)); }
                                     "pause_and_mute" => {
-                                        let _ = media_dock.send(MediaCommand::PlayPause);
-                                        let _ = audio_dock.send(AudioCommand::ToggleMute);
+                                        let _ = media_inner.try_send(MediaCommand::Pause);
+                                        let _ = audio_inner.try_send(AudioCommand::SetMute(true));
                                     }
                                     "lock_pc" => lock_windows_workstation(),
                                     _ => {}
                                 }
                             }
                         }
-                        notify_c();
+                        notify_inner();
                     });
+                });
 
                 let logs_srv_err = logs.clone();
                 let srv_err_slot = runtime_status.server_error.clone();
@@ -3505,7 +4264,8 @@ fn main() {
                 let notify_srv_err = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = run_ws_server(
-                        tls_config, sec_srv, snap_srv, conn_srv, pause_srv, on_clients_changed,
+                        tls_config, sec_srv, pend_srv, snap_srv, conn_srv, pause_srv, share_srv,
+                        revoke_tx_srv, revoke_rx_srv, on_clients_changed,
                         broadcast_tx, media_cmd_tx, audio_cmd_tx, deck_cmd_tx,
                     )
                     .await
@@ -3533,6 +4293,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_ui_state,
             generate_pair_code,
+            approve_pairing,
+            reject_pairing,
+            approve_deck_action,
+            reject_deck_action,
             rename_device,
             revoke_device,
             toggle_sharing_paused,
@@ -3617,7 +4381,7 @@ mod tests {
         let srv = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let cb: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-            handle_bridge_connection(stream, &token, |_| 0, cb).await;
+            handle_bridge_connection(stream, &token, 0, |_| Ok(0), cb).await;
         });
 
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
@@ -3626,6 +4390,55 @@ mod tests {
         let _ = client.read_to_end(&mut resp).await;
         let _ = srv.await;
         String::from_utf8_lossy(&resp).to_string()
+    }
+
+    #[tokio::test]
+    async fn bridge_rejects_invalid_host_header() {
+        let tok = "a".repeat(64);
+        let req = format!(
+            "GET /api/custom-faces HTTP/1.1\r\nHost: evil.example:9444\r\nX-Solenne-Token: {tok}\r\n\r\n"
+        );
+        let r = send_raw_bridge_request(req.as_bytes()).await;
+        assert!(r.starts_with("HTTP/1.1 421 Misdirected Request"), "got: {r}");
+    }
+
+    #[test]
+    fn updater_enforces_ed25519_and_no_downgrade_and_https_redirects() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        // Downgrade / equal version rejected
+        assert!(validate_update_version_upgrade("1.2.3", "1.2.3").is_err());
+        assert!(validate_update_version_upgrade("1.2.3", "1.2.2").is_err());
+        assert!(validate_update_version_upgrade("1.2.3", "1.2.4").is_ok());
+
+        // Redirect allowlist strictly HTTPS GitHub / official release CDN (no query/userinfo confusion)
+        assert!(is_allowed_update_redirect_url("https://objects.githubusercontent.com/a/b.exe"));
+        assert!(is_allowed_update_redirect_url("https://release-assets.githubusercontent.com/a/b.exe"));
+        assert!(!is_allowed_update_redirect_url("http://objects.githubusercontent.com/a/b.exe"));
+        assert!(!is_allowed_update_redirect_url("https://evil.example/a/b.exe"));
+        assert!(!is_allowed_update_redirect_url("https://evil.example?.githubusercontent.com/b.exe"));
+        assert!(!is_allowed_update_redirect_url("https://github.com@evil.example/b.exe"));
+        assert!(!is_allowed_update_redirect_url("https://other.githubusercontent.com/b.exe"));
+        assert!(!is_allowed_update_redirect_url("https://github.com/a/../b.exe"));
+        assert!(!is_allowed_update_redirect_url("https://github.com/a/%2e%2e/b.exe"));
+        assert!(validate_update_version_upgrade("1.0.1-alpha", "1.0.1").is_ok());
+        assert_eq!(
+            extract_release_tag_from_url("https://github.com/omkarnub/Solenne/releases/download/v1.2.4/setup.exe"),
+            Some("v1.2.4")
+        );
+
+        // Ed25519 signature verification round-trip & tamper rejection
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pk_hex = hex::encode(kp.public_key().as_ref());
+        let msg = b"deadbeef *Solenne_2.0.0_x64-setup.exe\n";
+        let sig_hex = hex::encode(kp.sign(msg).as_ref());
+
+        assert!(verify_ed25519_signature(msg, &sig_hex, &pk_hex).is_ok());
+        assert!(verify_ed25519_signature(b"tampered", &sig_hex, &pk_hex).is_err());
+        assert!(verify_ed25519_signature(msg, "00", &pk_hex).is_err());
     }
 
     #[tokio::test]

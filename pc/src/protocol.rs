@@ -2,7 +2,8 @@ use crate::pc_settings::DeckProfile;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
+const MAX_EXTRACT_DEPTH: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AppAudioSession {
@@ -21,8 +22,12 @@ pub struct DriveInfo {
     pub total_gb: f32,
 }
 
-fn default_brightness() -> u8 { 75 }
-fn default_backend() -> String { "DDC/CI".to_string() }
+fn default_brightness() -> u8 {
+    75
+}
+fn default_backend() -> String {
+    "DDC/CI".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MonitorInfo {
@@ -84,12 +89,31 @@ pub enum ServerMessage {
         version: u32,
         server_name: String,
         cert_fp: String,
+        #[serde(default)]
+        server_nonce: String,
+    },
+    PairPending {
+        sas: String,
+        message: String,
     },
     PairOk {
         token: String,
+        #[serde(default)]
+        device_id: String,
+        #[serde(default)]
+        expires_at_ms: i64,
+    },
+    TokenRotated {
+        token: String,
+        device_id: String,
+        expires_at_ms: i64,
     },
     Ack {
         ref_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_ms: Option<i64>,
     },
     Error {
         code: String,
@@ -268,6 +292,9 @@ pub enum ServerMessage {
     FacesDeckSync {
         faces_json: String,
     },
+    /// Lightweight broadcast notifying connected clients to stream the updated deck from disk.
+    #[serde(skip_serializing)]
+    FacesDeckUpdated,
     Pong {
         client_ts_ms: i64,
         server_ts_ms: i64,
@@ -281,9 +308,14 @@ pub enum ClientMessage {
         token: String,
     },
     PairVerify {
+        #[serde(default)]
         code: String,
+        #[serde(default)]
+        pair_secret: String,
         #[serde(default = "default_device_name")]
         device_name: String,
+        #[serde(default)]
+        client_nonce: String,
     },
     Ping {
         client_ts_ms: i64,
@@ -304,18 +336,40 @@ fn default_device_name() -> String {
     "Android".to_string()
 }
 
+/// Splits a UTF-8 string into chunks of at most `max_bytes`, never splitting a multibyte character.
+pub fn split_utf8_chunks(s: &str, max_bytes: usize) -> Vec<&str> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let step = max_bytes.max(4);
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    while start < s.len() {
+        let mut end = (start + step).min(s.len());
+        while end > start && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == start {
+            // Advance by one full character if max_bytes was smaller than a single scalar value.
+            let ch_len = s[start..].chars().next().map(char::len_utf8).unwrap_or(1);
+            end = (start + ch_len).min(s.len());
+        }
+        chunks.push(&s[start..end]);
+        start = end;
+    }
+    chunks
+}
+
 /// Split large inline media fields (> 32 KiB) in `faces_json` into hash-addressed
-/// `FacesDeckAssetChunk` messages (48 KiB each) followed by a compact `FacesDeckSync`.
-/// Small decks without large media produce a single `FacesDeckSync` message unchanged.
+/// `FacesDeckAssetChunk` messages (48 KiB UTF-8 safe each) followed by a compact `FacesDeckSync`.
+/// Uses full 256-bit (64-hex) SHA-256 hashes and enforces a max JSON nesting depth.
 pub fn build_faces_deck_messages(faces_json: &str) -> Vec<ServerMessage> {
     use sha2::{Digest, Sha256};
     const INLINE_THRESHOLD: usize = 32 * 1024;
     const CHUNK_SIZE: usize = 48 * 1024;
 
     let Ok(mut val) = serde_json::from_str::<Value>(faces_json) else {
-        return vec![ServerMessage::FacesDeckSync {
-            faces_json: faces_json.to_string(),
-        }];
+        return Vec::new();
     };
 
     // Strip unused gallery thumbnails so the phone never downloads/hydrates megabytes of base64 PNGs.
@@ -334,15 +388,19 @@ pub fn build_faces_deck_messages(faces_json: &str) -> Vec<ServerMessage> {
     fn hash_payload(s: &str) -> String {
         let mut hasher = Sha256::new();
         hasher.update(s.as_bytes());
-        hex::encode(&hasher.finalize()[..16])
+        hex::encode(hasher.finalize())
     }
 
     fn extract_large_strings(
         v: &mut Value,
+        depth: usize,
         threshold: usize,
         seen: &mut std::collections::HashSet<String>,
         out: &mut Vec<(String, String)>,
     ) {
+        if depth > MAX_EXTRACT_DEPTH {
+            return;
+        }
         match v {
             Value::Object(map) => {
                 for key in ["dataUrl", "thumbnailDataUrl", "thumbnailLandscapeDataUrl"] {
@@ -373,44 +431,42 @@ pub fn build_faces_deck_messages(faces_json: &str) -> Vec<ServerMessage> {
                 }
                 for (_, child) in map.iter_mut() {
                     if matches!(child, Value::Object(_) | Value::Array(_)) {
-                        extract_large_strings(child, threshold, seen, out);
+                        extract_large_strings(child, depth + 1, threshold, seen, out);
                     }
                 }
             }
             Value::Array(arr) => {
                 for child in arr.iter_mut() {
-                    extract_large_strings(child, threshold, seen, out);
+                    extract_large_strings(child, depth + 1, threshold, seen, out);
                 }
             }
             _ => {}
         }
     }
 
-    extract_large_strings(&mut val, INLINE_THRESHOLD, &mut seen_hashes, &mut extracted);
+    extract_large_strings(&mut val, 0, INLINE_THRESHOLD, &mut seen_hashes, &mut extracted);
 
+    let compact_json = serde_json::to_string(&val).unwrap_or_default();
     if extracted.is_empty() {
         return vec![ServerMessage::FacesDeckSync {
-            faces_json: faces_json.to_string(),
+            faces_json: compact_json,
         }];
     }
 
     let mut msgs = Vec::new();
     for (asset_hash, payload) in extracted {
-        let bytes = payload.as_bytes();
-        let total_chunks = bytes.len().div_ceil(CHUNK_SIZE);
-        for (idx, chunk) in bytes.chunks(CHUNK_SIZE).enumerate() {
-            if let Ok(chunk_str) = std::str::from_utf8(chunk) {
-                msgs.push(ServerMessage::FacesDeckAssetChunk {
-                    asset_hash: asset_hash.clone(),
-                    chunk_index: idx,
-                    total_chunks,
-                    data: chunk_str.to_string(),
-                });
-            }
+        let chunks = split_utf8_chunks(&payload, CHUNK_SIZE);
+        let total_chunks = chunks.len();
+        for (idx, chunk_str) in chunks.into_iter().enumerate() {
+            msgs.push(ServerMessage::FacesDeckAssetChunk {
+                asset_hash: asset_hash.clone(),
+                chunk_index: idx,
+                total_chunks,
+                data: chunk_str.to_string(),
+            });
         }
     }
 
-    let compact_json = serde_json::to_string(&val).unwrap_or_else(|_| faces_json.to_string());
     msgs.push(ServerMessage::FacesDeckSync {
         faces_json: compact_json,
     });
@@ -450,22 +506,73 @@ mod tests {
     }
 
     #[test]
-    fn chunks_large_faces_deck_media_by_hash() {
-        let big = "A".repeat(70_000);
+    fn chunks_large_faces_deck_media_by_full_sha256_and_preserves_utf8() {
+        // Place a 4-byte emoji right across the 48 KiB byte boundary.
+        let prefix = "A".repeat(48 * 1024 - 1);
+        let big = format!("{prefix}🌙{}", "B".repeat(5000));
         let deck = serde_json::json!([{
             "id": "f1",
-            "name": "Big Face",
+            "name": "UTF8 Face",
+            "thumbnailDataUrl": "data:image/png;base64,tiny",
             "background": { "dataUrl": big }
         }])
         .to_string();
         let msgs = build_faces_deck_messages(&deck);
-        assert!(msgs.len() >= 3, "expected chunks + sync, got {}", msgs.len());
+        let chunks: Vec<&str> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                ServerMessage::FacesDeckAssetChunk { data, asset_hash, .. } => {
+                    assert_eq!(asset_hash.len(), 64, "hash must be full 64-hex SHA-256");
+                    Some(data.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        let total_expected = match &msgs[0] {
+            ServerMessage::FacesDeckAssetChunk { total_chunks, .. } => *total_chunks,
+            _ => panic!("expected chunk first"),
+        };
+        assert_eq!(chunks.len(), total_expected, "no chunk may be dropped");
+        assert_eq!(chunks.concat(), big, "reassembled UTF-8 payload must match exactly");
         match msgs.last().unwrap() {
             ServerMessage::FacesDeckSync { faces_json } => {
                 assert!(faces_json.contains("asset_ref:"));
-                assert!(faces_json.len() < 1024);
+                assert!(!faces_json.contains("thumbnailDataUrl"));
             }
             other => panic!("expected FacesDeckSync last, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn small_deck_still_strips_thumbnails() {
+        let deck = serde_json::json!([{
+            "id": "f1",
+            "name": "Small Face",
+            "thumbnailDataUrl": "data:image/png;base64,tiny",
+            "thumbnailLandscapeDataUrl": "data:image/png;base64,tiny2"
+        }])
+        .to_string();
+        let msgs = build_faces_deck_messages(&deck);
+        assert_eq!(msgs.len(), 1);
+        match &msgs[0] {
+            ServerMessage::FacesDeckSync { faces_json } => {
+                assert!(!faces_json.contains("thumbnailDataUrl"));
+                assert!(!faces_json.contains("thumbnailLandscapeDataUrl"));
+            }
+            other => panic!("expected FacesDeckSync, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deeply_nested_faces_json_does_not_stack_overflow() {
+        let mut s = String::new();
+        for _ in 0..80 {
+            s.push_str(r#"{"a":"#);
+        }
+        s.push('1');
+        for _ in 0..80 {
+            s.push('}');
+        }
+        let _ = build_faces_deck_messages(&s);
     }
 }

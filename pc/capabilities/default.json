@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Solenne PC main and on-demand Face Studio windows",
-  "windows": ["main", "face-studio"],
+  "description": "Default capability scoped strictly to the Solenne PC main window",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

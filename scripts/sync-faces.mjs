@@ -23,11 +23,21 @@ function sha256(filePath) {
 
 function listFiles(dir, base = dir) {
   if (!fs.existsSync(dir)) return [];
+  const stat = fs.lstatSync(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return [];
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      console.warn(`[sync-faces] Skipping symlink: ${full}`);
+      continue;
+    }
+    if (fs.lstatSync(full).isSymbolicLink()) {
+      console.warn(`[sync-faces] Skipping symlink: ${full}`);
+      continue;
+    }
     if (entry.isDirectory()) out.push(...listFiles(full, base));
-    else out.push(path.relative(base, full).replace(/\\/g, "/"));
+    else if (entry.isFile()) out.push(path.relative(base, full).replace(/\\/g, "/"));
   }
   return out.sort();
 }
@@ -44,7 +54,10 @@ function buildManifest(target) {
   }
   const extraFiles = target === "pc" ? PC_FILES : ANDROID_FILES;
   for (const f of extraFiles) {
-    if (fs.existsSync(path.join(CORE, f))) entries.push(f);
+    const full = path.join(CORE, f);
+    if (fs.existsSync(full) && !fs.lstatSync(full).isSymbolicLink()) {
+      entries.push(f);
+    }
   }
   return entries.sort();
 }
@@ -57,6 +70,18 @@ function syncOrCheck(target, outRoot) {
   for (const rel of manifest) {
     const src = path.join(CORE, rel);
     const dst = path.join(outRoot, rel);
+    if (fs.lstatSync(src).isSymbolicLink()) {
+      console.warn(`[sync-faces] Skipping symlink source: ${src}`);
+      continue;
+    }
+    if (fs.existsSync(dst) && fs.lstatSync(dst).isSymbolicLink()) {
+      diffs.push({ kind: "symlink", rel });
+      if (!checkOnly) {
+        fs.unlinkSync(dst);
+        fs.copyFileSync(src, dst);
+      }
+      continue;
+    }
     if (!fs.existsSync(dst)) {
       diffs.push({ kind: "missing", rel });
       if (!checkOnly) {

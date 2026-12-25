@@ -1,13 +1,15 @@
 ﻿# Solenne PC v1.0.0 — All-in-One NSIS Installer Builder
-# Bundles Solenne PC + standalone Face Studio + minimal ADB into a single Windows installer.
+# Bundles Solenne PC + standalone Face Studio (with OFL fonts only) + verified minimal ADB.
 $ErrorActionPreference = "Stop"
 
 $PcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = Split-Path -Parent $PcDir
 $FaceStudioDir = Join-Path $RootDir "face-studio"
+$FacesCoreFonts = Join-Path $RootDir "faces-core\fonts"
 $BundleDir = Join-Path $PcDir "bundle-resources"
 $FsOutDir = Join-Path $BundleDir "face-studio"
 $AdbOutDir = Join-Path $BundleDir "adb"
+$PinnedTauriCli = "@tauri-apps/cli@2.10.0"
 
 Write-Host "[1/4] Building standalone Face Studio (--release)..." -ForegroundColor Cyan
 Push-Location $FaceStudioDir
@@ -23,10 +25,25 @@ Copy-Item -Force (Join-Path $FaceStudioDir "target\release\solenne-face-studio.e
 $FsAssetsSrc = Join-Path $FaceStudioDir "assets"
 $FsAssetsDst = Join-Path $FsOutDir "assets"
 if (Test-Path $FsAssetsDst) { Remove-Item -Recurse -Force $FsAssetsDst }
-Copy-Item -Recurse -Force $FsAssetsSrc $FsAssetsDst
-Write-Host "      Bundled Face Studio + assets." -ForegroundColor Green
+New-Item -ItemType Directory -Force -Path $FsAssetsDst | Out-Null
 
-Write-Host "[2/4] Staging minimal ADB (for zero-setup Wired USB)..." -ForegroundColor Cyan
+# Stage Face Studio assets WITHOUT proprietary local fonts; source fonts strictly from faces-core/fonts/
+Get-ChildItem -Path $FsAssetsSrc -Force | Where-Object { $_.Name -ne "fonts" } | ForEach-Object {
+    Copy-Item -Recurse -Force $_.FullName (Join-Path $FsAssetsDst $_.Name)
+}
+if (Test-Path $FacesCoreFonts) {
+    $DstFonts = Join-Path $FsAssetsDst "fonts"
+    Copy-Item -Recurse -Force $FacesCoreFonts $DstFonts
+    $BlockedFonts = Get-ChildItem -Recurse -File -Path $DstFonts | Where-Object {
+        $_.Name -match '^(SF-Pro|GoogleSansFlex)'
+    }
+    if ($BlockedFonts) {
+        throw "Blocked proprietary font(s) found during staging: $($BlockedFonts.Name -join ', ')"
+    }
+}
+Write-Host "      Bundled Face Studio + assets (OFL fonts only)." -ForegroundColor Green
+
+Write-Host "[2/4] Staging verified minimal ADB (for zero-setup Wired USB)..." -ForegroundColor Cyan
 $AdbCandidates = @(
     (Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"),
     "C:\platform-tools\adb.exe"
@@ -37,14 +54,30 @@ if ($WhereAdb) { $AdbCandidates += $WhereAdb.Source }
 $AdbExe = $AdbCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if ($AdbExe) {
     $AdbDir = Split-Path -Parent $AdbExe
-    New-Item -ItemType Directory -Force -Path $AdbOutDir | Out-Null
+    $Verified = $true
     foreach ($f in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
         $src = Join-Path $AdbDir $f
         if (Test-Path $src) {
-            Copy-Item -Force $src (Join-Path $AdbOutDir $f)
+            $sig = Get-AuthenticodeSignature -FilePath $src
+            if ($sig.Status -ne "Valid" -or ($sig.SignerCertificate.Subject -notmatch "CN=Google LLC")) {
+                Write-Warning "Skipping unverified ADB binary ($f): Status=$($sig.Status)"
+                $Verified = $false
+                break
+            }
         }
     }
-    Write-Host "      Bundled ADB from $AdbDir" -ForegroundColor Green
+    if ($Verified) {
+        New-Item -ItemType Directory -Force -Path $AdbOutDir | Out-Null
+        foreach ($f in @("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")) {
+            $src = Join-Path $AdbDir $f
+            if (Test-Path $src) {
+                Copy-Item -Force $src (Join-Path $AdbOutDir $f)
+            }
+        }
+        Write-Host "      Bundled Google-signed ADB from $AdbDir" -ForegroundColor Green
+    } else {
+        Write-Warning "No verified Google-signed ADB staged — Wired USB will use system Platform Tools if installed."
+    }
 } else {
     Write-Warning "adb.exe not found on this PC — Wired USB will still work if Android Platform Tools are installed."
 }
@@ -65,8 +98,8 @@ try {
 if ($HasCargoTauri) {
     cargo tauri build
 } else {
-    Write-Host "      cargo-tauri not found; using npx @tauri-apps/cli@2 build..." -ForegroundColor Yellow
-    npx --yes @tauri-apps/cli@2 build
+    Write-Host "      cargo-tauri not found; using pinned npx $PinnedTauriCli build..." -ForegroundColor Yellow
+    npx --yes $PinnedTauriCli build
 }
 $BuildExit = $LASTEXITCODE
 Pop-Location
@@ -92,3 +125,4 @@ foreach ($inst in $Installers) {
     Write-Host "  -> $($inst.FullName)" -ForegroundColor White
 }
 Write-Host "  -> $ChecksumsPath" -ForegroundColor White
+Write-Host "NOTE: Sign SHA256SUMS.txt with your Ed25519 release key (SHA256SUMS.txt.sig) before publishing!" -ForegroundColor Yellow

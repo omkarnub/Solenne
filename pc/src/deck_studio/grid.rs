@@ -35,7 +35,12 @@ pub fn can_place(
     rs: i32,
     ignore_id: Option<&str>,
 ) -> bool {
-    if col < 0 || row < 0 || cs < 1 || rs < 1 || col + cs > GRID_COLS || row + rs > GRID_ROWS {
+    if col < 0 || row < 0 || cs < 1 || rs < 1 {
+        return false;
+    }
+    let Some(col_end) = col.checked_add(cs) else { return false; };
+    let Some(row_end) = row.checked_add(rs) else { return false; };
+    if col_end > GRID_COLS || row_end > GRID_ROWS {
         return false;
     }
     for b in buttons {
@@ -48,8 +53,10 @@ pub fn can_place(
             continue;
         }
         let (bcs, brs) = parse_size(&b.size);
-        let ox = col < b.col + bcs && col + cs > b.col;
-        let oy = row < b.row + brs && row + rs > b.row;
+        let Some(bcol_end) = b.col.checked_add(bcs) else { continue; };
+        let Some(brow_end) = b.row.checked_add(brs) else { continue; };
+        let ox = col < bcol_end && col_end > b.col;
+        let oy = row < brow_end && row_end > b.row;
         if ox && oy {
             return false;
         }
@@ -103,10 +110,10 @@ pub fn normalize_page(page: &mut DeckPage) {
     let upgrade_from_4 = page.grid_cols == 0 || page.grid_cols == 4;
     if upgrade_from_4 {
         for btn in page.buttons.iter_mut() {
-            if btn.col >= 0 {
+            if btn.col >= 0 && btn.col < GRID_COLS {
                 let (cs, rs) = parse_size(&btn.size);
-                btn.col *= 2;
-                btn.size = format_size(cs * 2, rs);
+                btn.col = btn.col.saturating_mul(2);
+                btn.size = format_size(cs.saturating_mul(2), rs);
             }
         }
         page.grid_cols = GRID_COLS as u8;

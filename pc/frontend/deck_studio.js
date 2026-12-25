@@ -1,10 +1,12 @@
 (() => {
   "use strict";
 
-  const invoke =
-    window.__TAURI__?.core?.invoke ||
-    window.__TAURI_INTERNALS__?.invoke ||
-    null;
+  const invoke = window.__TAURI__?.core?.invoke || null;
+
+  function isSafeImageDataUrl(url) {
+    if (typeof url !== "string" || !url) return false;
+    return /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/.test(url.trim());
+  }
 
   const COLS = 8;
   const ROWS = 3;
@@ -468,7 +470,7 @@
         `;
       } else {
         if (cs > rs) el.classList.add("wide-btn");
-        const iconMarkup = btn.icon_data_url
+        const iconMarkup = isSafeImageDataUrl(btn.icon_data_url)
           ? `<img src="${escapeHtml(btn.icon_data_url)}" alt="" />`
           : svgIcon(btn.icon);
         const sub =

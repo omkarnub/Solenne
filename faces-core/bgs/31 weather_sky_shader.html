@@ -405,6 +405,7 @@ function WeatherSkyShader({ hour = 14, weather = "clear", speed = 1 }) {
 
   // Accept live weather & time pushed from Solenne PC/Android app
   window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
     const d = ev.data;
     if (!d || typeof d !== 'object') return;
     if (d.type === 'solenne:weather' || d.type === 'sfm:weather') {

@@ -7,6 +7,12 @@ fn main() {
         Ok(s) if s.success() => {}
         Ok(s) => panic!("Failed to run `node ../scripts/sync-faces.mjs` (exit: {s})."),
         Err(e) => {
+            let is_release = std::env::var("PROFILE").is_ok_and(|p| p == "release");
+            if is_release {
+                panic!(
+                    "Release builds require Node.js to sync generated Faces assets from faces-core/ ({e})."
+                );
+            }
             println!(
                 "cargo:warning=Could not run `node ../scripts/sync-faces.mjs` ({e}). Install Node.js to sync generated Faces assets from faces-core/."
             );
