@@ -4,11 +4,62 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_os);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    atomic_write_bytes(path, json.as_bytes())
+}
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct TokenStore {
@@ -233,8 +284,8 @@ impl SecurityState {
             tokens: self.tokens.clone(),
             last_connected: self.last_connected.clone(),
         };
-        if let Ok(json) = serde_json::to_string_pretty(&store) {
-            let _ = fs::write(self.data_dir.join("tokens.json"), json);
+        if let Err(e) = atomic_write_json(&self.data_dir.join("tokens.json"), &store) {
+            eprintln!("[Security] Failed to atomically save tokens.json: {e}");
         }
     }
 }
@@ -243,5 +294,48 @@ pub fn is_private_or_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => v6.is_loopback() || v6.is_unicast_link_local(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_json_creates_overwrites_and_cleans_tmp() {
+        let dir = std::env::temp_dir().join(format!(
+            "solenne_atomic_test_{}_{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let target = dir.join("tokens.json");
+        let tmp = dir.join("tokens.json.tmp");
+
+        let mut store1 = TokenStore::default();
+        store1.tokens.insert("tok1".into(), "Pixel".into());
+        atomic_write_json(&target, &store1).expect("initial write succeeds");
+        assert!(target.exists());
+        assert!(!tmp.exists(), "temp file must be moved away");
+        let read1: TokenStore =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(read1.tokens.get("tok1").map(String::as_str), Some("Pixel"));
+
+        let mut store2 = TokenStore::default();
+        store2.tokens.insert("tok2".into(), "Galaxy".into());
+        atomic_write_json(&target, &store2).expect("overwrite succeeds");
+        assert!(!tmp.exists(), "temp file must be moved away after overwrite");
+        let read2: TokenStore =
+            serde_json::from_str(&fs::read_to_string(&target).unwrap()).unwrap();
+        assert!(!read2.tokens.contains_key("tok1"));
+        assert_eq!(read2.tokens.get("tok2").map(String::as_str), Some("Galaxy"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn constant_time_eq_checks_exact_match() {
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!constant_time_eq(b"abc", b"abcdef"));
     }
 }

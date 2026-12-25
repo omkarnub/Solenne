@@ -856,23 +856,33 @@ pub fn send_numpad_key(key: &str) -> bool {
 // 2-WAY CLIPBOARD SYNC
 // =========================================================================
 
+const CF_UNICODETEXT: u32 = 13;
+const GMEM_MOVEABLE: u32 = 0x0002;
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetClipboardSequenceNumber() -> u32;
+    fn OpenClipboard(hwnd_new_owner: *mut core::ffi::c_void) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn GetClipboardData(u_format: u32) -> *mut core::ffi::c_void;
+    fn SetClipboardData(
+        u_format: u32,
+        h_mem: *mut core::ffi::c_void,
+    ) -> *mut core::ffi::c_void;
+    fn CloseClipboard() -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut core::ffi::c_void;
+    fn GlobalLock(h_mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    fn GlobalUnlock(h_mem: *mut core::ffi::c_void) -> i32;
+    fn GlobalSize(h_mem: *mut core::ffi::c_void) -> usize;
+    fn GlobalFree(h_mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+}
+
 pub fn read_pc_clipboard_text() -> Option<String> {
     use std::sync::atomic::{AtomicU32, Ordering};
-    const CF_UNICODETEXT: u32 = 13;
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetClipboardSequenceNumber() -> u32;
-        fn OpenClipboard(hwnd_new_owner: *mut core::ffi::c_void) -> i32;
-        fn CloseClipboard() -> i32;
-        fn GetClipboardData(u_format: u32) -> *mut core::ffi::c_void;
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GlobalLock(hmem: *mut core::ffi::c_void) -> *const u16;
-        fn GlobalUnlock(hmem: *mut core::ffi::c_void) -> i32;
-        fn GlobalSize(hmem: *mut core::ffi::c_void) -> usize;
-    }
 
     static LAST_CLIP_SEQ: AtomicU32 = AtomicU32::new(0);
     let seq = unsafe { GetClipboardSequenceNumber() };
@@ -886,7 +896,7 @@ pub fn read_pc_clipboard_text() -> Option<String> {
         }
         let handle = GetClipboardData(CF_UNICODETEXT);
         let result = if !handle.is_null() {
-            let ptr = GlobalLock(handle);
+            let ptr = GlobalLock(handle) as *const u16;
             let max_u16 = (GlobalSize(handle) / 2).min(4096);
             let text = if !ptr.is_null() && max_u16 > 0 {
                 let slice = std::slice::from_raw_parts(ptr, max_u16);
@@ -919,12 +929,39 @@ pub fn set_pc_clipboard_text(text: &str) {
     if clean.is_empty() {
         return;
     }
-    let escaped = clean.replace('\'', "''");
-    let cmd = format!("Set-Clipboard -Value '{escaped}'");
-    let _ = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &cmd])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn();
+
+    let wide: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
+    let Some(byte_len) = wide.len().checked_mul(std::mem::size_of::<u16>()) else {
+        return;
+    };
+
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return;
+        }
+        if EmptyClipboard() == 0 {
+            let _ = CloseClipboard();
+            return;
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if hmem.is_null() {
+            let _ = CloseClipboard();
+            return;
+        }
+        let dst = GlobalLock(hmem) as *mut u16;
+        if dst.is_null() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        let _ = GlobalUnlock(hmem);
+        // On success, the system takes ownership of hmem; only free on failure.
+        if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+            let _ = GlobalFree(hmem);
+        }
+        let _ = CloseClipboard();
+    }
 }
 
 pub fn push_clipboard_history(history: &mut Vec<ClipboardEntry>, text: String) -> bool {

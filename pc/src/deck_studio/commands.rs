@@ -160,8 +160,9 @@ pub async fn deck_test_tile(
         confirmed.unwrap_or(false),
         false,
         &cur,
-        &state.audio_cmd_tx,
-    );
+        state.audio_cmd_tx.clone(),
+    )
+    .await;
     match res {
         Ok(msg) => {
             push_log(&state.logs, "info", msg.clone());

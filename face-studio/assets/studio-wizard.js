@@ -14,6 +14,14 @@
   const STORAGE_KEY = "solenne_wz_library_v1";
   const PC_BRIDGE = "http://127.0.0.1:9444";
 
+  function bridgeHeaders(extra = {}) {
+    const h = Object.assign({}, extra);
+    if (window.__SOLENNE_BRIDGE_TOKEN__) {
+      h["X-Solenne-Token"] = window.__SOLENNE_BRIDGE_TOKEN__;
+    }
+    return h;
+  }
+
   let step = 0;
   let orient = "landscape";
   let lastBgKey = "";
@@ -461,7 +469,9 @@
       } catch (_) {}
     }
     try {
-      const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces`, {}, 3500);
+      const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces`, {
+        headers: bridgeHeaders()
+      }, 3500);
       if (res.ok) {
         const parsed = await res.json();
         if (Array.isArray(parsed)) return parsed;
@@ -480,7 +490,7 @@
     try {
       const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces`, {
         method: "POST",
-        headers: { "Content-Type": "text/plain;charset=UTF-8" },
+        headers: bridgeHeaders({ "Content-Type": "text/plain;charset=UTF-8" }),
         body: JSON.stringify(obj)
       }, 8000);
       if (res.ok) return true;
@@ -499,7 +509,10 @@
       } catch (_) {}
     }
     try {
-      const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces/${encodeURIComponent(id)}`, { method: "DELETE" }, 4000);
+      const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: bridgeHeaders()
+      }, 4000);
       if (res.ok) return;
     } catch (_) {}
     const list = loadLocalLibrary().filter((x) => x.id !== id);
@@ -643,7 +656,7 @@
       } else {
         const res = await fetchWithTimeout(`${PC_BRIDGE}/api/push-face`, {
           method: "POST",
-          headers: { "Content-Type": "text/plain;charset=UTF-8" },
+          headers: bridgeHeaders({ "Content-Type": "text/plain;charset=UTF-8" }),
           body: JSON.stringify(obj)
         }, 10000);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);

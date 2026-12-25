@@ -1555,6 +1555,10 @@ body {
   font-weight: 600;
 }
 
+.runtime-banner {
+  margin-bottom: 14px;
+}
+
 .hotkey-row {
   display: flex;
   align-items: center;

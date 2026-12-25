@@ -183,7 +183,7 @@
           </div>
         </section>
 
-        <!-- STEP 4: Connect Mode (Wireless or Wired) -->
+        <!-- STEP 4: Connect Mode (Wi-Fi Pairing or Auto-USB ADB Bridge) -->
         <section class="sw-step" data-step="mode">
           <div id="swModeKicker" class="sw-kicker">Step 4 of 5</div>
           <h1 class="sw-title">Connect your phone</h1>
@@ -197,8 +197,8 @@
                 </svg>
               </div>
               <div class="sw-option-body">
-                <div class="sw-option-title">Wireless</div>
-                <div class="sw-option-sub">QR code or 6-digit code over Wi-Fi</div>
+                <div class="sw-option-title">Wi-Fi Pairing</div>
+                <div class="sw-option-sub">Enter your PC address and 6-digit pairing code</div>
               </div>
               ${CHEVRON_SVG}
             </button>
@@ -210,8 +210,8 @@
                 </svg>
               </div>
               <div class="sw-option-body">
-                <div class="sw-option-title">Wired</div>
-                <div class="sw-option-sub">Direct USB cable via automatic bridge</div>
+                <div class="sw-option-title">USB Auto-Bridge</div>
+                <div class="sw-option-sub">Connect over USB cable with automatic ADB bridge</div>
               </div>
               ${CHEVRON_SVG}
             </button>
@@ -222,41 +222,40 @@
           </div>
         </section>
 
-        <!-- STEP 4A: Wireless -->
+        <!-- STEP 4A: Wi-Fi Pairing (6-digit code) -->
         <section class="sw-step" data-step="wireless">
           <div id="swWirelessKicker" class="sw-kicker">Step 4 of 5</div>
-          <h1 class="sw-title">Wireless</h1>
+          <h1 class="sw-title">Wi-Fi Pairing</h1>
           <div id="swWirelessMeta" class="sw-status-line ready">
             <span class="sw-dot green"></span>
             <span id="swWirelessHost">Ready on Wi-Fi</span>
           </div>
 
-          <div class="sw-wireless-card">
-            <div id="swQrBox" class="sw-qr-box"></div>
-            <div class="sw-code-col">
-              <span class="sw-code-kicker">6-digit code</span>
-              <div id="swCodeDisplay" class="sw-code-big">--- ---</div>
-              <div class="sw-code-meta">
-                <span id="swCodeTtl" class="sw-ttl">Generating...</span>
-                <button id="swBtnRefreshCode" class="sw-text-btn" type="button">New code</button>
-              </div>
+          <div class="sw-wired-code-card">
+            <span class="sw-code-kicker">PC Address</span>
+            <div id="swWirelessIpDisplay" class="sw-row-label mono-num" style="font-size:18px;letter-spacing:0.02em;">Detecting...</div>
+            <span class="sw-code-kicker" style="margin-top:10px;">6-digit pairing code</span>
+            <div id="swCodeDisplay" class="sw-code-big">--- ---</div>
+            <div class="sw-code-meta">
+              <span id="swCodeTtl" class="sw-ttl">Generating...</span>
+              <button id="swBtnRefreshCode" class="sw-text-btn" type="button">New code</button>
             </div>
           </div>
 
-          <p class="sw-subtitle" style="margin-top:16px;">Open Solenne on Android, choose Wireless, and scan the QR or enter the code.</p>
+          <p class="sw-subtitle" style="margin-top:16px;">Open Solenne on Android, enter the PC address and 6-digit pairing code above, then tap Pair with PC.</p>
         </section>
 
-        <!-- STEP 4B: Wired -->
+        <!-- STEP 4B: USB Auto-Bridge (ADB) -->
         <section class="sw-step" data-step="wired">
           <div id="swWiredKicker" class="sw-kicker">Step 4 of 5</div>
-          <h1 class="sw-title">Wired</h1>
+          <h1 class="sw-title">USB Auto-Bridge</h1>
           <div id="swWiredStatusLine" class="sw-status-line">
             <span id="swWiredDot" class="sw-dot"></span>
             <span id="swWiredStatusText">Waiting for USB cable...</span>
           </div>
 
           <div id="swWiredCodeCard" class="sw-wired-code-card" style="display:none;">
-            <span class="sw-code-kicker">Enter this code on Android</span>
+            <span class="sw-code-kicker">Host: 127.0.0.1 · 6-digit pairing code</span>
             <div id="swWiredCodeDisplay" class="sw-code-big">--- ---</div>
             <div class="sw-code-meta">
               <span id="swWiredTtl" class="sw-ttl">Generating...</span>
@@ -265,15 +264,15 @@
           </div>
 
           <div id="swWiredChecklist" class="sw-wired-steps">
-            <div class="sw-wired-line">1. Connect your phone with a USB cable</div>
-            <div class="sw-wired-line">2. Enable USB debugging and tap Allow</div>
-            <div class="sw-wired-line">3. Select Wired in Solenne on Android</div>
+            <div class="sw-wired-line">1. Connect your phone to this PC with a USB cable</div>
+            <div class="sw-wired-line">2. Enable USB debugging on Android and tap Allow</div>
+            <div class="sw-wired-line">3. Open Solenne on Android, keep host as 127.0.0.1, and enter the 6-digit code</div>
           </div>
 
           <div class="sw-footer">
             <button id="swBtnRetryUsb" class="sw-btn-primary" type="button">Check USB again</button>
             <div class="sw-link-row">
-              <button id="swBtnSwitchWireless" class="sw-text-btn" type="button">Use Wireless instead</button>
+              <button id="swBtnSwitchWireless" class="sw-text-btn" type="button">Use Wi-Fi Pairing instead</button>
             </div>
           </div>
         </section>
@@ -507,14 +506,11 @@
     const ttl = state.pairing_ttl_secs || 0;
     const ttlText = ttl > 0 ? `Expires in ${ttl}s` : "Tap New code";
 
-    // Step 4A: Wireless
+    // Step 4A: Wi-Fi Pairing
     const wHost = document.getElementById("swWirelessHost");
     if (wHost) wHost.textContent = hasLanIp ? `${pcName} · ${pcIp}` : `${pcName} · Connect PC to Wi-Fi`;
-    const qrBox = document.getElementById("swQrBox");
-    if (qrBox && state.pairing_qr_svg && qrBox.dataset.code !== (state.pairing_code || "")) {
-      qrBox.innerHTML = state.pairing_qr_svg;
-      qrBox.dataset.code = state.pairing_code || "";
-    }
+    const wIp = document.getElementById("swWirelessIpDisplay");
+    if (wIp) wIp.textContent = hasLanIp ? pcIp : "No Wi-Fi LAN IP detected";
     const codeEl = document.getElementById("swCodeDisplay");
     const ttlEl = document.getElementById("swCodeTtl");
     if (codeEl) codeEl.textContent = formattedCode;

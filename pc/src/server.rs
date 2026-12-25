@@ -18,6 +18,8 @@ use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::Message;
 
 pub const WS_PORT: u16 = 9443;
+const MAX_UNAUTHED_CONNS: usize = 16;
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone)]
 pub enum PhoneDeckCommand {
@@ -84,6 +86,7 @@ pub async fn run_ws_server(
     let addr = format!("0.0.0.0:{WS_PORT}");
     let listener = TcpListener::bind(&addr).await?;
     let acceptor = TlsAcceptor::from(tls_config);
+    let unauthed_sem = Arc::new(tokio::sync::Semaphore::new(MAX_UNAUTHED_CONNS));
 
     println!("[Server] Listening on wss://{addr}");
 
@@ -100,6 +103,11 @@ pub async fn run_ws_server(
             eprintln!("[Server] Rejected non-LAN connection from {peer}");
             continue;
         }
+
+        let Ok(unauthed_permit) = unauthed_sem.clone().try_acquire_owned() else {
+            eprintln!("[Server] Rejected connection from {peer}: too many unauthenticated sockets");
+            continue;
+        };
 
         let acceptor = acceptor.clone();
         let security = security.clone();
@@ -119,6 +127,7 @@ pub async fn run_ws_server(
                 stream,
                 peer,
                 acceptor,
+                Some(unauthed_permit),
                 security,
                 snapshot,
                 connected.clone(),
@@ -157,6 +166,7 @@ async fn handle_client(
     stream: TcpStream,
     peer: SocketAddr,
     acceptor: TlsAcceptor,
+    mut unauthed_permit: Option<tokio::sync::OwnedSemaphorePermit>,
     security: Arc<Mutex<SecurityState>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     connected: Arc<RwLock<Vec<ConnectedDevice>>>,
@@ -167,8 +177,12 @@ async fn handle_client(
     audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
     deck_cmd_tx: mpsc::UnboundedSender<PhoneDeckCommand>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let tls_stream = acceptor.accept(stream).await?;
-    let mut ws = tokio_tungstenite::accept_async(tls_stream).await?;
+    let tls_stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream))
+        .await
+        .map_err(|_| "TLS handshake timed out")??;
+    let mut ws = tokio::time::timeout(HANDSHAKE_TIMEOUT, tokio_tungstenite::accept_async(tls_stream))
+        .await
+        .map_err(|_| "WebSocket handshake timed out")??;
 
     let (cert_fp, server_name) = {
         let sec = security.lock().await;
@@ -184,6 +198,7 @@ async fn handle_client(
     ws.send(Message::Text(hello.into())).await?;
 
     let mut authed = false;
+    let mut logged_lag = false;
     let mut session_token: Option<String> = None;
     let mut last_seen = std::time::Instant::now();
     let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(5));
@@ -223,6 +238,7 @@ async fn handle_client(
                             match res {
                                 Ok(token) => {
                                     authed = true;
+                                    unauthed_permit.take();
                                     session_token = Some(token.clone());
                                     let was_empty = {
                                         let mut list = connected.write().await;
@@ -266,6 +282,7 @@ async fn handle_client(
                             };
                             if let Some(name) = dev_name {
                                 authed = true;
+                                unauthed_permit.take();
                                 session_token = Some(token.clone());
                                 let was_empty = {
                                     let mut list = connected.write().await;
@@ -442,8 +459,8 @@ async fn handle_client(
                                         let ok = system_telemetry::switch_display_mode(m).is_ok();
                                         if ok {
                                             crate::deck_controls::invalidate_display_cache();
-                                            std::thread::spawn(|| {
-                                                std::thread::sleep(std::time::Duration::from_millis(1200));
+                                            tokio::spawn(async {
+                                                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                                                 crate::deck_controls::invalidate_display_cache();
                                             });
                                         }
@@ -540,8 +557,36 @@ async fn handle_client(
                 }
             }
             evt = broadcast_rx.recv(), if authed => {
-                if let Ok(server_msg) = evt {
-                    if matches!(&server_msg, ServerMessage::Error { code, .. } if code == "device_revoked") {
+                match evt {
+                    Ok(server_msg) => {
+                        if matches!(&server_msg, ServerMessage::Error { code, .. } if code == "device_revoked") {
+                            let still_valid = if let Some(ref tok) = session_token {
+                                let sec = security.lock().await;
+                                sec.is_valid_token(tok)
+                            } else {
+                                false
+                            };
+                            if !still_valid {
+                                let kick = serde_json::to_string(&ServerMessage::Error {
+                                    code: "unauthorized".into(),
+                                    message: "Device unpaired from PC".into(),
+                                })?;
+                                let _ = ws.send(Message::Text(kick.into())).await;
+                                let _ = ws.close(None).await;
+                                break;
+                            }
+                            continue;
+                        }
+                        if !sharing_paused.load(Ordering::Relaxed) {
+                            let json = serde_json::to_string(&server_msg)?;
+                            ws.send(Message::Text(json.into())).await?;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        if !logged_lag {
+                            eprintln!("[Client {peer}] broadcast lagged by {skipped} message(s); pushing fresh snapshot");
+                            logged_lag = true;
+                        }
                         let still_valid = if let Some(ref tok) = session_token {
                             let sec = security.lock().await;
                             sec.is_valid_token(tok)
@@ -549,20 +594,14 @@ async fn handle_client(
                             false
                         };
                         if !still_valid {
-                            let kick = serde_json::to_string(&ServerMessage::Error {
-                                code: "unauthorized".into(),
-                                message: "Device unpaired from PC".into(),
-                            })?;
-                            let _ = ws.send(Message::Text(kick.into())).await;
                             let _ = ws.close(None).await;
                             break;
                         }
-                        continue;
+                        if !sharing_paused.load(Ordering::Relaxed) {
+                            send_initial_snapshot(&mut ws, &snapshot).await?;
+                        }
                     }
-                    if !sharing_paused.load(Ordering::Relaxed) {
-                        let json = serde_json::to_string(&server_msg)?;
-                        ws.send(Message::Text(json.into())).await?;
-                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
         }

@@ -74,7 +74,21 @@ if ($BuildExit -ne 0) {
     throw "Tauri NSIS build failed with exit code $BuildExit"
 }
 
-Write-Host "`nDone! Installer output:" -ForegroundColor Green
-Get-ChildItem (Join-Path $PcDir "target\release\bundle\nsis\*.exe") -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Host "  -> $($_.FullName)" -ForegroundColor White
+Write-Host "`nGenerating SHA256SUMS.txt..." -ForegroundColor Cyan
+$NsisDir = Join-Path $PcDir "target\release\bundle\nsis"
+$Installers = Get-ChildItem (Join-Path $NsisDir "*.exe") -ErrorAction SilentlyContinue | Sort-Object Name
+if (-not $Installers) {
+    throw "No NSIS installer .exe found in $NsisDir"
 }
+$ChecksumLines = foreach ($inst in $Installers) {
+    $hash = (Get-FileHash -Path $inst.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $($inst.Name)"
+}
+$ChecksumsPath = Join-Path $NsisDir "SHA256SUMS.txt"
+[System.IO.File]::WriteAllText($ChecksumsPath, ($ChecksumLines -join "`n") + "`n", [System.Text.Encoding]::ASCII)
+
+Write-Host "`nDone! Installer output:" -ForegroundColor Green
+foreach ($inst in $Installers) {
+    Write-Host "  -> $($inst.FullName)" -ForegroundColor White
+}
+Write-Host "  -> $ChecksumsPath" -ForegroundColor White

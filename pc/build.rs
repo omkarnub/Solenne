@@ -1,11 +1,22 @@
 fn main() {
     // Auto-sync generated PC/Android Faces assets from faces-core/ (single source of truth).
-    let status = std::process::Command::new("node")
+    match std::process::Command::new("node")
         .arg("../scripts/sync-faces.mjs")
-        .status();
-    if let Ok(s) = status {
-        if !s.success() {
-            panic!("Failed to run `node scripts/sync-faces.mjs` from faces-core/.");
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        Ok(s) => panic!("Failed to run `node ../scripts/sync-faces.mjs` (exit: {s})."),
+        Err(e) => {
+            println!(
+                "cargo:warning=Could not run `node ../scripts/sync-faces.mjs` ({e}). Install Node.js to sync generated Faces assets from faces-core/."
+            );
+            let required = std::path::Path::new("frontend/face-studio/index.html");
+            if !required.is_file() {
+                panic!(
+                    "Missing {} and Node.js could not be executed ({e}). Install Node.js and rebuild.",
+                    required.display()
+                );
+            }
         }
     }
     println!("cargo:rerun-if-changed=../faces-core");

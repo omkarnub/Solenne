@@ -85,12 +85,8 @@ impl AutoContextConfig {
     }
 
     pub fn save(&self) {
-        let p = Self::path();
-        if let Some(parent) = p.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(p, json);
+        if let Err(e) = crate::security::atomic_write_json(&Self::path(), self) {
+            eprintln!("[AutoContext] Failed to save config: {e}");
         }
     }
 }

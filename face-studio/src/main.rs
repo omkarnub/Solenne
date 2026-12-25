@@ -108,28 +108,103 @@ fn safe_join(root: &Path, raw_path: &str) -> Option<PathBuf> {
     Some(canon_full)
 }
 
-fn handle_client(mut stream: TcpStream, root: &Path) {
+fn is_loopback_origin(origin: &str) -> bool {
+    let lo = origin.trim().to_ascii_lowercase();
+    if lo == "null" || lo.is_empty() {
+        return false;
+    }
+    if lo == "tauri://localhost"
+        || lo == "https://tauri.localhost"
+        || lo == "http://tauri.localhost"
+        || lo == "http://localhost"
+        || lo == "http://127.0.0.1"
+    {
+        return true;
+    }
+    for prefix in ["http://localhost:", "http://127.0.0.1:"] {
+        if let Some(port_str) = lo.strip_prefix(prefix) {
+            return !port_str.is_empty()
+                && port_str.len() <= 5
+                && port_str.bytes().all(|b| b.is_ascii_digit())
+                && port_str.parse::<u16>().is_ok_and(|p| p > 0);
+        }
+    }
+    false
+}
+
+fn inject_bridge_token(body: &[u8], token: &str) -> Vec<u8> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return body.to_vec();
+    }
+    let html = String::from_utf8_lossy(body);
+    let snippet = format!("<script>window.__SOLENNE_BRIDGE_TOKEN__=\"{token}\";</script>");
+    if let Some(idx) = html.to_ascii_lowercase().find("<head>") {
+        let insert_at = idx + "<head>".len();
+        let mut out = String::with_capacity(html.len() + snippet.len());
+        out.push_str(&html[..insert_at]);
+        out.push_str(&snippet);
+        out.push_str(&html[insert_at..]);
+        out.into_bytes()
+    } else {
+        let mut out = Vec::with_capacity(snippet.len() + body.len());
+        out.extend_from_slice(snippet.as_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+}
+
+fn handle_client(mut stream: TcpStream, root: &Path, bridge_token: &str) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; 8192];
     let n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,
         _ => return,
     };
     let req = String::from_utf8_lossy(&buf[..n]);
-    let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+    let mut lines = req.lines();
+    let mut parts = lines.next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("/");
+
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("origin") && !is_loopback_origin(v) {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+        }
+    }
+
     if method != "GET" && method != "HEAD" {
-        let _ = stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n");
+        let _ = stream.write_all(
+            b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
         return;
     }
     let Some(file_path) = safe_join(root, path) else {
-        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        let _ = stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
         return;
     };
+    let is_index = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("index.html"))
+        && file_path.parent().and_then(|p| p.canonicalize().ok()) == root.canonicalize().ok();
     match fs::read(&file_path) {
-        Ok(body) => {
+        Ok(raw_body) => {
+            let body = if is_index {
+                inject_bridge_token(&raw_body, bridge_token)
+            } else {
+                raw_body
+            };
             let hdr = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
                 content_type(&file_path),
@@ -141,7 +216,9 @@ fn handle_client(mut stream: TcpStream, root: &Path) {
             }
         }
         Err(_) => {
-            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
         }
     }
 }
@@ -191,12 +268,18 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let bridge_token = env::var("SOLENNE_BRIDGE_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or_default();
     let url = format!("http://127.0.0.1:{port}/index.html");
     println!("[solenne-face-studio] Serving {} on {url}", root.display());
     open_app_window(&url);
 
     for stream in listener.incoming().flatten() {
         let root_clone = root.clone();
-        thread::spawn(move || handle_client(stream, &root_clone));
+        let token_clone = bridge_token.clone();
+        thread::spawn(move || handle_client(stream, &root_clone, &token_clone));
     }
 }

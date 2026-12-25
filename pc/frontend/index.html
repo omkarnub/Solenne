@@ -120,6 +120,10 @@
 
       <!-- Main Content Views -->
       <main class="main-pane">
+        <div id="serverErrorBanner" class="clash-banner runtime-banner hidden" role="alert">
+          <span id="serverErrorText"></span>
+        </div>
+
         <!-- 1. HOME VIEW -->
         <section id="view-home" class="view active">
           <div class="view-header">
@@ -751,6 +755,7 @@
                 </div>
               </div>
             </div>
+          </div>
 
           <!-- Sub-tab 6B: General & shortcuts -->
           <div id="settings-panel-general" class="settings-panel">
@@ -834,9 +839,24 @@
               </div>
             </div>
 
+            <div class="card">
+              <div class="section-label">PRIVACY</div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Sync PC clipboard to phone</div>
+                  <div class="row-sub">Off by default. When enabled, shares copied text from your PC clipboard with connected phones.</div>
+                </div>
+                <label class="switch">
+                  <input id="toggleClipboardSync" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+
             <div id="shortcutClashBanner" class="clash-banner hidden">
               Two shortcuts are using the same key combination. Change or clear one to avoid conflicts.
             </div>
+            <div id="hotkeyWarningBanner" class="clash-banner hidden" role="alert"></div>
 
             <div class="card">
               <div class="card-head">
@@ -862,7 +882,7 @@
               <div class="hotkey-row" data-hotkey-row="hotkey_pair">
                 <div>
                   <div class="row-title">Pair New Device</div>
-                  <div class="row-sub">Open Devices and immediately generate a fresh 6-digit code &amp; QR</div>
+                  <div class="row-sub">Open Devices and immediately generate a fresh 6-digit pairing code</div>
                 </div>
                 <div class="hotkey-controls">
                   <span id="hkValPair" class="kbd-pill mono-num">Ctrl+Alt+P</span>
@@ -911,7 +931,10 @@
                   <div class="row-title">Windows Firewall rule (TCP 9443)</div>
                   <div id="firewallStatusText" class="row-sub">Not checked yet</div>
                 </div>
-                <button id="btnCheckFirewall" class="secondary-btn sm" type="button">Check Firewall</button>
+                <div class="inline-actions">
+                  <button id="btnAllowFirewall" class="secondary-btn sm hidden" type="button">Allow Port</button>
+                  <button id="btnCheckFirewall" class="secondary-btn sm" type="button">Check Firewall</button>
+                </div>
               </div>
             </div>
 

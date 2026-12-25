@@ -116,6 +116,9 @@
   // Global Hotkeys refs
   const btnResetAllHotkeys = document.getElementById("btnResetAllHotkeys");
   const shortcutClashBanner = document.getElementById("shortcutClashBanner");
+  const hotkeyWarningBanner = document.getElementById("hotkeyWarningBanner");
+  const serverErrorBanner = document.getElementById("serverErrorBanner");
+  const serverErrorText = document.getElementById("serverErrorText");
   const hkValOpen = document.getElementById("hkValOpen");
   const hkValPair = document.getElementById("hkValPair");
   const hkValPause = document.getElementById("hkValPause");
@@ -123,10 +126,11 @@
   const hkClearButtons = document.querySelectorAll("[data-hk-clear]");
   const hkResetButtons = document.querySelectorAll("[data-hk-reset]");
 
-  // Notifications & Toast refs
+  // Notifications, Privacy & Toast refs
   const toggleNotifyConnected = document.getElementById("toggleNotifyConnected");
   const toggleNotifyDisconnected = document.getElementById("toggleNotifyDisconnected");
   const toggleNotifyErrors = document.getElementById("toggleNotifyErrors");
+  const toggleClipboardSync = document.getElementById("toggleClipboardSync");
   const appToast = document.getElementById("appToast");
 
   // Settings & Diagnostics refs
@@ -139,6 +143,7 @@
   const btnTestAdb = document.getElementById("btnTestAdb");
   const settingsAdbStatus = document.getElementById("settingsAdbStatus");
   const firewallStatusText = document.getElementById("firewallStatusText");
+  const btnAllowFirewall = document.getElementById("btnAllowFirewall");
   const btnCheckFirewall = document.getElementById("btnCheckFirewall");
   const backupFeedback = document.getElementById("backupFeedback");
   const btnExportSettings = document.getElementById("btnExportSettings");
@@ -941,19 +946,45 @@
       }
     }
 
-    // 9. Settings & Firewall
+    // 9. Settings, Firewall, Server Errors & Hotkey Warnings
     if (toggleAutostart) toggleAutostart.checked = Boolean(s.auto_start);
     if (toggleStartHidden) toggleStartHidden.checked = Boolean(s.start_hidden);
     if (toggleCloseToTray) toggleCloseToTray.checked = s.close_to_tray !== false;
     if (inputAdbPath && document.activeElement !== inputAdbPath) {
       inputAdbPath.value = s.adb_path || "adb";
     }
+    const fwText = state.firewall_status || "Not checked yet";
     if (firewallStatusText) {
-      firewallStatusText.textContent = state.firewall_status || "Not checked yet";
+      firewallStatusText.textContent = fwText;
+    }
+    if (btnAllowFirewall) {
+      const showAllow = !fwText.toLowerCase().startsWith("allowed") && fwText !== "Not checked";
+      btnAllowFirewall.classList.toggle("hidden", !showAllow);
+    }
+    if (serverErrorBanner && serverErrorText) {
+      const srvErr = (state.server_error || "").trim();
+      serverErrorText.textContent = srvErr;
+      serverErrorBanner.classList.toggle("hidden", !srvErr);
+    }
+    if (hotkeyWarningBanner) {
+      const hkWarnings = Array.isArray(state.hotkey_warnings) ? state.hotkey_warnings : [];
+      hotkeyWarningBanner.textContent =
+        hkWarnings.length > 0 ? `Hotkey conflict: ${hkWarnings.join(" · ")}` : "";
+      hotkeyWarningBanner.classList.toggle("hidden", hkWarnings.length === 0);
+    }
+    if (state.is_store_msix) {
+      isStoreMsix = true;
+      if (btnCheckUpdate && !btnCheckUpdate.disabled) {
+        btnCheckUpdate.textContent = "Open Microsoft Store";
+      }
+      if (updateStatusText && !latestReleaseUrl) {
+        updateStatusText.textContent = "Managed and updated through the Microsoft Store.";
+      }
     }
     if (toggleNotifyConnected) toggleNotifyConnected.checked = s.notify_connected !== false;
     if (toggleNotifyDisconnected) toggleNotifyDisconnected.checked = Boolean(s.notify_disconnected);
     if (toggleNotifyErrors) toggleNotifyErrors.checked = s.notify_errors !== false;
+    if (toggleClipboardSync) toggleClipboardSync.checked = Boolean(s.clipboard_sync_enabled);
     renderHotkeysView(s);
 
     // 10. Resource usage & Logs
@@ -1228,6 +1259,21 @@
     const next = await invoke("check_firewall");
     renderState(next);
   });
+  btnAllowFirewall?.addEventListener("click", async () => {
+    if (!invoke) return;
+    btnAllowFirewall.disabled = true;
+    try {
+      const next = await invoke("allow_firewall_port");
+      renderState(next);
+      showAppToast("Firewall rule updated");
+    } catch (err) {
+      showAppToast(String(err));
+      const next = await invoke("check_firewall").catch(() => null);
+      if (next) renderState(next);
+    } finally {
+      btnAllowFirewall.disabled = false;
+    }
+  });
   btnExportSettings?.addEventListener("click", async () => {
     if (!invoke) return;
     try {
@@ -1340,6 +1386,9 @@
   );
   toggleNotifyErrors?.addEventListener("change", () =>
     saveSettingsPatch({ notify_errors: toggleNotifyErrors.checked }),
+  );
+  toggleClipboardSync?.addEventListener("change", () =>
+    saveSettingsPatch({ clipboard_sync_enabled: toggleClipboardSync.checked }),
   );
 
   // Global Hotkeys
@@ -1591,8 +1640,12 @@
   const updateProgressFill = document.getElementById("updateProgressFill");
   const updateProgressLabel = document.getElementById("updateProgressLabel");
   const updateProgressPct = document.getElementById("updateProgressPct");
+  const STORE_PDP_URI = "ms-windows-store://pdp/?productid=9NN7L4MWN5ZV";
+  let isStoreMsix = false;
   let latestReleaseUrl = "";
   let latestDownloadUrl = "";
+  let latestChecksumUrl = "";
+  let latestAssetName = "";
   let latestVersionStr = "";
 
   btnSidebarVersion?.addEventListener("click", () => {
@@ -1601,6 +1654,10 @@
   });
 
   btnSidebarUpdate?.addEventListener("click", async () => {
+    if (isStoreMsix) {
+      invoke?.("open_external_url", { url: STORE_PDP_URI }).catch(() => {});
+      return;
+    }
     btnSidebarUpdate.classList.add("spinning");
     try {
       await runUpdateCheck(false, true);
@@ -1621,6 +1678,10 @@
 
   async function runUpdateCheck(silent = false, notifyToast = false) {
     if (!invoke) return;
+    if (isStoreMsix) {
+      await invoke("open_external_url", { url: STORE_PDP_URI }).catch(() => {});
+      return;
+    }
     if (!silent && btnCheckUpdate) {
       btnCheckUpdate.disabled = true;
       btnCheckUpdate.textContent = "Checking...";
@@ -1630,6 +1691,15 @@
     }
     try {
       const info = await invoke("check_pc_update");
+      if (info?.is_store_msix) {
+        isStoreMsix = true;
+        if (btnCheckUpdate) btnCheckUpdate.textContent = "Open Microsoft Store";
+        if (updateStatusText) {
+          updateStatusText.textContent = "Managed and updated through the Microsoft Store.";
+        }
+        btnInstallUpdate?.classList.add("hidden");
+        return;
+      }
       if (sidebarVerText && info?.current_version) {
         sidebarVerText.textContent = `v${info.current_version}`;
       }
@@ -1643,6 +1713,8 @@
       if (info?.update_available) {
         latestReleaseUrl = info.release_url || "https://github.com/omkarnub/Solenne/releases";
         latestDownloadUrl = info.download_url || "";
+        latestChecksumUrl = info.checksum_url || "";
+        latestAssetName = info.asset_name || "";
         latestVersionStr = info.latest_version || "";
         if (updateStatusText) {
           updateStatusText.textContent = `Update available: v${info.latest_version}`;
@@ -1656,6 +1728,8 @@
         }
       } else {
         latestDownloadUrl = "";
+        latestChecksumUrl = "";
+        latestAssetName = "";
         latestVersionStr = "";
         if (updateStatusText) {
           updateStatusText.textContent = `You're up to date (v${info?.current_version || "1.0.0"}).`;
@@ -1673,14 +1747,19 @@
     } finally {
       if (!silent && btnCheckUpdate) {
         btnCheckUpdate.disabled = false;
-        btnCheckUpdate.textContent = "Check for Updates";
+        btnCheckUpdate.textContent = isStoreMsix ? "Open Microsoft Store" : "Check for Updates";
       }
     }
   }
 
   btnCheckUpdate?.addEventListener("click", () => runUpdateCheck(false));
   btnInstallUpdate?.addEventListener("click", async () => {
-    if (!invoke || !latestDownloadUrl) return;
+    if (!invoke) return;
+    if (isStoreMsix) {
+      await invoke("open_external_url", { url: STORE_PDP_URI }).catch(() => {});
+      return;
+    }
+    if (!latestDownloadUrl) return;
     btnInstallUpdate.disabled = true;
     btnInstallUpdate.textContent = "Downloading...";
     updateProgressWrap?.classList.remove("hidden");
@@ -1693,6 +1772,8 @@
       await invoke("download_and_install_pc_update", {
         downloadUrl: latestDownloadUrl,
         version: latestVersionStr || "latest",
+        checksumUrl: latestChecksumUrl || null,
+        assetName: latestAssetName || null,
       });
       if (updateProgressLabel) updateProgressLabel.textContent = "Launching installer...";
       showAppToast("Launching installer...");
@@ -1700,7 +1781,7 @@
       btnInstallUpdate.disabled = false;
       btnInstallUpdate.textContent = "Download & Install";
       if (updateProgressLabel) updateProgressLabel.textContent = `Install failed: ${err}`;
-      showAppToast("Update download failed");
+      showAppToast("Update verification or download failed");
     }
   });
 

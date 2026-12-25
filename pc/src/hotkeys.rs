@@ -113,27 +113,45 @@ fn parse_shortcut(spec: &str) -> Option<(u32, u32)> {
     }
 }
 
-unsafe fn apply_registrations(cfg: &HotkeyConfig) {
+unsafe fn apply_registrations(cfg: &HotkeyConfig) -> Vec<String> {
     let _ = UnregisterHotKey(None, ID_OPEN);
     let _ = UnregisterHotKey(None, ID_PAIR);
     let _ = UnregisterHotKey(None, ID_PAUSE);
 
     let entries = [
-        (ID_OPEN, cfg.open.as_str()),
-        (ID_PAIR, cfg.pair.as_str()),
-        (ID_PAUSE, cfg.pause.as_str()),
+        (ID_OPEN, "Open / Hide Solenne", cfg.open.as_str()),
+        (ID_PAIR, "Pair New Device", cfg.pair.as_str()),
+        (ID_PAUSE, "Pause / Resume Sharing", cfg.pause.as_str()),
     ];
 
-    for (id, spec) in entries {
-        if let Some((mods, vk)) = parse_shortcut(spec) {
-            let _ = RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods), vk);
+    let mut failures = Vec::new();
+    for (id, label, spec) in entries {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match parse_shortcut(trimmed) {
+            Some((mods, vk)) => {
+                if RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods), vk).is_err() {
+                    failures.push(format!("{label} ({trimmed}) is already in use by another app"));
+                }
+            }
+            None => {
+                failures.push(format!("{label} ({trimmed}) is not a valid shortcut"));
+            }
         }
     }
+    failures
 }
 
-pub fn spawn_hotkey_thread<F>(initial: HotkeyConfig, on_trigger: F) -> HotkeyController
+pub fn spawn_hotkey_thread<F, W>(
+    initial: HotkeyConfig,
+    on_trigger: F,
+    on_warnings: W,
+) -> HotkeyController
 where
     F: Fn(HotkeyAction) + Send + 'static,
+    W: Fn(Vec<String>) + Send + 'static,
 {
     let (tx, rx) = std_mpsc::channel::<HotkeyConfig>();
     let (tid_tx, tid_rx) = std_mpsc::sync_channel::<u32>(1);
@@ -146,14 +164,18 @@ where
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
             let _ = tid_tx.send(GetCurrentThreadId());
 
-            apply_registrations(&initial);
+            on_warnings(apply_registrations(&initial));
 
             // Event-driven GetMessageW loop: 0 wakeups/sec and 0% CPU when idle.
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 match msg.message {
                     WM_RELOAD_HOTKEYS => {
+                        let mut latest = None;
                         while let Ok(next_cfg) = rx.try_recv() {
-                            apply_registrations(&next_cfg);
+                            latest = Some(next_cfg);
+                        }
+                        if let Some(cfg) = latest {
+                            on_warnings(apply_registrations(&cfg));
                         }
                     }
                     WM_HOTKEY => match msg.wParam.0 as i32 {

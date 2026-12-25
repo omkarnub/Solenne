@@ -392,12 +392,12 @@ fn execute_single_action(
     Ok(())
 }
 
-pub fn execute_button(
+pub async fn execute_button(
     button_id: &str,
     confirmed: bool,
     new_window: bool,
     cur: &PcSettings,
-    audio_cmd_tx: &std_mpsc::Sender<AudioCommand>,
+    audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
 ) -> Result<String, String> {
     let mut found = None;
     'outer: for prof in &cur.deck_profiles {
@@ -436,7 +436,7 @@ pub fn execute_button(
                 match step.kind.as_str() {
                     "delay" => {
                         let ms = step.value.trim().parse::<u64>().unwrap_or(200).min(10_000);
-                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
                     }
                     "hotkey" => {
                         deck_controls::send_hotkey_combo(&step.value)?;
@@ -444,9 +444,9 @@ pub fn execute_button(
                     "open_app" => open_windows_app(&step.value)?,
                     "open_website" => open_windows_url(&step.value)?,
                     "custom_command" => run_custom_command(&step.value)?,
-                    _ => execute_single_action(&step.value, "", audio_cmd_tx)?,
+                    _ => execute_single_action(&step.value, "", &audio_cmd_tx)?,
                 }
-                std::thread::sleep(std::time::Duration::from_millis(45));
+                tokio::time::sleep(std::time::Duration::from_millis(45)).await;
             }
         } else {
             // Backward compatibility for legacy ';' separated macro_chain targets
@@ -471,9 +471,9 @@ pub fn execute_button(
                 } else if let Some(rest) = step.strip_prefix("cmd:") {
                     run_custom_command(rest.trim())?;
                 } else {
-                    execute_single_action(&lower, "", audio_cmd_tx)?;
+                    execute_single_action(&lower, "", &audio_cmd_tx)?;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(60));
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             }
         }
     } else {
@@ -528,10 +528,10 @@ pub fn execute_button(
                     false
                 };
                 if !obs_handled {
-                    execute_single_action(&btn.action, &btn.target, audio_cmd_tx)?;
+                    execute_single_action(&btn.action, &btn.target, &audio_cmd_tx)?;
                 }
             }
-            _ => execute_single_action(&btn.action, &btn.target, audio_cmd_tx)?,
+            _ => execute_single_action(&btn.action, &btn.target, &audio_cmd_tx)?,
         }
     }
 

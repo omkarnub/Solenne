@@ -199,6 +199,8 @@ pub struct PcSettings {
     pub notify_errors: bool,
     #[serde(default = "default_true")]
     pub share_song_info: bool,
+    #[serde(default)]
+    pub clipboard_sync_enabled: bool,
     #[serde(default = "default_auto")]
     pub media_source_mode: String, // "auto" or app_id substring
     #[serde(default)]
@@ -401,6 +403,7 @@ impl Default for PcSettings {
             notify_disconnected: false,
             notify_errors: true,
             share_song_info: true,
+            clipboard_sync_enabled: false,
             media_source_mode: default_auto(),
             ignored_apps: Vec::new(),
             music_folders: default_music_folders(),
@@ -462,10 +465,8 @@ impl PcSettings {
     }
 
     pub fn save(&self) {
-        let dir = SecurityState::data_dir();
-        let _ = fs::create_dir_all(&dir);
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(Self::file_path(), json);
+        if let Err(e) = crate::security::atomic_write_json(&Self::file_path(), self) {
+            eprintln!("[Settings] Failed to atomically save pc_settings.json: {e}");
         }
     }
 }
@@ -558,35 +559,208 @@ pub fn run_adb_reverse(adb_path: &str, port: u16) -> Result<String, String> {
     }
 }
 
-/// Checks whether Windows Firewall has an inbound allow rule mentioning Solenne or port 9443.
+fn local_port_matches(spec: &str, target_port: u16) -> bool {
+    for raw_part in spec.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((start_s, end_s)) = part.split_once('-') {
+            if let (Ok(start), Ok(end)) = (start_s.trim().parse::<u16>(), end_s.trim().parse::<u16>()) {
+                if start <= target_port && target_port <= end {
+                    return true;
+                }
+            }
+        } else if let Ok(p) = part.parse::<u16>() {
+            if p == target_port {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Parses `netsh advfirewall firewall show rule name=all dir=in verbose` output.
+/// Checks both Allow and Block inbound rules; never reports "Allowed" if a Block rule is active.
+pub(crate) fn parse_firewall_rules(output: &str, port: u16, exe_name: &str) -> String {
+    let exe_lc = exe_name.trim().to_ascii_lowercase();
+    let mut has_allow = false;
+    let mut blocking_rule: Option<String> = None;
+
+    let mut cur_name = String::new();
+    let mut cur_enabled = false;
+    let mut cur_dir = String::new();
+    let mut cur_protocol = String::new();
+    let mut cur_local_port = String::new();
+    let mut cur_program = String::new();
+    let mut cur_action = String::new();
+    let mut in_rule = false;
+
+    let flush = |in_rule: bool,
+                 cur_name: &str,
+                 cur_enabled: bool,
+                 cur_dir: &str,
+                 cur_protocol: &str,
+                 cur_local_port: &str,
+                 cur_program: &str,
+                 cur_action: &str,
+                 has_allow: &mut bool,
+                 blocking_rule: &mut Option<String>| {
+        if !in_rule || !cur_enabled {
+            return;
+        }
+        if !cur_dir.is_empty() && !cur_dir.eq_ignore_ascii_case("in") {
+            return;
+        }
+        let name_lc = cur_name.to_ascii_lowercase();
+        let prog_lc = cur_program.to_ascii_lowercase();
+        let proto_lc = cur_protocol.to_ascii_lowercase();
+        let matches_name = name_lc.contains("solenne");
+        let matches_prog = !exe_lc.is_empty()
+            && (prog_lc.ends_with(&format!("\\{exe_lc}"))
+                || prog_lc.ends_with(&format!("/{exe_lc}"))
+                || prog_lc == exe_lc);
+        let proto_ok = proto_lc.is_empty() || proto_lc == "tcp" || proto_lc == "any";
+        let matches_port = proto_ok && local_port_matches(cur_local_port, port);
+
+        if !(matches_name || matches_prog || matches_port) {
+            return;
+        }
+
+        if cur_action.eq_ignore_ascii_case("block") {
+            if blocking_rule.is_none() {
+                *blocking_rule = Some(if cur_name.is_empty() {
+                    "Unnamed block rule".to_string()
+                } else {
+                    cur_name.to_string()
+                });
+            }
+        } else if cur_action.eq_ignore_ascii_case("allow") {
+            *has_allow = true;
+        }
+    };
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            flush(
+                in_rule,
+                &cur_name,
+                cur_enabled,
+                &cur_dir,
+                &cur_protocol,
+                &cur_local_port,
+                &cur_program,
+                &cur_action,
+                &mut has_allow,
+                &mut blocking_rule,
+            );
+            in_rule = false;
+            cur_name.clear();
+            cur_enabled = false;
+            cur_dir.clear();
+            cur_protocol.clear();
+            cur_local_port.clear();
+            cur_program.clear();
+            cur_action.clear();
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim();
+        match key.as_str() {
+            "rule name" => {
+                if in_rule {
+                    flush(
+                        in_rule,
+                        &cur_name,
+                        cur_enabled,
+                        &cur_dir,
+                        &cur_protocol,
+                        &cur_local_port,
+                        &cur_program,
+                        &cur_action,
+                        &mut has_allow,
+                        &mut blocking_rule,
+                    );
+                    cur_enabled = false;
+                    cur_dir.clear();
+                    cur_protocol.clear();
+                    cur_local_port.clear();
+                    cur_program.clear();
+                    cur_action.clear();
+                }
+                in_rule = true;
+                cur_name = val.to_string();
+            }
+            "enabled" => cur_enabled = val.eq_ignore_ascii_case("yes"),
+            "direction" => cur_dir = val.to_string(),
+            "protocol" => cur_protocol = val.to_string(),
+            "localport" => cur_local_port = val.to_string(),
+            "program" => cur_program = val.to_string(),
+            "action" => cur_action = val.to_string(),
+            _ => {}
+        }
+    }
+
+    flush(
+        in_rule,
+        &cur_name,
+        cur_enabled,
+        &cur_dir,
+        &cur_protocol,
+        &cur_local_port,
+        &cur_program,
+        &cur_action,
+        &mut has_allow,
+        &mut blocking_rule,
+    );
+
+    if let Some(block_name) = blocking_rule {
+        format!(
+            "Blocked by firewall rule \"{block_name}\" — remove or disable it in Windows Defender Firewall"
+        )
+    } else if has_allow {
+        format!("Allowed (port {port} rule found)")
+    } else {
+        format!("No explicit rule for port {port}")
+    }
+}
+
+/// Checks whether Windows Firewall allows or blocks inbound traffic for Solenne or the given TCP port.
 pub fn check_windows_firewall(port: u16) -> String {
+    let exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        .unwrap_or_else(|| "solenne-pc.exe".to_string());
+
     let out = Command::new("netsh")
-        .args(["advfirewall", "firewall", "show", "rule", "name=all", "dir=in"])
+        .args(["advfirewall", "firewall", "show", "rule", "name=all", "dir=in", "verbose"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
     match out {
         Ok(o) if o.status.success() => {
-            let txt = String::from_utf8_lossy(&o.stdout).to_lowercase();
-            let port_str = port.to_string();
-            if txt.contains("solenne") || txt.contains(&port_str) {
-                format!("Allowed (port {port} rule found)")
-            } else {
-                format!("No explicit rule for port {port}")
-            }
+            let txt = String::from_utf8_lossy(&o.stdout);
+            parse_firewall_rules(&txt, port, &exe_name)
         }
         _ => "Unable to query Windows Firewall".to_string(),
     }
 }
 
-/// Prompts UAC to add an inbound Windows Firewall allow rule for Solenne on Private/Domain networks.
+/// Prompts UAC to add an inbound Windows Firewall allow rule for Solenne on Private and Public networks.
 pub fn add_windows_firewall_rule(port: u16) -> Result<String, String> {
     let existing = check_windows_firewall(port);
+    if existing.starts_with("Blocked") {
+        return Err(existing);
+    }
     if existing.starts_with("Allowed") {
         return Ok(existing);
     }
     let ps_cmd = format!(
-        "Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall','firewall','add','rule','name=\"Solenne PC Companion\"','dir=in','action=allow','protocol=TCP','localport={port}','profile=private,domain' -Verb RunAs -Wait"
+        "Start-Process -FilePath 'netsh' -ArgumentList 'advfirewall','firewall','add','rule','name=\"Solenne PC Companion\"','dir=in','action=allow','protocol=TCP','localport={port}','profile=private,public,domain' -Verb RunAs -Wait"
     );
     let _ = Command::new("powershell.exe")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
@@ -597,6 +771,8 @@ pub fn add_windows_firewall_rule(port: u16) -> Result<String, String> {
     let updated = check_windows_firewall(port);
     if updated.starts_with("Allowed") {
         Ok(updated)
+    } else if updated.starts_with("Blocked") {
+        Err(updated)
     } else {
         Err(format!("Port {port} rule not added (UAC prompt may have been cancelled)"))
     }
@@ -915,4 +1091,70 @@ pub fn restart_windows_pc() {
         .args(["/r", "/t", "0"])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firewall_parser_prefers_block_over_allow() {
+        let sample = "\
+Rule Name:                            Solenne PC Companion
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Private,Public
+LocalPort:                            9443
+Protocol:                             TCP
+Program:                              Any
+Action:                               Allow
+
+Rule Name:                            Block Solenne Inbound
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Public
+LocalPort:                            Any
+Protocol:                             Any
+Program:                              C:\\Apps\\solenne-pc.exe
+Action:                               Block
+";
+        let status = parse_firewall_rules(sample, 9443, "solenne-pc.exe");
+        assert!(status.starts_with("Blocked"), "got: {status}");
+        assert!(status.contains("Block Solenne Inbound"));
+    }
+
+    #[test]
+    fn firewall_parser_ignores_substring_port_and_disabled_block() {
+        let sample = "\
+Rule Name:                            Unrelated App
+Enabled:                              Yes
+Direction:                            In
+LocalPort:                            19443
+Protocol:                             TCP
+Action:                               Allow
+
+Rule Name:                            Old Block
+Enabled:                              No
+Direction:                            In
+LocalPort:                            9443
+Protocol:                             TCP
+Action:                               Block
+";
+        let status = parse_firewall_rules(sample, 9443, "solenne-pc.exe");
+        assert_eq!(status, "No explicit rule for port 9443");
+    }
+
+    #[test]
+    fn firewall_parser_detects_port_range_allow() {
+        let sample = "\
+Rule Name:                            Custom LAN
+Enabled:                              Yes
+Direction:                            In
+LocalPort:                            9440-9450
+Protocol:                             TCP
+Action:                               Allow
+";
+        let status = parse_firewall_rules(sample, 9443, "solenne-pc.exe");
+        assert_eq!(status, "Allowed (port 9443 rule found)");
+    }
 }
