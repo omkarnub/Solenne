@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 16" width="1200" height="16" role="presentation" aria-hidden="true">
+  <defs>
+    <linearGradient id="divLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2A2A2A" stop-opacity="0"/>
+      <stop offset="15%" stop-color="#3A3A3A" stop-opacity="0.85"/>
+      <stop offset="47%" stop-color="#4A4A4A" stop-opacity="1"/>
+      <stop offset="50%" stop-color="#4A4A4A" stop-opacity="0"/>
+      <stop offset="53%" stop-color="#4A4A4A" stop-opacity="1"/>
+      <stop offset="85%" stop-color="#3A3A3A" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#2A2A2A" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="divPulse" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FAF6EE" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#FAF6EE" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FAF6EE" stop-opacity="0"/>
+    </linearGradient>
+    <style>
+      .pulse-bar {
+        animation: glide 6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+      }
+      @keyframes glide {
+        0%   { transform: translateX(-260px); opacity: 0; }
+        25%  { opacity: 0.7; }
+        50%  { transform: translateX(1200px); opacity: 0; }
+        100% { transform: translateX(1200px); opacity: 0; }
+      }
+      .center-gem {
+        animation: gemBreath 4s ease-in-out infinite;
+      }
+      @keyframes gemBreath {
+        0%, 100% { opacity: 0.45; }
+        50%      { opacity: 0.95; }
+      }
+    </style>
+  </defs>
+  <rect x="0" y="7.5" width="1200" height="1" fill="url(#divLine)"/>
+  <rect class="pulse-bar" x="0" y="7.5" width="220" height="1" fill="url(#divPulse)"/>
+  <path class="center-gem" d="M600 3.2 L604.8 8 L600 12.8 L595.2 8 Z" fill="#141414" stroke="#8C8984" stroke-width="0.9"/>
+  <circle class="center-gem" cx="600" cy="8" r="1" fill="#FAF6EE"/>
+</svg>

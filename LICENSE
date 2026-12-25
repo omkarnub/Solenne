@@ -1,0 +1,37 @@
+Solenne — Source-Available License (All Rights Reserved)
+
+Copyright (c) 2026 Omkar Singh. All Rights Reserved.
+
+1. Permitted Use
+   Permission is granted solely to view and inspect this source code in place
+   for personal, educational, and portfolio evaluation purposes.
+
+2. Prohibited Uses
+   Without prior express written permission from the copyright holder, you may
+   NOT:
+   - Copy, clone for redistribution, mirror, or redistribute this source code,
+     its assets, shaders, presets, typography layouts, or compiled binaries,
+     in whole or in part;
+   - Modify, adapt, translate, rebrand, or create derivative works based on
+     Solenne or publish derivative builds in any form;
+   - Use Solenne, its source code, or any portion thereof for commercial
+     purposes, paid distribution, client work, or SaaS/hosted services;
+   - Remove, alter, or obscure this copyright notice or any attribution in the
+     repository.
+
+3. Trademarks & Assets
+   The name "Solenne", its visual identity, logos, UI designs, custom shaders,
+   and original artwork are the exclusive property of Omkar Singh. Third-party
+   fonts, libraries, and dependencies referenced or bundled by the project
+   remain subject to their respective owners' licenses.
+
+4. No Warranty
+   This repository is provided "AS IS", without warranty of any kind, express
+   or implied, including but not limited to the warranties of merchantability,
+   fitness for a particular purpose, and noninfringement. In no event shall the
+   copyright holder be liable for any claim, damages, or other liability
+   arising from, out of, or in connection with this repository.
+
+5. Permissions & Inquiries
+   For licensing inquiries or permission requests, contact the copyright holder
+   via the repository owner account (github.com/omkarnub).

@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 200" width="1100" height="200" role="img" aria-label="Solenne Architecture Flow: Android Phone connected over Wi-Fi or Auto-USB ADB to Windows PC Tray Daemon and Face Studio">
+  <defs>
+    <style>
+      .serif {
+        font-family: "Instrument Serif", "Iowan Old Style", Georgia, "Times New Roman", serif;
+      }
+      .sans {
+        font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      .mono {
+        font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      .flow-fwd {
+        stroke-dasharray: 7 14;
+        animation: dashFwd 1.9s linear infinite;
+      }
+      .flow-rev {
+        stroke-dasharray: 7 14;
+        animation: dashRev 1.9s linear infinite;
+      }
+      .flow-sync {
+        stroke-dasharray: 4 10;
+        animation: dashFwd 2.6s linear infinite;
+      }
+      @keyframes dashFwd {
+        from { stroke-dashoffset: 42; }
+        to   { stroke-dashoffset: 0; }
+      }
+      @keyframes dashRev {
+        from { stroke-dashoffset: 0; }
+        to   { stroke-dashoffset: 42; }
+      }
+      .node-pulse {
+        animation: nodeGlow 3.6s ease-in-out infinite;
+      }
+      .n2 { animation-delay: 1.2s; }
+      .n3 { animation-delay: 2.4s; }
+      @keyframes nodeGlow {
+        0%, 100% { stroke: #333333; }
+        50%      { stroke: #5A5854; }
+      }
+      .led {
+        animation: ledPulse 2.4s ease-in-out infinite;
+      }
+      @keyframes ledPulse {
+        0%, 100% { opacity: 0.35; }
+        50%      { opacity: 1; }
+      }
+    </style>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="0.5" y="0.5" width="1099" height="199" rx="12" fill="#141414" stroke="#2A2A2A" stroke-width="1"/>
+  <rect x="12" y="12" width="1076" height="176" rx="8" fill="none" stroke="#1D1D1D" stroke-width="1"/>
+
+  <!-- Node 1: Android Phone -->
+  <g>
+    <rect class="node-pulse" x="44" y="48" width="240" height="104" rx="10" fill="#1B1B1B" stroke="#333333" stroke-width="1"/>
+    <!-- Phone glyph -->
+    <rect x="68" y="82" width="22" height="36" rx="4" fill="none" stroke="#FAF6EE" stroke-width="1.2"/>
+    <line x1="76" y1="112" x2="82" y2="112" stroke="#FAF6EE" stroke-width="1.1" stroke-linecap="round"/>
+    <circle class="led" cx="264" cy="66" r="2.2" fill="#FAF6EE"/>
+
+    <text x="106" y="92" class="serif" font-size="25" fill="#FAF6EE">Android Phone</text>
+    <text x="106" y="114" class="mono" font-size="10.5" letter-spacing="1" fill="#8E8B85">Clock · Music · Deck</text>
+    <text x="106" y="132" class="mono" font-size="9.5" letter-spacing="0.8" fill="#5D5B56">KOTLIN · COMPOSE · ONNX</text>
+  </g>
+
+  <!-- Bidirectional Link: Android <-> PC -->
+  <g>
+    <!-- Base hairlines -->
+    <line x1="286" y1="90" x2="454" y2="90" stroke="#2B2B2B" stroke-width="1"/>
+    <line x1="286" y1="110" x2="454" y2="110" stroke="#2B2B2B" stroke-width="1"/>
+
+    <!-- Animated pulses -->
+    <line class="flow-fwd" x1="286" y1="90" x2="454" y2="90" stroke="#FAF6EE" stroke-width="1.35" stroke-linecap="round"/>
+    <line class="flow-rev" x1="286" y1="110" x2="454" y2="110" stroke="#9A968E" stroke-width="1.15" stroke-linecap="round"/>
+
+    <!-- Crisp arrowheads -->
+    <path d="M447 85.5 L454 90 L447 94.5" fill="none" stroke="#FAF6EE" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M293 105.5 L286 110 L293 114.5" fill="none" stroke="#9A968E" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Labels -->
+    <text x="370" y="74" text-anchor="middle" class="sans" font-size="11.5" font-weight="500" fill="#E6E3DC">Wi-Fi / Auto-USB (ADB)</text>
+    <text x="370" y="132" text-anchor="middle" class="mono" font-size="9.5" letter-spacing="1.1" fill="#6F6D68">WSS :9443 · TLS · mDNS</text>
+  </g>
+
+  <!-- Node 2: Windows PC Tray Daemon -->
+  <g>
+    <rect class="node-pulse n2" x="456" y="48" width="292" height="104" rx="10" fill="#1B1B1B" stroke="#333333" stroke-width="1"/>
+    <!-- Desktop glyph -->
+    <rect x="480" y="84" width="32" height="22" rx="3" fill="none" stroke="#FAF6EE" stroke-width="1.2"/>
+    <line x1="490" y1="112" x2="502" y2="112" stroke="#FAF6EE" stroke-width="1.2" stroke-linecap="round"/>
+    <line x1="496" y1="106" x2="496" y2="112" stroke="#FAF6EE" stroke-width="1.2"/>
+    <circle class="led" cx="728" cy="66" r="2.2" fill="#FAF6EE" style="animation-delay:0.8s"/>
+
+    <text x="528" y="92" class="serif" font-size="25" fill="#FAF6EE">Windows PC Daemon</text>
+    <text x="528" y="114" class="mono" font-size="10.5" letter-spacing="0.8" fill="#8E8B85">~5.8 MB RAM · 0% Idle CPU</text>
+    <text x="528" y="132" class="mono" font-size="9.5" letter-spacing="0.8" fill="#5D5B56">RUST · TAURI V2 · WIN32</text>
+  </g>
+
+  <!-- Link: PC <-> Face Studio -->
+  <g>
+    <line x1="750" y1="100" x2="826" y2="100" stroke="#2B2B2B" stroke-width="1"/>
+    <line class="flow-sync" x1="750" y1="100" x2="826" y2="100" stroke="#BDB9B0" stroke-width="1.2" stroke-linecap="round"/>
+    <path d="M819 95.5 L826 100 L819 104.5" fill="none" stroke="#BDB9B0" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="788" y="84" text-anchor="middle" class="mono" font-size="9.5" letter-spacing="1" fill="#7D7A74">SYNC</text>
+    <text x="788" y="120" text-anchor="middle" class="mono" font-size="9" letter-spacing="0.8" fill="#595752">JSON</text>
+  </g>
+
+  <!-- Node 3: Face Studio -->
+  <g>
+    <rect class="node-pulse n3" x="828" y="48" width="228" height="104" rx="10" fill="#1B1B1B" stroke="#333333" stroke-width="1"/>
+    <!-- Diamond glyph -->
+    <path d="M862 87 L874 100 L862 113 L850 100 Z" fill="none" stroke="#FAF6EE" stroke-width="1.2" stroke-linejoin="round"/>
+    <circle cx="862" cy="100" r="2.2" fill="#FAF6EE"/>
+
+    <text x="890" y="92" class="serif" font-size="25" fill="#FAF6EE">Face Studio</text>
+    <text x="890" y="114" class="mono" font-size="10.5" letter-spacing="0.8" fill="#8E8B85">Shaders · Presets</text>
+    <text x="890" y="132" class="mono" font-size="9.5" letter-spacing="0.8" fill="#5D5B56">STANDALONE · NATIVE</text>
+  </g>
+</svg>
