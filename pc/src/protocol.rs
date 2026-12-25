@@ -397,7 +397,7 @@ pub fn build_faces_deck_messages(faces_json: &str) -> Vec<ServerMessage> {
     let mut msgs = Vec::new();
     for (asset_hash, payload) in extracted {
         let bytes = payload.as_bytes();
-        let total_chunks = (bytes.len() + CHUNK_SIZE - 1) / CHUNK_SIZE;
+        let total_chunks = bytes.len().div_ceil(CHUNK_SIZE);
         for (idx, chunk) in bytes.chunks(CHUNK_SIZE).enumerate() {
             if let Ok(chunk_str) = std::str::from_utf8(chunk) {
                 msgs.push(ServerMessage::FacesDeckAssetChunk {

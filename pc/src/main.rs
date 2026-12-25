@@ -4,7 +4,6 @@ mod audio;
 mod auto_context;
 mod deck_controls;
 mod deck_studio;
-mod discord_rpc;
 mod hotkeys;
 mod metrics;
 mod system_telemetry;
@@ -18,14 +17,13 @@ mod security;
 mod server;
 
 use audio::{spawn_audio_thread, AudioCommand};
-use discord_rpc::{spawn_discord_rpc_thread, DiscordRpcCmd};
 use local_lyrics::LocalLyricsIndex;
 use media::{run_media_loop, DetectedSession, MediaCommand, MediaFilterConfig, MediaSnapshot};
-use hotkeys::{spawn_hotkey_thread, HotkeyAction, HotkeyConfig};
+use hotkeys::{spawn_hotkey_thread, HotkeyAction, HotkeyConfig, HotkeyController};
 use metrics::{ProcessMetricsSampler, ResourceUsage};
 use weather::{fetch_weather, WeatherData};
 use pc_settings::{
-    check_windows_firewall, default_deck_profiles, lock_windows_workstation,
+    add_windows_firewall_rule, check_windows_firewall, default_deck_profiles, lock_windows_workstation,
     open_data_folder as open_solenne_folder, run_adb_reverse, set_windows_autostart, PcSettings,
 };
 use protocol::{AppAudioSession, ClipboardEntry, NotificationItem, ServerMessage};
@@ -41,7 +39,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, Notify, RwLock};
 use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +71,7 @@ struct LogEntry {
 
 #[derive(Debug, Clone, Serialize)]
 struct GuiState {
+    pc_name: String,
     pc_ip: String,
     ws_port: u16,
     track: Option<GuiTrack>,
@@ -88,7 +87,6 @@ struct GuiState {
     pairing_ttl_secs: u64,
     sharing_paused: bool,
     settings: PcSettings,
-    discord_status: String,
     local_index_count: usize,
     lyrics_source: String,
     detected_sessions: Vec<DetectedSession>,
@@ -115,9 +113,9 @@ pub(crate) struct AppState {
     sharing_paused: Arc<AtomicBool>,
     mic_muted: Arc<AtomicBool>,
     sleep_timer_end_epoch: Arc<AtomicU64>,
+    sleep_timer_notify: Arc<Notify>,
     settings: Arc<StdRwLock<PcSettings>>,
     media_filter: Arc<StdRwLock<MediaFilterConfig>>,
-    discord_status: Arc<StdRwLock<String>>,
     usb_status: Arc<StdRwLock<String>>,
     firewall_status: Arc<StdRwLock<String>>,
     local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
@@ -128,8 +126,7 @@ pub(crate) struct AppState {
     broadcast_tx: broadcast::Sender<ServerMessage>,
     media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
-    discord_tx: std_mpsc::Sender<DiscordRpcCmd>,
-    hotkey_tx: std_mpsc::Sender<HotkeyConfig>,
+    hotkey_ctrl: HotkeyController,
     _mdns: Option<mdns_sd::ServiceDaemon>,
 }
 
@@ -246,6 +243,8 @@ pub(crate) fn push_log(logs: &Arc<StdRwLock<Vec<LogEntry>>>, level: &str, messag
     }
 }
 
+static EXPLICIT_QUIT: AtomicBool = AtomicBool::new(false);
+
 fn detect_local_lan_ip() -> String {
     if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
         if sock.connect("8.8.8.8:80").is_ok() {
@@ -263,21 +262,23 @@ fn render_pair_qr_svg(host: &str, port: u16, code: &str, cert_fp: &str) -> Optio
     let qr = QrCode::new(payload.as_bytes()).ok()?;
     Some(
         qr.render::<svg::Color>()
-            .min_dimensions(156, 156)
+            .min_dimensions(200, 200)
             .quiet_zone(true)
-            .dark_color(svg::Color("#16161A"))
-            .light_color(svg::Color("#F2ECE0"))
+            .dark_color(svg::Color("#000000"))
+            .light_color(svg::Color("#FFFFFF"))
             .build(),
     )
 }
 
 fn apply_window_theme(window: &WebviewWindow, theme_mode: &str, glass_tint: u8) {
     match theme_mode {
-        "blurred_glass" => {
+        "blurred_glass" | "glass" => {
+            // Pure crystal-clear Windows 11 frosted glass at 0% (alpha=1, zero white/color washout),
+            // gently deepening neutral translucency (alpha 1..88) as Glass Clarity slider increases.
             let pct = glass_tint.min(100) as u32;
-            let alpha = (28 + (pct * 182) / 100) as u8;
-            if apply_acrylic(window, Some((20, 21, 24, alpha))).is_err() {
-                let _ = apply_mica(window, Some(true));
+            let alpha = (1 + (pct * 87) / 100) as u8;
+            if apply_acrylic(window, Some((18, 18, 20, alpha))).is_err() {
+                let _ = apply_mica(window, None);
             }
         }
         _ => {
@@ -285,6 +286,60 @@ fn apply_window_theme(window: &WebviewWindow, theme_mode: &str, glass_tint: u8) 
             let _ = clear_mica(window);
         }
     }
+}
+
+fn attach_main_window_close_handler(window: &WebviewWindow, settings: Arc<StdRwLock<PcSettings>>, app: AppHandle) {
+    let win_for_close = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            let close_to_tray = settings.read().map(|g| g.close_to_tray).unwrap_or(true);
+            if close_to_tray {
+                // Allow the WebView2 window to destroy completely so tray RAM drops below 15 MB;
+                // RunEvent::ExitRequested keeps the lightweight Rust daemon alive in the tray.
+                let _ = win_for_close.destroy();
+            } else {
+                api.prevent_close();
+                EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+                app.exit(0);
+            }
+        }
+    });
+}
+
+fn destroy_main_window_to_tray(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.destroy();
+    }
+}
+
+fn spawn_or_show_main_window(app: &AppHandle, settings: &Arc<StdRwLock<PcSettings>>) -> Option<WebviewWindow> {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Some(w);
+    }
+    let (theme, tint) = settings
+        .read()
+        .map(|g| (g.theme_mode.clone(), g.glass_tint))
+        .unwrap_or_else(|_| ("greyish_black".to_string(), 35));
+    let created = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Solenne")
+        .inner_size(880.0, 600.0)
+        .min_inner_size(760.0, 520.0)
+        .resizable(true)
+        .maximizable(true)
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .center()
+        .visible(true)
+        .build()
+        .ok()?;
+    apply_window_theme(&created, &theme, tint);
+    attach_main_window_close_handler(&created, settings.clone(), app.clone());
+    let _ = created.set_focus();
+    Some(created)
 }
 
 fn sync_tray_labels(
@@ -318,7 +373,6 @@ async fn build_gui_state(
     mic_muted: &Arc<AtomicBool>,
     sleep_timer_end_epoch: &Arc<AtomicU64>,
     settings: &Arc<StdRwLock<PcSettings>>,
-    discord_status: &Arc<StdRwLock<String>>,
     usb_status: &Arc<StdRwLock<String>>,
     firewall_status: &Arc<StdRwLock<String>>,
     local_lyrics: &Arc<StdRwLock<LocalLyricsIndex>>,
@@ -423,10 +477,6 @@ async fn build_gui_state(
     let sleep_timer_remaining_secs = end_ts.saturating_sub(now_unix_secs());
 
     let cur_settings = settings.read().map(|g| g.clone()).unwrap_or_default();
-    let cur_discord = discord_status
-        .read()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| "Off".into());
     let cur_usb = usb_status
         .read()
         .map(|g| g.clone())
@@ -440,7 +490,9 @@ async fn build_gui_state(
 
     sync_tray_labels(tray, &connected_devices, paused, &cur_settings.active_profile);
 
+    let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
     GuiState {
+        pc_name,
         pc_ip,
         ws_port: WS_PORT,
         track,
@@ -456,7 +508,6 @@ async fn build_gui_state(
         pairing_ttl_secs,
         sharing_paused: paused,
         settings: cur_settings,
-        discord_status: cur_discord,
         local_index_count,
         lyrics_source,
         detected_sessions: snap.detected_sessions,
@@ -479,7 +530,6 @@ fn emit_state_async(
     mic_muted: Arc<AtomicBool>,
     sleep_timer_end_epoch: Arc<AtomicU64>,
     settings: Arc<StdRwLock<PcSettings>>,
-    discord_status: Arc<StdRwLock<String>>,
     usb_status: Arc<StdRwLock<String>>,
     firewall_status: Arc<StdRwLock<String>>,
     local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
@@ -488,8 +538,18 @@ fn emit_state_async(
     logs: Arc<StdRwLock<Vec<LogEntry>>>,
     tray: Arc<TrayHandles>,
 ) {
-    obs_sync::spawn_obs_sync_task();
     tauri::async_runtime::spawn(async move {
+        if app.get_webview_window("main").is_none() {
+            // Ultra-lightweight tray mode: update tray labels only, skip GuiState/QR serialization
+            let connected_devices = connected.read().await.clone();
+            let paused = sharing_paused.load(Ordering::Relaxed);
+            let active_prof = settings
+                .read()
+                .map(|g| g.active_profile.clone())
+                .unwrap_or_else(|_| "Music".into());
+            sync_tray_labels(&tray, &connected_devices, paused, &active_prof);
+            return;
+        }
         let state = build_gui_state(
             &security,
             &snapshot,
@@ -498,7 +558,6 @@ fn emit_state_async(
             &mic_muted,
             &sleep_timer_end_epoch,
             &settings,
-            &discord_status,
             &usb_status,
             &firewall_status,
             &local_lyrics,
@@ -512,61 +571,16 @@ fn emit_state_async(
     });
 }
 
-fn sync_discord_from_snapshot(
-    snap: &MediaSnapshot,
-    discord_tx: &std_mpsc::Sender<DiscordRpcCmd>,
-) {
-    let track_info = match &snap.track {
-        Some(ServerMessage::Track {
-            title,
-            artist,
-            album,
-            duration_ms,
-            source,
-            ..
-        }) if !title.trim().is_empty() => Some((
-            title.clone(),
-            artist.clone(),
-            album.clone(),
-            source.clone(),
-            *duration_ms,
-        )),
-        _ => None,
-    };
-
-    let Some((title, artist, album, source, duration_ms)) = track_info else {
-        let _ = discord_tx.send(DiscordRpcCmd::Clear);
-        return;
-    };
-
-    let (is_playing, position_ms) = match &snap.playback {
-        Some(ServerMessage::Playback {
-            state, position_ms, ..
-        }) => (state == "playing", *position_ms),
-        _ => (false, 0),
-    };
-
-    let _ = discord_tx.send(DiscordRpcCmd::TrackUpdate {
-        title,
-        artist,
-        album,
-        source,
-        duration_ms,
-        position_ms,
-        is_playing,
-    });
-}
 
 fn spawn_local_lyrics_lookup(
-    track_id: String,
-    title: String,
-    artist: String,
+    track: (String, String, String),
     local_lyrics: Arc<StdRwLock<LocalLyricsIndex>>,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     settings: Arc<StdRwLock<PcSettings>>,
     broadcast_tx: broadcast::Sender<ServerMessage>,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
 ) {
+    let (track_id, title, artist) = track;
     tauri::async_runtime::spawn(async move {
         let found = tokio::task::spawn_blocking(move || {
             local_lyrics
@@ -616,7 +630,6 @@ pub(crate) async fn current_gui_from_state(state: &State<'_, AppState>) -> GuiSt
         &state.mic_muted,
         &state.sleep_timer_end_epoch,
         &state.settings,
-        &state.discord_status,
         &state.usb_status,
         &state.firewall_status,
         &state.local_lyrics,
@@ -669,11 +682,17 @@ async fn revoke_device(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<GuiState, String> {
-    {
+    let revoked = {
         let mut sec = state.security.lock().await;
-        if sec.revoke_device(&id) {
-            push_log(&state.logs, "warn", "Unpaired a device");
-        }
+        sec.revoke_device(&id)
+    };
+    if revoked {
+        push_log(&state.logs, "warn", "Unpaired a device");
+        let _ = state.broadcast_tx.send(ServerMessage::Error {
+            code: "device_revoked".into(),
+            message: id.clone(),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     }
     let gui = current_gui_from_state(&state).await;
     let _ = app.emit("solenne://state", gui.clone());
@@ -717,8 +736,11 @@ async fn set_theme_mode(
     state: State<'_, AppState>,
 ) -> Result<GuiState, String> {
     let clean = match mode.as_str() {
-        "blurred_glass" | "greyish_black" | "creamy_white" | "system" => mode,
-        _ => "blurred_glass".to_string(),
+        "blurred_glass" | "glass" => "blurred_glass".to_string(),
+        "greyish_black" | "dark" => "greyish_black".to_string(),
+        "creamy_white" | "light" => "creamy_white".to_string(),
+        "system" => "system".to_string(),
+        _ => "greyish_black".to_string(),
     };
     let tint = if let Ok(mut g) = state.settings.write() {
         g.theme_mode = clean.clone();
@@ -800,6 +822,7 @@ async fn set_sleep_timer(
     } else {
         let target = now_unix_secs() + minutes * 60;
         state.sleep_timer_end_epoch.store(target, Ordering::Relaxed);
+        state.sleep_timer_notify.notify_one();
         push_log(&state.logs, "info", format!("Sleep timer set for {minutes} min"));
     }
     let gui = current_gui_from_state(&state).await;
@@ -842,6 +865,53 @@ async fn check_firewall(app: AppHandle, state: State<'_, AppState>) -> Result<Gu
     let gui = current_gui_from_state(&state).await;
     let _ = app.emit("solenne://state", gui.clone());
     Ok(gui)
+}
+
+#[tauri::command]
+async fn allow_firewall_port(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    let res = tokio::task::spawn_blocking(|| add_windows_firewall_rule(WS_PORT))
+        .await
+        .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(status) => {
+            if let Ok(mut g) = state.firewall_status.write() {
+                *g = status.clone();
+            }
+            push_log(&state.logs, "info", format!("Firewall updated: {status}"));
+        }
+        Err(err) => {
+            push_log(&state.logs, "warn", err.clone());
+        }
+    }
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    res.map(|_| gui)
+}
+
+#[tauri::command]
+async fn complete_setup_wizard(
+    auto_start: Option<bool>,
+    usb_auto_bridge: Option<bool>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GuiState, String> {
+    let mut next = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    next.setup_completed = true;
+    if let Some(a) = auto_start {
+        next.auto_start = a;
+    }
+    if let Some(u) = usb_auto_bridge {
+        next.usb_auto_bridge = u;
+    }
+    push_log(&state.logs, "info", "Completed Windows first-time setup wizard");
+    update_pc_settings(next, app, state).await
+}
+
+#[tauri::command]
+async fn reset_setup_wizard(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    let mut next = state.settings.read().map(|g| g.clone()).unwrap_or_default();
+    next.setup_completed = false;
+    update_pc_settings(next, app, state).await
 }
 
 #[tauri::command]
@@ -1079,7 +1149,6 @@ async fn update_pc_settings(
     if !next.deck_profiles.iter().any(|p| p.name == next.active_profile) {
         next.active_profile = next.deck_profiles[0].name.clone();
     }
-    next.discord_client_id = next.discord_client_id.trim().to_string();
     next.music_folders = cleaned_folders.clone();
     next.ignored_apps = cleaned_ignored.clone();
     next.adb_path = if next.adb_path.trim().is_empty() {
@@ -1132,7 +1201,7 @@ async fn update_pc_settings(
     }
 
     if hotkeys_changed {
-        let _ = state.hotkey_tx.send(HotkeyConfig {
+        state.hotkey_ctrl.update(HotkeyConfig {
             open: next.hotkey_open.clone(),
             pair: next.hotkey_pair.clone(),
             pause: next.hotkey_pause.clone(),
@@ -1151,7 +1220,6 @@ async fn update_pc_settings(
         let sleep_w = state.sleep_timer_end_epoch.clone();
         let set_w = state.settings.clone();
         let bcast_w = state.broadcast_tx.clone();
-        let dstat_w = state.discord_status.clone();
         let ustat_w = state.usb_status.clone();
         let fw_w = state.firewall_status.clone();
         let lyr_w = state.local_lyrics.clone();
@@ -1171,7 +1239,7 @@ async fn update_pc_settings(
                 let _ = bcast_w.send(cw_msg);
             }
             emit_state_async(
-                app_w, sec_w, snap_w, conn_w, pause_w, mic_w, sleep_w, set_w, dstat_w, ustat_w, fw_w,
+                app_w, sec_w, snap_w, conn_w, pause_w, mic_w, sleep_w, set_w, ustat_w, fw_w,
                 lyr_w, res_w, w_arc, logs_w, tray_w,
             );
         });
@@ -1203,11 +1271,6 @@ async fn update_pc_settings(
         }
     }
 
-    let _ = state.discord_tx.send(DiscordRpcCmd::Configure {
-        enabled: next.discord_rpc_enabled,
-        client_id: next.discord_client_id.clone(),
-    });
-
     if folders_changed {
         let idx_arc = state.local_lyrics.clone();
         let app_c = app.clone();
@@ -1218,7 +1281,6 @@ async fn update_pc_settings(
         let mic_c = state.mic_muted.clone();
         let sleep_c = state.sleep_timer_end_epoch.clone();
         let set_c = state.settings.clone();
-        let dstat_c = state.discord_status.clone();
         let ustat_c = state.usb_status.clone();
         let fw_c = state.firewall_status.clone();
         let res_c = state.resource_usage.clone();
@@ -1249,7 +1311,6 @@ async fn update_pc_settings(
                     let mic_n = mic_c.clone();
                     let sleep_n = sleep_c.clone();
                     let set_n = set_c.clone();
-                    let dstat_n = dstat_c.clone();
                     let ustat_n = ustat_c.clone();
                     let fw_n = fw_c.clone();
                     let idx_n = idx_arc.clone();
@@ -1261,19 +1322,19 @@ async fn update_pc_settings(
                         emit_state_async(
                             app_n.clone(), sec_n.clone(), snap_n.clone(), conn_n.clone(),
                             pause_n.clone(), mic_n.clone(), sleep_n.clone(), set_n.clone(),
-                            dstat_n.clone(), ustat_n.clone(), fw_n.clone(), idx_n.clone(),
+                            ustat_n.clone(), fw_n.clone(), idx_n.clone(),
                             res_n.clone(), w_n.clone(), logs_n.clone(), tray_n.clone(),
                         );
                     });
                     spawn_local_lyrics_lookup(
-                        id, title, artist, idx_arc.clone(), snap_c.clone(), set_c.clone(),
+                        (id, title, artist), idx_arc.clone(), snap_c.clone(), set_c.clone(),
                         bcast_c, notify_cb,
                     );
                 }
             }
 
             emit_state_async(
-                app_c, sec_c, snap_c, conn_c, pause_c, mic_c, sleep_c, set_c, dstat_c, ustat_c,
+                app_c, sec_c, snap_c, conn_c, pause_c, mic_c, sleep_c, set_c, ustat_c,
                 fw_c, idx_arc, res_c, w_c, logs_c, tray_c,
             );
         });
@@ -1310,12 +1371,268 @@ fn close_or_hide_window(app: AppHandle, state: State<'_, AppState>) {
         .map(|g| g.close_to_tray)
         .unwrap_or(true);
     if close_to_tray {
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.hide();
-        }
+        destroy_main_window_to_tray(&app);
     } else {
+        EXPLICIT_QUIT.store(true, Ordering::SeqCst);
         app.exit(0);
     }
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.destroy();
+    }
+    let app_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        app_exit.exit(0);
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        std::process::exit(0);
+    });
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PcUpdateInfo {
+    current_version: String,
+    latest_version: String,
+    update_available: bool,
+    release_url: String,
+    release_notes: String,
+    published_at: String,
+    download_url: Option<String>,
+    asset_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateDownloadProgress {
+    downloaded: u64,
+    total: u64,
+    percent: u8,
+}
+
+fn parse_semver_tuple(v: &str) -> (u32, u32, u32) {
+    let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
+    let core = clean.split('-').next().unwrap_or(clean);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+#[tauri::command]
+async fn check_pc_update() -> Result<PcUpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    tokio::task::spawn_blocking(move || {
+        let ua = format!("Solenne-PC/{current}");
+        let fetch_json = |url: &str| -> Result<serde_json::Value, String> {
+            let resp = ureq::get(url)
+                .set("Accept", "application/vnd.github+json")
+                .set("User-Agent", &ua)
+                .timeout(std::time::Duration::from_secs(10))
+                .call()
+                .map_err(|e| format!("GitHub request failed: {e}"))?;
+            resp.into_json::<serde_json::Value>()
+                .map_err(|e| format!("Invalid GitHub JSON: {e}"))
+        };
+
+        let release_obj = match fetch_json("https://api.github.com/repos/omkarnub/Solenne/releases/latest") {
+            Ok(v) => Some(v),
+            Err(_) => match fetch_json("https://api.github.com/repos/omkarnub/Solenne/releases?per_page=1") {
+                Ok(arr) => arr.as_array().and_then(|a| a.first().cloned()),
+                Err(e) if e.contains("404") => None,
+                Err(e) => return Err(e),
+            },
+        };
+        let Some(release_obj) = release_obj else {
+            return Ok(PcUpdateInfo {
+                current_version: current.clone(),
+                latest_version: current,
+                update_available: false,
+                release_url: "https://github.com/omkarnub/Solenne/releases".to_string(),
+                release_notes: String::new(),
+                published_at: String::new(),
+                download_url: None,
+                asset_name: None,
+            });
+        };
+
+        let tag = release_obj
+            .get("tag_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&current)
+            .trim()
+            .to_string();
+        let latest_clean = tag.trim_start_matches('v').trim_start_matches('V').to_string();
+        let release_url = release_obj
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://github.com/omkarnub/Solenne/releases")
+            .to_string();
+        let release_notes = release_obj
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(600)
+            .collect::<String>();
+        let published_at = release_obj
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let mut download_url: Option<String> = None;
+        let mut asset_name: Option<String> = None;
+        if let Some(assets) = release_obj.get("assets").and_then(|v| v.as_array()) {
+            let mut best_rank = 0u8;
+            for a in assets {
+                let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let url = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
+                let low = name.to_ascii_lowercase();
+                let rank = if low.ends_with("-setup.exe") || (low.contains("setup") && low.ends_with(".exe")) {
+                    3
+                } else if low.ends_with(".exe") {
+                    2
+                } else if low.ends_with(".msi") {
+                    1
+                } else {
+                    0
+                };
+                if rank > best_rank && !url.is_empty() {
+                    best_rank = rank;
+                    download_url = Some(url.to_string());
+                    asset_name = Some(name.to_string());
+                }
+            }
+        }
+
+        let update_available = parse_semver_tuple(&latest_clean) > parse_semver_tuple(&current);
+        Ok(PcUpdateInfo {
+            current_version: current,
+            latest_version: latest_clean,
+            update_available,
+            release_url,
+            release_notes,
+            published_at,
+            download_url,
+            asset_name,
+        })
+    })
+    .await
+    .map_err(|e| format!("Update check task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn download_and_install_pc_update(
+    download_url: String,
+    version: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let url = download_url.trim().to_string();
+    let allowed = url.starts_with("https://github.com/omkarnub/Solenne/")
+        || url.starts_with("https://objects.githubusercontent.com/")
+        || url.starts_with("https://release-assets.githubusercontent.com/");
+    if !allowed {
+        return Err("Refusing to download update from untrusted URL".to_string());
+    }
+
+    let safe_ver: String = version
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    let ext = if url.to_ascii_lowercase().ends_with(".msi") { "msi" } else { "exe" };
+    let dest = std::env::temp_dir().join(format!(
+        "Solenne-Update-{}.{ext}",
+        if safe_ver.is_empty() { "latest" } else { &safe_ver }
+    ));
+
+    let app_prog = app.clone();
+    let dest_dl = dest.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        use std::io::{Read, Write};
+        let ua = format!("Solenne-PC/{}", env!("CARGO_PKG_VERSION"));
+        let resp = ureq::get(&url)
+            .set("User-Agent", &ua)
+            .timeout(std::time::Duration::from_secs(120))
+            .call()
+            .map_err(|e| format!("Download failed: {e}"))?;
+        let total = resp
+            .header("Content-Length")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+
+        let mut reader = resp.into_reader();
+        let mut file = std::fs::File::create(&dest_dl)
+            .map_err(|e| format!("Cannot create installer file: {e}"))?;
+
+        let mut buf = [0u8; 65536];
+        let mut downloaded: u64 = 0;
+        let mut last_emit: u64 = 0;
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| format!("Read error: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| format!("Write error: {e}"))?;
+            downloaded += n as u64;
+            if downloaded - last_emit >= 131072 || (total > 0 && downloaded >= total) {
+                last_emit = downloaded;
+                let pct = downloaded
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .map(|p| p.min(100) as u8)
+                    .unwrap_or(0);
+                let _ = app_prog.emit(
+                    "update_download_progress",
+                    UpdateDownloadProgress {
+                        downloaded,
+                        total,
+                        percent: pct,
+                    },
+                );
+            }
+        }
+        let _ = file.flush();
+        let _ = app_prog.emit(
+            "update_download_progress",
+            UpdateDownloadProgress {
+                downloaded,
+                total: if total > 0 { total } else { downloaded },
+                percent: 100,
+            },
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Download task failed: {e}"))??;
+
+    push_log(&state.logs, "info", format!("Launching downloaded installer: {}", dest.display()));
+    std::process::Command::new(&dest)
+        .spawn()
+        .map_err(|e| format!("Failed to launch installer: {e}"))?;
+
+    let app_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+        app_exit.exit(0);
+    });
+
+    Ok(dest.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return Err("Only http/https URLs are allowed".to_string());
+    }
+    pc_settings::shell_execute_open(trimmed)
+        .map_err(|e| format!("Failed to open URL: {e}"))
 }
 
 fn spawn_or_focus_face_studio(app: &AppHandle, _theme_mode: &str, _glass_tint: u8) -> Result<(), String> {
@@ -1350,6 +1667,8 @@ async fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<
     let mut candidates = Vec::<std::path::PathBuf>::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("bundle-resources").join("face-studio").join("solenne-face-studio.exe"));
+            candidates.push(dir.join("resources").join("face-studio").join("solenne-face-studio.exe"));
             candidates.push(dir.join("solenne-face-studio.exe"));
             candidates.push(dir.join("face-studio").join("solenne-face-studio.exe"));
             // Dev layout: pc/target/{debug,release}/solenne-pc.exe -> ../../../face-studio/target/release/
@@ -1369,7 +1688,12 @@ async fn open_face_studio(app: AppHandle, state: State<'_, AppState>) -> Result<
 
     for bin in candidates {
         if bin.is_file() {
-            if std::process::Command::new(&bin).spawn().is_ok() {
+            use std::os::windows::process::CommandExt;
+            if std::process::Command::new(&bin)
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .is_ok()
+            {
                 push_log(
                     &state.logs,
                     "info",
@@ -1557,37 +1881,79 @@ fn spawn_face_studio_bridge(
                 let mut header_end: Option<usize> = None;
                 let mut content_len: usize = 0;
 
-                loop {
-                    let n = match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == [b'\r', b'\n', b'\r', b'\n']) {
-                            header_end = Some(pos + 4);
-                            let hdr_str = String::from_utf8_lossy(&buf[..pos]);
-                            for line in hdr_str.lines() {
-                                if let Some((k, v)) = line.split_once(':') {
-                                    if k.trim().eq_ignore_ascii_case("content-length") {
-                                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                let read_result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                    loop {
+                        let n = match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == *b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                                for line in hdr_str.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    if let Some(he) = header_end {
-                        if buf.len() >= he + content_len {
+                        if let Some(he) = header_end {
+                            if buf.len() >= he + content_len {
+                                break;
+                            }
+                        }
+                        if buf.len() > 24 * 1024 * 1024 {
                             break;
                         }
                     }
-                    if buf.len() > 24 * 1024 * 1024 {
-                        break;
-                    }
+                })
+                .await;
+                if read_result.is_err() {
+                    return;
                 }
 
                 let Some(he) = header_end else { return; };
                 let hdr_str = String::from_utf8_lossy(&buf[..he]);
+                let mut origin_hdr: Option<String> = None;
+                for line in hdr_str.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("origin") {
+                            origin_hdr = Some(v.trim().to_string());
+                        }
+                    }
+                }
+                let is_allowed_origin = match origin_hdr.as_deref() {
+                    None => true,
+                    Some("null") => true,
+                    Some(o) => {
+                        let lo = o.to_ascii_lowercase();
+                        lo == "tauri://localhost"
+                            || lo == "https://tauri.localhost"
+                            || lo == "http://tauri.localhost"
+                            || lo.starts_with("http://localhost:")
+                            || lo == "http://localhost"
+                            || lo.starts_with("http://127.0.0.1:")
+                            || lo == "http://127.0.0.1"
+                    }
+                };
+                if !is_allowed_origin {
+                    let body = r#"{"error":"forbidden origin"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+                let allow_origin = origin_hdr.as_deref().unwrap_or("http://127.0.0.1:9444");
+
                 let mut req_line = hdr_str.lines().next().unwrap_or("").split_whitespace();
                 let method = req_line.next().unwrap_or("");
                 let raw_path = req_line.next().unwrap_or("/");
@@ -1631,7 +1997,7 @@ fn spawn_face_studio_bridge(
                 };
 
                 let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: {allow_origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     resp_body.len(),
                     resp_body
                 );
@@ -1645,45 +2011,17 @@ fn spawn_face_studio_bridge(
 
 #[tauri::command]
 async fn push_faces_to_phone(app: AppHandle, state: State<'_, AppState>, faces_json: String) -> Result<usize, String> {
-    let dir = SecurityState::data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("faces_deck.json"), &faces_json);
-    let count = serde_json::from_str::<Vec<serde_json::Value>>(&faces_json)
-        .map(|v| v.len())
-        .unwrap_or(0);
-    let msgs = crate::protocol::build_faces_deck_messages(&faces_json);
-    let total = msgs.len().max(1);
-    let mut receivers = 0usize;
-    for (idx, msg) in msgs.into_iter().enumerate() {
-        receivers = receivers.max(state.broadcast_tx.send(msg).unwrap_or(0));
-        let current = idx + 1;
-        let pct = ((current * 100) / total).min(100);
-        let stage = if current == total {
-            format!("Finalizing {count} face(s)…")
-        } else {
-            format!("Sending chunk {current} / {total}…")
-        };
-        let _ = app.emit(
-            "faces-push-progress",
-            serde_json::json!({
-                "current": current,
-                "total": total,
-                "pct": pct,
-                "stage": stage
-            }),
-        );
-    }
-    push_log(
-        &state.logs,
-        "info",
-        format!("Pushed {count} face preset(s) to {receivers} connected phone(s)"),
-    );
-    Ok(receivers)
+    Ok(broadcast_faces_payload(&app, &state.broadcast_tx, &state.logs, &faces_json))
 }
 
 fn main() {
-    let (sec_state, tls_config) =
-        SecurityState::load_or_init().expect("Failed to initialize Solenne TLS/Security");
+    let (sec_state, tls_config) = match SecurityState::load_or_init() {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("[Solenne] Failed to initialize TLS/Security: {e}");
+            return;
+        }
+    };
     let cert_fp = sec_state.cert_fp.clone();
     let mdns_daemon = start_mdns(&cert_fp);
 
@@ -1693,47 +2031,41 @@ fn main() {
     let sharing_paused = Arc::new(AtomicBool::new(false));
     let mic_muted = Arc::new(AtomicBool::new(false));
     let sleep_timer_end_epoch = Arc::new(AtomicU64::new(0));
+    let sleep_timer_notify = Arc::new(Notify::new());
+    let has_client = Arc::new(AtomicBool::new(false));
+    let client_wake = Arc::new(Notify::new());
     let loaded_settings = PcSettings::load();
     let media_filter = Arc::new(StdRwLock::new(MediaFilterConfig {
         pinned_source: loaded_settings.media_source_mode.clone(),
         ignored_apps: loaded_settings.ignored_apps.clone(),
     }));
     let settings = Arc::new(StdRwLock::new(loaded_settings.clone()));
-    let discord_status = Arc::new(StdRwLock::new(String::from("Off")));
     let usb_status = Arc::new(StdRwLock::new(String::from("Idle")));
     let firewall_status = Arc::new(StdRwLock::new(String::from("Not checked")));
     let local_lyrics = Arc::new(StdRwLock::new(LocalLyricsIndex::default()));
     let resource_usage = Arc::new(StdRwLock::new(ResourceUsage::default()));
     let weather = Arc::new(StdRwLock::new(WeatherData::default()));
     let logs = Arc::new(StdRwLock::new(Vec::<LogEntry>::new()));
-    push_log(&logs, "info", "Solenne PC v6.0 started");
+    push_log(&logs, "info", format!("Solenne PC v{} started", env!("CARGO_PKG_VERSION")));
 
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ServerMessage>();
     let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(64);
     let (media_cmd_tx, media_cmd_rx) = mpsc::unbounded_channel::<MediaCommand>();
     let (deck_cmd_tx, mut deck_cmd_rx) = mpsc::unbounded_channel::<PhoneDeckCommand>();
 
-    tauri::Builder::default()
+    let app_result = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(st) = app.try_state::<AppState>() {
+                let _ = spawn_or_show_main_window(app, &st.settings);
+            }
+        }))
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            if let Some(window) = app.get_webview_window("main") {
-                apply_window_theme(&window, &loaded_settings.theme_mode, loaded_settings.glass_tint);
-                if loaded_settings.start_hidden {
-                    let _ = window.hide();
-                }
-
-                let win_for_close = window.clone();
-                let set_for_close = settings.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        let hide = set_for_close.read().map(|g| g.close_to_tray).unwrap_or(true);
-                        if hide {
-                            api.prevent_close();
-                            let _ = win_for_close.hide();
-                        }
-                    }
-                });
+            // Zero-flash startup: when start_hidden is enabled, NEVER create or show the main window.
+            // The app boots silently into the <15 MB tray daemon with zero GUI flash.
+            if !loaded_settings.start_hidden {
+                let _ = spawn_or_show_main_window(&app_handle, &settings);
             }
 
             // Rich Native Windows System Tray Menu
@@ -1771,7 +2103,6 @@ fn main() {
                 let mic_c = mic_muted.clone();
                 let sleep_c = sleep_timer_end_epoch.clone();
                 let set_c = settings.clone();
-                let dstat_c = discord_status.clone();
                 let ustat_c = usb_status.clone();
                 let fw_c = firewall_status.clone();
                 let lyr_c = local_lyrics.clone();
@@ -1783,17 +2114,26 @@ fn main() {
                     emit_state_async(
                         app_c.clone(), sec_c.clone(), snap_c.clone(), conn_c.clone(),
                         pause_c.clone(), mic_c.clone(), sleep_c.clone(), set_c.clone(),
-                        dstat_c.clone(), ustat_c.clone(), fw_c.clone(), lyr_c.clone(),
+                        ustat_c.clone(), fw_c.clone(), lyr_c.clone(),
                         res_c.clone(), w_c.clone(), logs_c.clone(), tray_c.clone(),
                     );
                 })
             };
 
+            let audio_is_active: Arc<dyn Fn() -> bool + Send + Sync> = {
+                let app_a = app_handle.clone();
+                let client_a = has_client.clone();
+                Arc::new(move || {
+                    client_a.load(Ordering::Relaxed) || app_a.get_webview_window("main").is_some()
+                })
+            };
             let audio_cmd_tx = spawn_audio_thread(
                 event_tx.clone(),
                 mic_muted.clone(),
                 notify_ui.clone(),
+                audio_is_active,
             );
+            obs_sync::spawn_obs_sync_task(has_client.clone(), client_wake.clone());
 
             let sec_tray = security.clone();
             let set_tray = settings.clone();
@@ -1807,11 +2147,7 @@ fn main() {
                 .tooltip("Solenne PC")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
+                        let _ = spawn_or_show_main_window(app, &set_tray);
                     }
                     "face_studio" => {
                         let (theme, tint) = set_tray
@@ -1831,11 +2167,7 @@ fn main() {
                             notify_c();
                             let _ = app_c.emit("solenne://navigate", "devices");
                         });
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
+                        let _ = spawn_or_show_main_window(app, &set_tray);
                     }
                     "prof_music" | "prof_study" | "prof_gaming" => {
                         let next_prof = match event.id.as_ref() {
@@ -1856,19 +2188,21 @@ fn main() {
                         push_log(&logs_tray, "info", if next { "Paused sharing (tray)" } else { "Resumed sharing (tray)" });
                         notify_tray();
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                        let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
-                            if w.is_visible().unwrap_or(false) {
-                                let _ = w.hide();
+                .on_tray_icon_event({
+                    let set_click = settings.clone();
+                    move |tray, event| {
+                        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                            let app = tray.app_handle();
+                            if app.get_webview_window("main").is_some() {
+                                destroy_main_window_to_tray(app);
                             } else {
-                                let _ = w.show();
-                                let _ = w.unminimize();
-                                let _ = w.set_focus();
+                                let _ = spawn_or_show_main_window(app, &set_click);
                             }
                         }
                     }
@@ -1896,22 +2230,23 @@ fn main() {
                 });
             }
 
-            // Sleep timer watchdog (checks once per second when active)
+            // Sleep timer watchdog (0 wakeups/sec when inactive; wakes immediately on arming)
             {
                 let sleep_watch = sleep_timer_end_epoch.clone();
+                let sleep_notify = sleep_timer_notify.clone();
                 let snap_watch = snapshot.clone();
                 let media_watch = media_cmd_tx.clone();
                 let logs_watch = logs.clone();
                 let notify_watch = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
                     loop {
-                        interval.tick().await;
                         let end_ts = sleep_watch.load(Ordering::Relaxed);
                         if end_ts == 0 {
+                            sleep_notify.notified().await;
                             continue;
                         }
-                        if now_unix_secs() >= end_ts {
+                        let now = now_unix_secs();
+                        if now >= end_ts {
                             sleep_watch.store(0, Ordering::Relaxed);
                             let playing = matches!(
                                 &snap_watch.read().await.playback,
@@ -1922,28 +2257,49 @@ fn main() {
                             }
                             push_log(&logs_watch, "info", "Sleep timer finished — paused playback");
                             notify_watch();
+                            continue;
+                        }
+                        let sleep_dur = std::time::Duration::from_secs((end_ts - now).min(60));
+                        tokio::select! {
+                            _ = tokio::time::sleep(sleep_dur) => {}
+                            _ = sleep_notify.notified() => {}
                         }
                     }
                 });
             }
 
-            // 2s Live PC System Telemetry Sampler (CPU, GPU, RAM, Thermals, Network, Drives, Monitors)
+            // 2.5s Live PC System Telemetry Sampler (lazy init + 0 wakeups/sec when no phone is connected)
             {
                 let snap_tel = snapshot.clone();
                 let bcast_tel = broadcast_tx.clone();
                 let logs_tel = logs.clone();
+                let conn_tel = connected.clone();
+                let wake_tel = client_wake.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut collector = tokio::task::spawn_blocking(system_telemetry::FullTelemetryCollector::new)
-                        .await
-                        .ok();
+                    let mut collector: Option<system_telemetry::FullTelemetryCollector> = None;
                     let mut last_windows: Vec<protocol::WindowItem> = Vec::new();
                     let mut clip_history: Vec<ClipboardEntry> = Vec::new();
                     let mut last_notif_len: usize = 0;
                     let mut tick: u64 = 0;
                     let mut interval = tokio::time::interval(std::time::Duration::from_millis(2500));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     loop {
+                        if conn_tel.read().await.is_empty() {
+                            // Zero-CPU idle: park completely until a phone connects (no eager PowerShell spawns on tray boot).
+                            wake_tel.notified().await;
+                            continue;
+                        }
                         interval.tick().await;
+                        if conn_tel.read().await.is_empty() {
+                            continue;
+                        }
                         tick = tick.wrapping_add(1);
+
+                        if collector.is_none() {
+                            collector = tokio::task::spawn_blocking(system_telemetry::FullTelemetryCollector::new)
+                                .await
+                                .ok();
+                        }
 
                         // Sample CPU/GPU/RAM/Net/Drives/Monitors on blocking pool
                         if let Some(mut col) = collector.take() {
@@ -2018,14 +2374,21 @@ fn main() {
                 });
             }
 
-            // 1s Live App Resource Usage Sampler (emits lightweight solenne://metrics)
+            // Live App Resource Usage Sampler (pauses completely when closed to tray for ~0% idle CPU)
             {
                 let res_m = resource_usage.clone();
                 let app_m = app_handle.clone();
                 std::thread::spawn(move || {
                     let mut sampler = ProcessMetricsSampler::new();
                     loop {
-                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        if app_m.get_webview_window("main").is_none() {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            continue;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        if app_m.get_webview_window("main").is_none() {
+                            continue;
+                        }
                         let usage = sampler.sample();
                         if let Ok(mut g) = res_m.write() {
                             *g = usage.clone();
@@ -2130,18 +2493,28 @@ fn main() {
                 });
             }
 
-            // Auto-Context Engine (200ms zero-jitter native Win32 foreground app watcher)
+            // Auto-Context Engine (250ms native Win32 foreground app watcher; 0 wakeups/sec when disconnected)
             {
                 let set_ac = settings.clone();
                 let snap_ac = snapshot.clone();
+                let conn_ac = connected.clone();
+                let wake_ac = client_wake.clone();
                 let bcast_ac = broadcast_tx.clone();
                 let logs_ac = logs.clone();
                 let notify_ac = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(200));
+                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     let mut engine = Some(auto_context::AutoContextEngine::new());
                     loop {
+                        if conn_ac.read().await.is_empty() {
+                            wake_ac.notified().await;
+                            continue;
+                        }
                         interval.tick().await;
+                        if conn_ac.read().await.is_empty() {
+                            continue;
+                        }
                         let (cur_prof, profiles) = set_ac
                             .read()
                             .map(|g| (g.active_profile.clone(), g.deck_profiles.clone()))
@@ -2183,13 +2556,33 @@ fn main() {
 
             // Optional USB ADB Auto-Bridge loop
             {
+                let fw_init = firewall_status.clone();
+                let notify_fw = notify_ui.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(status) = tokio::task::spawn_blocking(|| check_windows_firewall(WS_PORT)).await {
+                        if let Ok(mut g) = fw_init.write() {
+                            *g = status;
+                        }
+                        notify_fw();
+                    }
+                });
+            }
+
+            {
                 let set_usb = settings.clone();
+                let conn_usb = connected.clone();
                 let ustat_usb = usb_status.clone();
                 let notify_usb = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+                    let mut adb_missing_backoff = false;
                     loop {
-                        interval.tick().await;
+                        let wait_secs = if adb_missing_backoff { 60 } else { 10 };
+                        tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                        // Skip spawning adb.exe if a phone is already connected via USB
+                        if conn_usb.read().await.iter().any(|d| d.connection_type.eq_ignore_ascii_case("usb")) {
+                            adb_missing_backoff = false;
+                            continue;
+                        }
                         let (enabled, adb_bin) = set_usb
                             .read()
                             .map(|g| (g.usb_auto_bridge, g.adb_path.clone()))
@@ -2200,32 +2593,33 @@ fn main() {
                         let res = tokio::task::spawn_blocking(move || run_adb_reverse(&adb_bin, WS_PORT))
                             .await
                             .ok();
-                        if let Some(Ok(msg)) = res {
-                            let mut changed = false;
-                            if let Ok(mut g) = ustat_usb.write() {
-                                if *g != msg {
-                                    *g = msg;
-                                    changed = true;
+                        match res {
+                            Some(Ok(msg)) => {
+                                adb_missing_backoff = false;
+                                let mut changed = false;
+                                if let Ok(mut g) = ustat_usb.write() {
+                                    if *g != msg {
+                                        *g = msg;
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
+                                    notify_usb();
                                 }
                             }
-                            if changed {
-                                notify_usb();
+                            Some(Err(err)) => {
+                                adb_missing_backoff = err.starts_with("ADB not found");
                             }
+                            None => {}
                         }
                     }
                 });
             }
 
-            let discord_tx = spawn_discord_rpc_thread(
-                loaded_settings.discord_rpc_enabled,
-                loaded_settings.discord_client_id.clone(),
-                discord_status.clone(),
-                notify_ui.clone(),
-            );
-
             // Native Windows Global Hotkeys (Open Window, Pair Device, Pause Sharing)
-            let hotkey_tx = {
+            let hotkey_ctrl = {
                 let app_hk = app_handle.clone();
+                let set_hk = settings.clone();
                 let sec_hk = security.clone();
                 let pause_hk = sharing_paused.clone();
                 let logs_hk = logs.clone();
@@ -2237,22 +2631,14 @@ fn main() {
                 };
                 spawn_hotkey_thread(init_hk, move |action| match action {
                     HotkeyAction::OpenWindow => {
-                        if let Some(w) = app_hk.get_webview_window("main") {
-                            if w.is_visible().unwrap_or(false) {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.show();
-                                let _ = w.unminimize();
-                                let _ = w.set_focus();
-                            }
+                        if app_hk.get_webview_window("main").is_some() {
+                            destroy_main_window_to_tray(&app_hk);
+                        } else {
+                            let _ = spawn_or_show_main_window(&app_hk, &set_hk);
                         }
                     }
                     HotkeyAction::PairDevice => {
-                        if let Some(w) = app_hk.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.unminimize();
-                            let _ = w.set_focus();
-                        }
+                        let _ = spawn_or_show_main_window(&app_hk, &set_hk);
                         let _ = app_hk.emit("solenne://navigate", "devices");
                         let sec_p = sec_hk.clone();
                         let logs_p = logs_hk.clone();
@@ -2283,9 +2669,9 @@ fn main() {
                 sharing_paused: sharing_paused.clone(),
                 mic_muted: mic_muted.clone(),
                 sleep_timer_end_epoch: sleep_timer_end_epoch.clone(),
+                sleep_timer_notify: sleep_timer_notify.clone(),
                 settings: settings.clone(),
                 media_filter: media_filter.clone(),
-                discord_status: discord_status.clone(),
                 usb_status: usb_status.clone(),
                 firewall_status: firewall_status.clone(),
                 local_lyrics: local_lyrics.clone(),
@@ -2296,8 +2682,7 @@ fn main() {
                 broadcast_tx: broadcast_tx.clone(),
                 media_cmd_tx: media_cmd_tx.clone(),
                 audio_cmd_tx: audio_cmd_tx.clone(),
-                discord_tx: discord_tx.clone(),
-                hotkey_tx,
+                hotkey_ctrl,
                 _mdns: mdns_daemon,
             });
 
@@ -2310,14 +2695,9 @@ fn main() {
                 let snap_bcast = snapshot.clone();
                 let set_bcast = settings.clone();
                 let notify_c = notify_ui.clone();
-                let discord_c = discord_tx.clone();
                 let lyr_c = local_lyrics.clone();
                 tauri::async_runtime::spawn(async move {
                     while let Some(msg) = event_rx.recv().await {
-                        let is_media_evt = matches!(
-                            msg,
-                            ServerMessage::Track { .. } | ServerMessage::Playback { .. }
-                        );
                         let is_private_media = matches!(
                             msg,
                             ServerMessage::Track { .. }
@@ -2349,14 +2729,10 @@ fn main() {
                         if let Some((id, title, artist)) = track_for_local_lyrics {
                             if !title.trim().is_empty() {
                                 spawn_local_lyrics_lookup(
-                                    id, title, artist, lyr_c.clone(), snap_bcast.clone(),
+                                    (id, title, artist), lyr_c.clone(), snap_bcast.clone(),
                                     set_bcast.clone(), bcast_clone.clone(), notify_c.clone(),
                                 );
                             }
-                        }
-                        if is_media_evt {
-                            let cur_snap = snap_bcast.read().await.clone();
-                            sync_discord_from_snapshot(&cur_snap, &discord_c);
                         }
                         notify_c();
                     }
@@ -2400,29 +2776,44 @@ fn main() {
                 let conn_srv = connected.clone();
                 let pause_srv = sharing_paused.clone();
                 let set_dock = settings.clone();
+                let pause_dock = sharing_paused.clone();
                 let media_dock = media_cmd_tx.clone();
                 let audio_dock = audio_cmd_tx.clone();
                 let logs_dock = logs.clone();
                 let app_dock = app_handle.clone();
                 let notify_c = notify_ui.clone();
 
+                let has_client_evt = has_client.clone();
+                let wake_evt = client_wake.clone();
                 let on_clients_changed: Arc<dyn Fn(Option<bool>) + Send + Sync> =
                     Arc::new(move |dock_evt| {
                         if let Some(is_connect) = dock_evt {
+                            has_client_evt.store(is_connect, Ordering::Relaxed);
+                            if is_connect {
+                                wake_evt.notify_waiters();
+                            }
                             let cur = set_dock.read().map(|g| g.clone()).unwrap_or_default();
                             if is_connect {
+                                pause_dock.store(false, Ordering::Relaxed);
                                 push_log(&logs_dock, "info", "Phone connected");
                                 if cur.notify_connected {
                                     let _ = app_dock.emit("solenne://toast", "Phone connected");
                                 }
                                 match cur.on_connect_action.as_str() {
-                                    "profile_music" => {
+                                    "profile_music" | "profile_study" | "profile_gaming" => {
+                                        let prof = match cur.on_connect_action.as_str() {
+                                            "profile_study" => "Study",
+                                            "profile_gaming" => "Gaming",
+                                            _ => "Music",
+                                        };
                                         if let Ok(mut g) = set_dock.write() {
-                                            g.active_profile = "Music".into();
+                                            g.active_profile = prof.into();
                                             g.save();
                                         }
                                     }
                                     "vol_50" => { let _ = audio_dock.send(AudioCommand::SetMaster(50)); }
+                                    "vol_75" => { let _ = audio_dock.send(AudioCommand::SetMaster(75)); }
+                                    "unmute_audio" => { let _ = audio_dock.send(AudioCommand::ToggleMute); }
                                     _ => {}
                                 }
                             } else {
@@ -2433,6 +2824,11 @@ fn main() {
                                 match cur.on_disconnect_action.as_str() {
                                     "pause_media" => { let _ = media_dock.send(MediaCommand::PlayPause); }
                                     "mute_audio" => { let _ = audio_dock.send(AudioCommand::ToggleMute); }
+                                    "mute_mic" => { let _ = audio_dock.send(AudioCommand::ToggleMicMute); }
+                                    "pause_and_mute" => {
+                                        let _ = media_dock.send(MediaCommand::PlayPause);
+                                        let _ = audio_dock.send(AudioCommand::ToggleMute);
+                                    }
                                     "lock_pc" => lock_windows_workstation(),
                                     _ => {}
                                 }
@@ -2467,6 +2863,9 @@ fn main() {
             set_sleep_timer,
             rescan_local_lyrics,
             check_firewall,
+            allow_firewall_port,
+            complete_setup_wizard,
+            reset_setup_wizard,
             open_data_folder,
             export_settings_json,
             import_settings_json,
@@ -2497,6 +2896,7 @@ fn main() {
             minimize_window,
             toggle_maximize_window,
             close_or_hide_window,
+            quit_app,
             open_face_studio,
             list_custom_faces,
             list_custom_faces_meta,
@@ -2504,7 +2904,23 @@ fn main() {
             save_custom_face,
             delete_custom_face,
             push_faces_to_phone,
+            check_pc_update,
+            download_and_install_pc_update,
+            open_external_url,
         ])
-        .run(tauri::generate_context!())
-        .expect("Error running Solenne PC");
+        .build(tauri::generate_context!());
+    let app = match app_result {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("[Solenne] Failed to build Tauri application: {e}");
+            return;
+        }
+    };
+    app.run(|_app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !EXPLICIT_QUIT.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 use std::env;
 use std::fs;
 use std::io::{Read, Write};
@@ -26,27 +27,39 @@ fn assets_root() -> PathBuf {
 }
 
 fn content_type(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("html") | Some("htm") => "text/html; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("js") | Some("mjs") => "application/javascript; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("webp") => "image/webp",
-        Some("gif") => "image/gif",
-        Some("ttf") => "font/ttf",
-        Some("otf") => "font/otf",
-        Some("woff2") => "font/woff2",
-        Some("woff") => "font/woff",
-        Some("mp4") => "video/mp4",
-        _ => "application/octet-stream",
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return "application/octet-stream";
+    };
+    if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+        "text/html; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("css") {
+        "text/css; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs") {
+        "application/javascript; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("json") {
+        "application/json; charset=utf-8"
+    } else if ext.eq_ignore_ascii_case("svg") {
+        "image/svg+xml"
+    } else if ext.eq_ignore_ascii_case("png") {
+        "image/png"
+    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        "image/jpeg"
+    } else if ext.eq_ignore_ascii_case("webp") {
+        "image/webp"
+    } else if ext.eq_ignore_ascii_case("gif") {
+        "image/gif"
+    } else if ext.eq_ignore_ascii_case("ttf") {
+        "font/ttf"
+    } else if ext.eq_ignore_ascii_case("otf") {
+        "font/otf"
+    } else if ext.eq_ignore_ascii_case("woff2") {
+        "font/woff2"
+    } else if ext.eq_ignore_ascii_case("woff") {
+        "font/woff"
+    } else if ext.eq_ignore_ascii_case("mp4") {
+        "video/mp4"
+    } else {
+        "application/octet-stream"
     }
 }
 
@@ -87,10 +100,17 @@ fn safe_join(root: &Path, raw_path: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    Some(full)
+    let canon_root = root.canonicalize().ok()?;
+    let canon_full = full.canonicalize().ok()?;
+    if !canon_full.starts_with(&canon_root) || !canon_full.is_file() {
+        return None;
+    }
+    Some(canon_full)
 }
 
 fn handle_client(mut stream: TcpStream, root: &Path) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
     let mut buf = [0u8; 4096];
     let n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,
@@ -157,8 +177,20 @@ fn main() {
         eprintln!("[solenne-face-studio] Missing assets/index.html in {}", root.display());
         std::process::exit(1);
     }
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost");
-    let port = listener.local_addr().expect("local addr").port();
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[solenne-face-studio] Failed to bind localhost: {e}");
+            std::process::exit(1);
+        }
+    };
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(e) => {
+            eprintln!("[solenne-face-studio] Failed to read local address: {e}");
+            std::process::exit(1);
+        }
+    };
     let url = format!("http://127.0.0.1:{port}/index.html");
     println!("[solenne-face-studio] Serving {} on {url}", root.display());
     open_app_window(&url);

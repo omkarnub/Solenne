@@ -1,7 +1,7 @@
 use crate::protocol::{ClipboardEntry, DriveInfo, MonitorInfo, ServerMessage, WindowItem};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
@@ -184,8 +184,6 @@ struct SlowHostSample {
     ram_used_gb: f32,
     ram_total_gb: f32,
     ram_pct: f32,
-    rx_bytes: u64,
-    tx_bytes: u64,
     drives: Vec<DriveInfo>,
     monitors: Vec<MonitorInfo>,
 }
@@ -196,13 +194,6 @@ $os = Get-CimInstance Win32_OperatingSystem
 $totalGb = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
 $freeGb = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
 $usedGb = [math]::Round(($totalGb - $freeGb), 2)
-$rx = 0; $tx = 0
-foreach ($nic in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
-  if ($nic.OperationalStatus -eq 'Up' -and $nic.NetworkInterfaceType -ne 'Loopback') {
-    $st = $nic.GetIPv4Statistics()
-    $rx += $st.BytesReceived; $tx += $st.BytesSent
-  }
-}
 $drives = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 'Fixed' } | ForEach-Object {
   @{
     letter = $_.Name.TrimEnd('\')
@@ -223,8 +214,6 @@ $mons = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
 @{
   ram_used_gb = $usedGb
   ram_total_gb = $totalGb
-  rx = $rx
-  tx = $tx
   drives = $drives
   monitors = $mons
 } | ConvertTo-Json -Compress -Depth 4
@@ -253,9 +242,6 @@ $mons = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
     } else {
         0.0
     };
-    let rx_bytes = v.get("rx").and_then(|x| x.as_u64()).unwrap_or(0);
-    let tx_bytes = v.get("tx").and_then(|x| x.as_u64()).unwrap_or(0);
-
     let parse_drives = |val: Option<&serde_json::Value>| -> Vec<DriveInfo> {
         let mut res = Vec::new();
         let Some(node) = val else { return res };
@@ -311,8 +297,6 @@ $mons = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
         ram_used_gb,
         ram_total_gb,
         ram_pct,
-        rx_bytes,
-        tx_bytes,
         drives: parse_drives(v.get("drives")),
         monitors: parse_monitors(v.get("monitors")),
     }
@@ -320,9 +304,6 @@ $mons = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
 
 pub struct FullTelemetryCollector {
     cpu: SystemCpuSampler,
-    last_rx: u64,
-    last_tx: u64,
-    last_net_wall: Instant,
     cached_host: SlowHostSample,
     tick_count: u64,
     ema_cpu: Option<f32>,
@@ -338,9 +319,6 @@ impl FullTelemetryCollector {
         let cpu_temp = query_cpu_temp_c();
         Self {
             cpu: SystemCpuSampler::new(),
-            last_rx: host.rx_bytes,
-            last_tx: host.tx_bytes,
-            last_net_wall: Instant::now(),
             cached_host: host,
             tick_count: 0,
             ema_cpu: None,
@@ -389,11 +367,7 @@ impl FullTelemetryCollector {
         // 4. Slow PowerShell tasks (drives/monitors every ~90s, CPU temp every ~15s) -> reset CPU baseline after!
         let mut ran_ps = false;
         if self.tick_count % 36 == 18 {
-            let next = sample_host_snapshot();
-            self.last_rx = next.rx_bytes;
-            self.last_tx = next.tx_bytes;
-            self.last_net_wall = Instant::now();
-            self.cached_host = next;
+            self.cached_host = sample_host_snapshot();
             ran_ps = true;
         }
         if self.tick_count % 6 == 3 {
@@ -457,17 +431,17 @@ impl FullTelemetryCollector {
 
 fn query_recycle_bin_stats() -> (u64, u64) {
     #[repr(C)]
-    struct SHQUERYRBINFO {
+    struct ShQueryRbInfo {
         cb_size: u32,
         i64_size: i64,
         i64_num_items: i64,
     }
     #[link(name = "shell32")]
     extern "system" {
-        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_info: *mut SHQUERYRBINFO) -> i32;
+        fn SHQueryRecycleBinW(psz_root_path: *const u16, p_info: *mut ShQueryRbInfo) -> i32;
     }
-    let mut info = SHQUERYRBINFO {
-        cb_size: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+    let mut info = ShQueryRbInfo {
+        cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
         i64_size: 0,
         i64_num_items: 0,
     };
@@ -753,10 +727,12 @@ pub fn smart_toggle_app_window(target: &str, label: &str) -> bool {
         if !target_stem.is_empty() && !proc_norm.is_empty() && proc_norm == target_stem {
             return true;
         }
-        if !label_norm.is_empty() && !proc_norm.is_empty() {
-            if proc_norm == label_norm || (label_norm.len() >= 4 && proc_norm.contains(&label_norm)) {
-                return true;
-            }
+        if !label_norm.is_empty()
+            && !proc_norm.is_empty()
+            && (proc_norm == label_norm
+                || (label_norm.len() >= 4 && proc_norm.contains(&label_norm)))
+        {
+            return true;
         }
         if !label_first_word.is_empty() && !proc_norm.is_empty() && proc_norm == label_first_word {
             return true;
@@ -881,26 +857,60 @@ pub fn send_numpad_key(key: &str) -> bool {
 // =========================================================================
 
 pub fn read_pc_clipboard_text() -> Option<String> {
-    let out = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            "Get-Clipboard -Format Text -Raw",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const CF_UNICODETEXT: u32 = 13;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+        fn OpenClipboard(hwnd_new_owner: *mut core::ffi::c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(u_format: u32) -> *mut core::ffi::c_void;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(hmem: *mut core::ffi::c_void) -> *const u16;
+        fn GlobalUnlock(hmem: *mut core::ffi::c_void) -> i32;
+        fn GlobalSize(hmem: *mut core::ffi::c_void) -> usize;
+    }
+
+    static LAST_CLIP_SEQ: AtomicU32 = AtomicU32::new(0);
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    if seq != 0 && seq == LAST_CLIP_SEQ.load(Ordering::Relaxed) {
         return None;
     }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s.chars().take(600).collect())
+
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        let result = if !handle.is_null() {
+            let ptr = GlobalLock(handle);
+            let max_u16 = (GlobalSize(handle) / 2).min(4096);
+            let text = if !ptr.is_null() && max_u16 > 0 {
+                let slice = std::slice::from_raw_parts(ptr, max_u16);
+                let len = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+                let s = String::from_utf16_lossy(&slice[..len]).trim().to_string();
+                let _ = GlobalUnlock(handle);
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s.chars().take(600).collect())
+                }
+            } else {
+                if !ptr.is_null() {
+                    let _ = GlobalUnlock(handle);
+                }
+                None
+            };
+            text
+        } else {
+            None
+        };
+        let _ = CloseClipboard();
+        LAST_CLIP_SEQ.store(seq, Ordering::Relaxed);
+        result
     }
 }
 

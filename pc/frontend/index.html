@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="blurred_glass">
+<html lang="en" data-theme="greyish_black">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Solenne</title>
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="solenne-inline-slider.css" />
+  <link rel="stylesheet" href="setup_wizard.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -13,9 +14,11 @@
     <header class="titlebar" data-tauri-drag-region>
       <div class="tb-left" data-tauri-drag-region>
         <span class="brand-mark" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-            <rect x="2" y="2" width="12" height="12" rx="3.5" stroke="currentColor" stroke-width="1.45" opacity="0.9"/>
-            <circle cx="8" cy="8" r="2.2" fill="currentColor"/>
+          <svg width="17" height="17" viewBox="0 0 64 64" fill="currentColor" aria-hidden="true">
+            <path d="M9.18,4.00 H24.92 A5.18,5.18 0 0,1 30.10,9.18 A20.92,20.92 0 0,1 9.18,30.10 A5.18,5.18 0 0,1 4.00,24.92 V9.18 A5.18,5.18 0 0,1 9.18,4.00 Z" transform="rotate(0 32 32)"/>
+            <path d="M9.18,4.00 H24.92 A5.18,5.18 0 0,1 30.10,9.18 A20.92,20.92 0 0,1 9.18,30.10 A5.18,5.18 0 0,1 4.00,24.92 V9.18 A5.18,5.18 0 0,1 9.18,4.00 Z" transform="rotate(90 32 32)"/>
+            <path d="M9.18,4.00 H24.92 A5.18,5.18 0 0,1 30.10,9.18 A20.92,20.92 0 0,1 9.18,30.10 A5.18,5.18 0 0,1 4.00,24.92 V9.18 A5.18,5.18 0 0,1 9.18,4.00 Z" transform="rotate(180 32 32)"/>
+            <path d="M9.18,4.00 H24.92 A5.18,5.18 0 0,1 30.10,9.18 A20.92,20.92 0 0,1 9.18,30.10 A5.18,5.18 0 0,1 4.00,24.92 V9.18 A5.18,5.18 0 0,1 9.18,4.00 Z" transform="rotate(270 32 32)"/>
           </svg>
         </span>
         <span class="brand-title" data-tauri-drag-region>Solenne</span>
@@ -34,7 +37,7 @@
             <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4" stroke="currentColor" stroke-width="1.3"/>
           </svg>
         </button>
-        <button id="btnClose" class="win-btn win-btn-close" type="button" title="Close" aria-label="Close">
+        <button id="btnClose" class="win-btn win-btn-close" type="button" title="Close to tray (keeps daemon under 15 MB RAM)" aria-label="Close to tray">
           <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
             <path d="M2.7 2.7L9.3 9.3M9.3 2.7L2.7 9.3" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
           </svg>
@@ -47,64 +50,71 @@
       <aside class="sidebar">
         <nav class="nav-list" aria-label="Main navigation">
           <button class="nav-item active" data-nav="home" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 11l8-7 8 7v9H4z"/>
             </svg>
             <span>Home</span>
           </button>
           <button class="nav-item" data-nav="devices" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="7" y="2.5" width="10" height="19" rx="2.2"/><line x1="10.5" y1="18" x2="13.5" y2="18"/>
             </svg>
             <span>Devices</span>
           </button>
           <button class="nav-item" data-nav="music" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>
             </svg>
-            <span>Music</span>
+            <span>Music &amp; audio</span>
           </button>
           <button class="nav-item" data-nav="deck" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/>
-              <rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/>
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/>
             </svg>
-            <span>Deck</span>
+            <span>Deck studio</span>
           </button>
           <button class="nav-item" data-nav="clock" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/>
             </svg>
             <span>Faces</span>
           </button>
-          <button class="nav-item" data-nav="appearance" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" opacity="0.22"/>
-            </svg>
-            <span>Appearance</span>
-          </button>
-          <button class="nav-item" data-nav="shortcuts" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14.5h8"/>
-            </svg>
-            <span>Shortcuts</span>
-          </button>
           <button class="nav-item" data-nav="settings" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 7h16M4 17h16M9 4v6M15 14v6"/>
             </svg>
             <span>Settings</span>
           </button>
-          <button class="nav-item" data-nav="logs" type="button">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/>
-            </svg>
-            <span>Logs &amp; About</span>
-          </button>
+          <div id="sidebarSettingsSubmenu" class="nav-submenu" role="group" aria-label="Settings sections">
+            <button class="nav-subitem active" data-sidebar-settings-tab="appearance" type="button">Appearance</button>
+            <button class="nav-subitem" data-sidebar-settings-tab="general" type="button">General &amp; shortcuts</button>
+            <button class="nav-subitem" data-sidebar-settings-tab="connection" type="button">Connection &amp; backup</button>
+            <button class="nav-subitem" data-sidebar-settings-tab="updates" type="button">Updates &amp; logs</button>
+          </div>
         </nav>
 
         <div class="sidebar-footer">
-          <div class="sidebar-ver mono-num">Solenne · v11.0</div>
+          <div class="sidebar-footer-meta">
+            <button id="btnSidebarVersion" class="sidebar-ver-btn mono-num" type="button" title="View version and updates">
+              <span id="sidebarUpdateDot" class="update-dot hidden" aria-hidden="true"></span>
+              <span id="sidebarVerText">v1.0.0</span>
+            </button>
+          </div>
+          <div class="sidebar-footer-actions">
+            <button id="btnSidebarUpdate" class="sidebar-action-btn" type="button" title="Check for updates">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+              </svg>
+              <span>Update</span>
+            </button>
+            <button id="btnSidebarExit" class="sidebar-action-btn exit" type="button" title="Quit Solenne completely">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+              </svg>
+              <span>Exit</span>
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -122,29 +132,43 @@
             </button>
           </div>
 
-          <!-- Phone Status & Quick Actions -->
-          <div class="card hero-phone-card">
+          <!-- Docked Phone Status & Quick Actions -->
+          <div id="homeHeroCard" class="card hero-phone-card">
             <div class="hero-phone-left">
-              <div class="phone-icon-box">
+              <div id="dockedPhoneIllustration" class="docked-phone-svg-wrap hidden" aria-hidden="true">
+                <svg width="136" height="72" viewBox="0 0 160 84" fill="none" stroke="currentColor">
+                  <rect x="2" y="2" width="156" height="80" rx="15" stroke-width="1.5" opacity="0.85"/>
+                  <rect x="8" y="8" width="144" height="68" rx="10" fill="var(--surface-recessed)" stroke-width="1" opacity="0.7"/>
+                  <rect x="148" y="34" width="2" height="16" rx="1" fill="currentColor" stroke="none" opacity="0.45"/>
+                  <text id="dockSvgTime" x="80" y="45" text-anchor="middle" fill="currentColor" stroke="none" font-family="Instrument Serif, Georgia, serif" font-size="24" letter-spacing="0.04em">12:00</text>
+                  <text id="dockSvgSub" x="80" y="62" text-anchor="middle" fill="currentColor" stroke="none" font-family="Inter, Segoe UI, sans-serif" font-size="8.5" opacity="0.6">SOLENNE DOCK</text>
+                </svg>
+              </div>
+              <div id="disconnectedPhoneIcon" class="phone-icon-box">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
                   <rect x="6" y="2.5" width="12" height="19" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/>
                 </svg>
               </div>
               <div class="hero-phone-meta">
                 <div class="hero-phone-name-row">
-                  <span id="homePhoneName" class="card-title-lg">No phone connected</span>
+                  <span id="homePhoneName" class="card-title-lg">No device connected</span>
                   <span id="homeConnBadge" class="badge">Disconnected</span>
                 </div>
                 <div class="hero-phone-sub">
-                  <span id="homePhoneIp">Open Solenne on your phone or pair below</span>
+                  <span id="homePhoneIp">Open Solenne on your phone or connect below</span>
                   <span class="dot-sep">·</span>
                   <span id="homePhoneBattery" class="mono-num">Battery —</span>
+                </div>
+                <div id="homePhoneStatsRow" class="dock-stats-row hidden mono-num">
+                  <span id="homeStatTransport" class="dock-stat-chip">Wi-Fi</span>
+                  <span id="homeStatProfile" class="dock-stat-chip">Profile: Music</span>
+                  <span id="homeStatBattery" class="dock-stat-chip">Battery —</span>
                 </div>
               </div>
             </div>
             <div class="hero-actions">
-              <button id="btnHomePause" class="secondary-btn" type="button">Pause Sharing</button>
-              <button id="btnHomePair" class="primary-btn" type="button">Pair Device</button>
+              <button id="btnHomePause" class="secondary-btn hidden" type="button">Pause</button>
+              <button id="btnHomePair" class="primary-btn" type="button">Connect Device</button>
             </div>
           </div>
 
@@ -246,10 +270,6 @@
 
           <!-- Compact 3-Pill Live Status Strip -->
           <div class="status-strip">
-            <button id="btnHomeDiscord" class="status-pill" type="button" title="Click to toggle Discord Rich Presence">
-              <span class="pill-k">Discord</span>
-              <span id="homeDiscordVal" class="pill-v">Off</span>
-            </button>
             <button id="btnHomeLyrics" class="status-pill" type="button" title="Open Offline Local Lyrics settings">
               <span class="pill-k">Lyrics</span>
               <span id="homeLyricsVal" class="pill-v">Idle</span>
@@ -298,41 +318,9 @@
           <div class="view-header">
             <div>
               <h1 class="view-title">Devices</h1>
-              <p class="view-sub">Pair phones via QR or 6-digit code, manage trusted devices and dock actions</p>
+              <p class="view-sub mono-num">Trusted phones &amp; dock automations · Local server <span id="devicesPcAddr">127.0.0.1:9443</span></p>
             </div>
-            <button id="btnDevicesPair" class="primary-btn" type="button">Generate Code</button>
-          </div>
-
-          <!-- Pairing Card (Code + QR) -->
-          <div class="card pair-card">
-            <div class="pair-grid">
-              <div class="pair-left">
-                <div class="section-label">PAIR NEW DEVICE</div>
-                <p id="pairInstructions" class="row-sub">Click Generate Code to show a 6-digit code and scannable QR code (valid for 2 minutes).</p>
-                <div id="pairActiveBox" class="pair-active-box hidden">
-                  <div class="pair-code-row">
-                    <span id="pairCodeText" class="pair-code mono-num">000 000</span>
-                    <span id="pairCountdown" class="pair-ttl mono-num">02:00</span>
-                  </div>
-                  <div class="pair-bar-bg">
-                    <div id="pairBarFill" class="pair-bar-fill"></div>
-                  </div>
-                </div>
-                <div class="pair-meta-line mono-num">
-                  PC Address: <span id="devicesPcAddr">127.0.0.1:9443</span>
-                </div>
-              </div>
-              <div class="pair-qr-box">
-                <div id="pairQrContainer" class="qr-frame hidden"></div>
-                <div id="pairQrPlaceholder" class="qr-placeholder">
-                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.45">
-                    <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/>
-                    <rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2"/>
-                  </svg>
-                  <span>QR ready on Pair</span>
-                </div>
-              </div>
-            </div>
+            <button id="btnOpenSetupWizard" class="primary-btn" type="button">Connect Device</button>
           </div>
 
           <!-- Paired Phones -->
@@ -341,24 +329,24 @@
               <span class="section-label">PAIRED PHONES</span>
               <span id="pairedCountPill" class="micro-pill mono-num">0</span>
             </div>
-            <div id="pairedEmpty" class="empty-note">No paired phones yet.</div>
+            <div id="pairedEmpty" class="empty-note">No paired phones yet. Click Connect Device to pair over Wi-Fi or USB.</div>
             <div id="pairedList" class="device-list"></div>
           </div>
 
-          <!-- USB Bridge & Dock Actions -->
+          <!-- Cable & Dock Automations -->
           <div class="card">
             <div class="card-head">
-              <span class="section-label">USB BRIDGE &amp; DOCK ACTIONS</span>
-              <span id="usbStatusPill" class="micro-pill">Idle</span>
+              <span class="section-label">CABLE &amp; DOCK AUTOMATIONS</span>
+              <span id="usbStatusPill" class="micro-pill">Plug in USB</span>
             </div>
 
             <div class="setting-row">
               <div>
-                <div class="row-title">Auto-bridge USB (ADB Reverse)</div>
-                <div class="row-sub">Automatically tunnel tcp:9443 when phone connects via USB</div>
+                <div class="row-title">Auto-connect over USB</div>
+                <div class="row-sub">Automatically link your phone when plugged into this PC</div>
               </div>
               <div class="inline-actions">
-                <button id="btnBridgeUsb" class="secondary-btn sm" type="button">Bridge Now</button>
+                <button id="btnBridgeUsb" class="secondary-btn sm" type="button">Reconnect USB</button>
                 <label class="switch">
                   <input id="toggleUsbBridge" type="checkbox" />
                   <span class="switch-track"></span>
@@ -370,26 +358,32 @@
 
             <div class="setting-row">
               <div>
-                <div class="row-title">On phone connect</div>
-                <div class="row-sub">Automatic action when your phone docks</div>
+                <div class="row-title">When phone connects</div>
+                <div class="row-sub">Automatic PC action the moment your phone docks</div>
               </div>
               <select id="selectOnConnect" class="glass-select">
                 <option value="none">Do nothing</option>
                 <option value="profile_music">Switch to Music profile</option>
+                <option value="profile_study">Switch to Study profile</option>
+                <option value="profile_gaming">Switch to Gaming profile</option>
                 <option value="vol_50">Set PC volume to 50%</option>
+                <option value="vol_75">Set PC volume to 75%</option>
+                <option value="unmute_audio">Unmute PC audio</option>
               </select>
             </div>
 
             <div class="setting-row">
               <div>
-                <div class="row-title">On phone disconnect</div>
-                <div class="row-sub">Automatic action when your phone unplugs</div>
+                <div class="row-title">When phone disconnects</div>
+                <div class="row-sub">Automatic PC action when your phone unplugs</div>
               </div>
               <select id="selectOnDisconnect" class="glass-select">
                 <option value="none">Do nothing</option>
                 <option value="pause_media">Pause PC media</option>
                 <option value="mute_audio">Mute PC audio</option>
-                <option value="lock_pc">Lock PC</option>
+                <option value="mute_mic">Mute microphone</option>
+                <option value="pause_and_mute">Pause media &amp; mute audio</option>
+                <option value="lock_pc">Lock Windows PC</option>
               </select>
             </div>
           </div>
@@ -400,7 +394,7 @@
           <div class="view-header">
             <div>
               <h1 class="view-title">Music</h1>
-              <p class="view-sub">Per-app volume mixer, media source picker, Discord Rich Presence and offline local lyrics</p>
+              <p class="view-sub">Per-app volume mixer, media source picker, and offline local lyrics</p>
             </div>
           </div>
 
@@ -444,38 +438,12 @@
             <div class="setting-row">
               <div>
                 <div class="row-title">Share song information &amp; artwork</div>
-                <div class="row-sub">When off, hides track title, artist and cover art from phone &amp; Discord while keeping volume and playback buttons active</div>
+                <div class="row-sub">When off, hides track title, artist and cover art from your phone while keeping volume and playback buttons active</div>
               </div>
               <label class="switch">
                 <input id="toggleShareSongInfo" type="checkbox" />
                 <span class="switch-track"></span>
               </label>
-            </div>
-          </div>
-
-          <!-- Discord Rich Presence -->
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">DISCORD RICH PRESENCE</span>
-              <span id="discordStatusPill" class="micro-pill">Off</span>
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Show playing track on Discord</div>
-                <div class="row-sub">Uses native Discord IPC + 600px artwork + live timestamps</div>
-              </div>
-              <label class="switch">
-                <input id="toggleDiscord" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div id="discordPreviewBox" class="preview-strip">
-              <span class="preview-label">PREVIEW</span>
-              <span id="discordPreviewText" class="preview-text">Idle · waiting for playback</span>
-            </div>
-            <div class="input-row">
-              <input id="inputDiscordId" class="glass-input mono-num" type="text" placeholder="Discord Application ID (from discord.com/developers)" autocomplete="off" spellcheck="false" />
-              <button id="btnSaveDiscordId" class="secondary-btn sm" type="button">Save</button>
             </div>
           </div>
 
@@ -510,7 +478,7 @@
               <span id="dsSyncPill" class="micro-pill ds-sync-pill"><i class="ds-sync-dot"></i><span id="dsSyncText">Synced</span></span>
               <button id="dsBtnUndo" class="secondary-btn sm" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
               <button id="dsBtnRedo" class="secondary-btn sm" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
-              <button id="dsBtnToggleAc" class="secondary-btn sm" type="button">Auto-Context · <span id="acStatusPill">Auto ON</span></button>
+              <button id="dsBtnToggleAc" class="secondary-btn sm" type="button" hidden aria-hidden="true">Auto-Context · <span id="acStatusPill">Auto ON</span></button>
               <button id="dsBtnResetDefault" class="ghost-btn" type="button">Reset Default</button>
             </div>
           </div>
@@ -707,318 +675,326 @@
           <div id="facesPresetGrid" class="faces-grid"></div>
         </section>
 
-        <!-- 5. APPEARANCE VIEW (Live 3 Modes!) -->
-        <section id="view-appearance" class="view">
-          <div class="view-header">
-            <div>
-              <h1 class="view-title">Appearance</h1>
-              <p class="view-sub">Choose your surface material and visual tone</p>
-            </div>
-          </div>
-
-          <div class="theme-cards">
-            <button class="theme-card active" data-theme-card="blurred_glass" type="button">
-              <div class="theme-preview preview-glass">
-                <span class="tp-bar"></span>
-                <span class="tp-card"></span>
-              </div>
-              <div class="theme-card-title">Blurred Glass</div>
-              <div class="theme-card-sub">Windows 11 Acrylic translucency with creamy highlights</div>
-            </button>
-
-            <button class="theme-card" data-theme-card="greyish_black" type="button">
-              <div class="theme-preview preview-dark">
-                <span class="tp-bar"></span>
-                <span class="tp-card"></span>
-              </div>
-              <div class="theme-card-title">Greyish Black</div>
-              <div class="theme-card-sub">Solid matte charcoal-slate for focused dark setups</div>
-            </button>
-
-            <button class="theme-card" data-theme-card="creamy_white" type="button">
-              <div class="theme-preview preview-cream">
-                <span class="tp-bar"></span>
-                <span class="tp-card"></span>
-              </div>
-              <div class="theme-card-title">Creamy White</div>
-              <div class="theme-card-sub">Soft warm cream surface with crisp charcoal ink</div>
-            </button>
-          </div>
-
-          <div class="card">
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Follow Windows system theme</div>
-                <div class="row-sub">Automatically switch between Greyish Black and Creamy White with Windows</div>
-              </div>
-              <button id="btnThemeSystem" class="secondary-btn sm" type="button">Use System</button>
-            </div>
-          </div>
-
-          <div id="glassTintCard" class="card">
-            <div class="card-head">
-              <span class="section-label">GLASS TINT</span>
-              <span id="glassTintPct" class="micro-pill mono-num">35%</span>
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Background tint strength</div>
-                <div class="row-sub">Slide left for clearer frosted glass, right for deeper dark tint</div>
-              </div>
-              <div class="tint-slider-wrap">
-                <span class="tint-end">Light</span>
-                <input id="glassTintSlider" class="vol-slider" type="range" min="0" max="100" value="35" aria-label="Glass tint" />
-                <span class="tint-end">Deep</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">ACCENT COLOUR</span>
-              <span id="accentNamePill" class="micro-pill">Default</span>
-            </div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Interactive highlight tone</div>
-                <div class="row-sub">Applies to primary buttons, switches, active tabs and sliders</div>
-              </div>
-              <div id="accentPicker" class="accent-picker" role="group" aria-label="Accent colour">
-                <button class="accent-dot accent-cream active" data-accent="cream" type="button" title="Default"></button>
-                <button class="accent-dot accent-sage" data-accent="sage" type="button" title="Sage"></button>
-                <button class="accent-dot accent-amber" data-accent="amber" type="button" title="Amber"></button>
-                <button class="accent-dot accent-slate" data-accent="slate" type="button" title="Slate"></button>
-                <button class="accent-dot accent-rose" data-accent="rose" type="button" title="Rose"></button>
-                <button class="accent-dot accent-violet" data-accent="violet" type="button" title="Violet"></button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 6. SHORTCUTS VIEW (Full Phase 4) -->
-        <section id="view-shortcuts" class="view">
-          <div class="view-header">
-            <div>
-              <h1 class="view-title">Shortcuts</h1>
-              <p class="view-sub">System-wide Windows hotkeys — work even when Solenne is hidden in the tray</p>
-            </div>
-            <button id="btnResetAllHotkeys" class="secondary-btn sm" type="button">Reset All</button>
-          </div>
-
-          <div id="shortcutClashBanner" class="clash-banner hidden">
-            Two shortcuts are using the same key combination. Change or clear one to avoid conflicts.
-          </div>
-
-          <div class="card">
-            <div class="section-label">GLOBAL HOTKEYS</div>
-
-            <div class="hotkey-row" data-hotkey-row="hotkey_open">
-              <div>
-                <div class="row-title">Open / Hide Solenne</div>
-                <div class="row-sub">Bring Solenne to the front or tuck it back into the tray</div>
-              </div>
-              <div class="hotkey-controls">
-                <span id="hkValOpen" class="kbd-pill mono-num">Ctrl+Alt+S</span>
-                <button class="secondary-btn sm" data-hk-record="hotkey_open" type="button">Record</button>
-                <button class="ghost-btn" data-hk-clear="hotkey_open" type="button">Clear</button>
-                <button class="ghost-btn" data-hk-reset="hotkey_open" type="button">Reset</button>
-              </div>
-            </div>
-
-            <div class="hairline-sep"></div>
-
-            <div class="hotkey-row" data-hotkey-row="hotkey_pair">
-              <div>
-                <div class="row-title">Pair New Device</div>
-                <div class="row-sub">Open Devices and immediately generate a fresh 6-digit code &amp; QR</div>
-              </div>
-              <div class="hotkey-controls">
-                <span id="hkValPair" class="kbd-pill mono-num">Ctrl+Alt+P</span>
-                <button class="secondary-btn sm" data-hk-record="hotkey_pair" type="button">Record</button>
-                <button class="ghost-btn" data-hk-clear="hotkey_pair" type="button">Clear</button>
-                <button class="ghost-btn" data-hk-reset="hotkey_pair" type="button">Reset</button>
-              </div>
-            </div>
-
-            <div class="hairline-sep"></div>
-
-            <div class="hotkey-row" data-hotkey-row="hotkey_pause">
-              <div>
-                <div class="row-title">Pause / Resume Sharing</div>
-                <div class="row-sub">Instantly pause or resume live sync with your phone</div>
-              </div>
-              <div class="hotkey-controls">
-                <span id="hkValPause" class="kbd-pill mono-num">Ctrl+Alt+M</span>
-                <button class="secondary-btn sm" data-hk-record="hotkey_pause" type="button">Record</button>
-                <button class="ghost-btn" data-hk-clear="hotkey_pause" type="button">Clear</button>
-                <button class="ghost-btn" data-hk-reset="hotkey_pause" type="button">Reset</button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 7. SETTINGS VIEW (Full Phase 2) -->
+        <!-- 6. SETTINGS VIEW (Consolidated 4 Segmented Sub-Tabs) -->
         <section id="view-settings" class="view">
           <div class="view-header">
             <div>
               <h1 class="view-title">Settings</h1>
-              <p class="view-sub">Startup, window behavior, connection diagnostics and backup</p>
+              <p class="view-sub">Appearance, startup, hotkeys, connection diagnostics and updates</p>
             </div>
           </div>
 
-          <div class="card">
-            <div class="section-label">STARTUP &amp; WINDOW</div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Start with Windows</div>
-                <div class="row-sub">Launch Solenne automatically when you sign in</div>
-              </div>
-              <label class="switch">
-                <input id="toggleAutostart" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Start hidden in tray</div>
-                <div class="row-sub">Run silently in the background on startup</div>
-              </div>
-              <label class="switch">
-                <input id="toggleStartHidden" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
-            </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Close button hides to tray</div>
-                <div class="row-sub">Keep music &amp; phone sync running when closing the window</div>
-              </div>
-              <label class="switch">
-                <input id="toggleCloseToTray" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
+          <div class="settings-seg-bar">
+            <div class="segmented settings-segmented" role="tablist" aria-label="Settings sections">
+              <button class="seg-btn active" data-settings-tab="appearance" role="tab" aria-selected="true" type="button">Appearance</button>
+              <button class="seg-btn" data-settings-tab="general" role="tab" aria-selected="false" type="button">General &amp; shortcuts</button>
+              <button class="seg-btn" data-settings-tab="connection" role="tab" aria-selected="false" type="button">Connection &amp; backup</button>
+              <button class="seg-btn" data-settings-tab="updates" role="tab" aria-selected="false" type="button">Updates, logs &amp; about</button>
             </div>
           </div>
 
-          <div class="card">
-            <div class="section-label">NOTIFICATIONS</div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Phone connected</div>
-                <div class="row-sub">Show a brief toast when your phone connects</div>
-              </div>
-              <label class="switch">
-                <input id="toggleNotifyConnected" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
+          <!-- Sub-tab 6A: Appearance -->
+          <div id="settings-panel-appearance" class="settings-panel active">
+            <div class="theme-cards">
+              <button class="theme-card active" data-theme-card="greyish_black" type="button">
+                <div class="theme-preview preview-dark">
+                  <span class="tp-bar"></span>
+                  <span class="tp-card"></span>
+                </div>
+                <div class="theme-card-title">Dark</div>
+                <div class="theme-card-sub">Matte #262626 charcoal</div>
+              </button>
+
+              <button class="theme-card" data-theme-card="creamy_white" type="button">
+                <div class="theme-preview preview-cream">
+                  <span class="tp-bar"></span>
+                  <span class="tp-card"></span>
+                </div>
+                <div class="theme-card-title">Creamy light</div>
+                <div class="theme-card-sub">Warm #FAF6EE paper</div>
+              </button>
+
+              <button class="theme-card" data-theme-card="blurred_glass" type="button">
+                <div class="theme-preview preview-glass">
+                  <span class="tp-bar"></span>
+                  <span class="tp-card"></span>
+                </div>
+                <div class="theme-card-title">Clear glass</div>
+                <div class="theme-card-sub">Frosted Windows 11 glass, no tint</div>
+              </button>
             </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Phone disconnected</div>
-                <div class="row-sub">Show a brief toast when your phone disconnects</div>
+
+            <div class="card">
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Follow Windows system theme</div>
+                  <div class="row-sub">Switch automatically between Dark and Creamy light with Windows</div>
+                </div>
+                <button id="btnThemeSystem" class="secondary-btn sm" type="button">Use System</button>
               </div>
-              <label class="switch">
-                <input id="toggleNotifyDisconnected" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
             </div>
-            <div class="hairline-sep"></div>
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Errors &amp; warnings</div>
-                <div class="row-sub">Alert when an action, ADB bridge, or sync error occurs</div>
+
+            <div id="glassTintCard" class="card">
+              <div class="card-head">
+                <span class="section-label">GLASS CLARITY</span>
+                <span id="glassTintPct" class="micro-pill mono-num">35%</span>
               </div>
-              <label class="switch">
-                <input id="toggleNotifyErrors" type="checkbox" />
-                <span class="switch-track"></span>
-              </label>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Frosted glass surface veil</div>
+                  <div class="row-sub">Applies to Clear glass — pure untinted frost, zero color mud</div>
+                </div>
+                <div class="tint-slider-wrap">
+                  <span class="tint-end">Clear</span>
+                  <input id="glassTintSlider" class="vol-slider" type="range" min="0" max="100" value="35" aria-label="Glass clarity" />
+                  <span class="tint-end">Frosted</span>
+                </div>
+              </div>
+            </div>
+
+          <!-- Sub-tab 6B: General & shortcuts -->
+          <div id="settings-panel-general" class="settings-panel">
+            <div class="card">
+              <div class="section-label">STARTUP &amp; TRAY</div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Start with Windows</div>
+                  <div class="row-sub">Launch Solenne automatically when you sign in</div>
+                </div>
+                <label class="switch">
+                  <input id="toggleAutostart" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="hairline-sep"></div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Start minimized in tray</div>
+                  <div class="row-sub">Boot straight into lightweight tray daemon mode</div>
+                </div>
+                <label class="switch">
+                  <input id="toggleStartHidden" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="hairline-sep"></div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Close button minimizes to tray</div>
+                  <div class="row-sub">Frees UI memory — keeps background daemon under 15 MB RAM</div>
+                </div>
+                <label class="switch">
+                  <input id="toggleCloseToTray" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="hairline-sep"></div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">First-time setup walkthrough</div>
+                  <div class="row-sub">Re-run the 5-step onboarding for theme, firewall, startup and phone pairing</div>
+                </div>
+                <button id="btnReplayOnboarding" class="secondary-btn sm" type="button">Launch Setup</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-label">NOTIFICATIONS</div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Phone connected</div>
+                  <div class="row-sub">Show a brief toast when your phone connects</div>
+                </div>
+                <label class="switch">
+                  <input id="toggleNotifyConnected" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="hairline-sep"></div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Phone disconnected</div>
+                  <div class="row-sub">Show a brief toast when your phone disconnects</div>
+                </div>
+                <label class="switch">
+                  <input id="toggleNotifyDisconnected" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="hairline-sep"></div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Errors &amp; warnings</div>
+                  <div class="row-sub">Alert when an action, ADB bridge, or sync error occurs</div>
+                </div>
+                <label class="switch">
+                  <input id="toggleNotifyErrors" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <div id="shortcutClashBanner" class="clash-banner hidden">
+              Two shortcuts are using the same key combination. Change or clear one to avoid conflicts.
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="section-label">GLOBAL HOTKEYS</span>
+                <button id="btnResetAllHotkeys" class="secondary-btn sm" type="button">Reset All</button>
+              </div>
+
+              <div class="hotkey-row" data-hotkey-row="hotkey_open">
+                <div>
+                  <div class="row-title">Open / Hide Solenne</div>
+                  <div class="row-sub">Bring Solenne to the front or unload it back to the tray</div>
+                </div>
+                <div class="hotkey-controls">
+                  <span id="hkValOpen" class="kbd-pill mono-num">Ctrl+Alt+S</span>
+                  <button class="secondary-btn sm" data-hk-record="hotkey_open" type="button">Record</button>
+                  <button class="ghost-btn" data-hk-clear="hotkey_open" type="button">Clear</button>
+                  <button class="ghost-btn" data-hk-reset="hotkey_open" type="button">Reset</button>
+                </div>
+              </div>
+
+              <div class="hairline-sep"></div>
+
+              <div class="hotkey-row" data-hotkey-row="hotkey_pair">
+                <div>
+                  <div class="row-title">Pair New Device</div>
+                  <div class="row-sub">Open Devices and immediately generate a fresh 6-digit code &amp; QR</div>
+                </div>
+                <div class="hotkey-controls">
+                  <span id="hkValPair" class="kbd-pill mono-num">Ctrl+Alt+P</span>
+                  <button class="secondary-btn sm" data-hk-record="hotkey_pair" type="button">Record</button>
+                  <button class="ghost-btn" data-hk-clear="hotkey_pair" type="button">Clear</button>
+                  <button class="ghost-btn" data-hk-reset="hotkey_pair" type="button">Reset</button>
+                </div>
+              </div>
+
+              <div class="hairline-sep"></div>
+
+              <div class="hotkey-row" data-hotkey-row="hotkey_pause">
+                <div>
+                  <div class="row-title">Pause / Resume Sharing</div>
+                  <div class="row-sub">Instantly pause or resume live sync with your phone</div>
+                </div>
+                <div class="hotkey-controls">
+                  <span id="hkValPause" class="kbd-pill mono-num">Ctrl+Alt+M</span>
+                  <button class="secondary-btn sm" data-hk-record="hotkey_pause" type="button">Record</button>
+                  <button class="ghost-btn" data-hk-clear="hotkey_pause" type="button">Clear</button>
+                  <button class="ghost-btn" data-hk-reset="hotkey_pause" type="button">Reset</button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">CONNECTION &amp; DIAGNOSTICS</span>
-              <span id="settingsPortPill" class="micro-pill mono-num">TLS :9443</span>
-            </div>
-
-            <div class="input-row">
-              <input id="inputAdbPath" class="glass-input mono-num" type="text" placeholder="adb (or full path to adb.exe)" autocomplete="off" spellcheck="false" />
-              <button id="btnSaveAdb" class="secondary-btn sm" type="button">Save ADB</button>
-              <button id="btnTestAdb" class="secondary-btn sm" type="button">Test ADB</button>
-            </div>
-            <div class="row-sub mono-num">ADB status: <span id="settingsAdbStatus">Idle</span></div>
-
-            <div class="hairline-sep"></div>
-
-            <div class="setting-row">
-              <div>
-                <div class="row-title">Windows Firewall rule (TCP 9443)</div>
-                <div id="firewallStatusText" class="row-sub">Not checked yet</div>
+          <!-- Sub-tab 6C: Connection & backup -->
+          <div id="settings-panel-connection" class="settings-panel">
+            <div class="card">
+              <div class="card-head">
+                <span class="section-label">CONNECTION &amp; DIAGNOSTICS</span>
+                <span id="settingsPortPill" class="micro-pill mono-num">TLS :9443</span>
               </div>
-              <button id="btnCheckFirewall" class="secondary-btn sm" type="button">Check Firewall</button>
-            </div>
-          </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">BACKUP &amp; RESET</span>
-              <span id="backupFeedback" class="micro-pill hidden">Saved</span>
+              <div class="input-row">
+                <input id="inputAdbPath" class="glass-input mono-num" type="text" placeholder="adb (or full path to adb.exe)" autocomplete="off" spellcheck="false" />
+                <button id="btnSaveAdb" class="secondary-btn sm" type="button">Save ADB</button>
+                <button id="btnTestAdb" class="secondary-btn sm" type="button">Test ADB</button>
+              </div>
+              <div class="row-sub mono-num">ADB status: <span id="settingsAdbStatus">Idle</span></div>
+
+              <div class="hairline-sep"></div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Windows Firewall rule (TCP 9443)</div>
+                  <div id="firewallStatusText" class="row-sub">Not checked yet</div>
+                </div>
+                <button id="btnCheckFirewall" class="secondary-btn sm" type="button">Check Firewall</button>
+              </div>
             </div>
-            <p class="row-sub">Export or import your Solenne preferences as JSON. Pairing keys and device tokens are always excluded from exports.</p>
-            <div class="inline-actions">
-              <button id="btnExportSettings" class="secondary-btn sm" type="button">Export JSON</button>
-              <button id="btnToggleImport" class="secondary-btn sm" type="button">Import JSON</button>
-              <button id="btnResetSettings" class="ghost-btn danger" type="button">Reset Defaults</button>
-            </div>
-            <div id="importBox" class="import-box hidden">
-              <textarea id="importTextarea" class="glass-textarea mono-num" rows="4" placeholder="Paste exported Solenne settings JSON here..."></textarea>
+
+            <div class="card">
+              <div class="card-head">
+                <span class="section-label">BACKUP &amp; RESET</span>
+                <span id="backupFeedback" class="micro-pill hidden">Saved</span>
+              </div>
+              <p class="row-sub">Export or import your Solenne preferences as JSON. Pairing keys and device tokens are always excluded from exports.</p>
               <div class="inline-actions">
-                <button id="btnApplyImport" class="primary-btn sm" type="button">Apply Import</button>
-                <button id="btnCancelImport" class="secondary-btn sm" type="button">Cancel</button>
+                <button id="btnExportSettings" class="secondary-btn sm" type="button">Export JSON</button>
+                <button id="btnToggleImport" class="secondary-btn sm" type="button">Import JSON</button>
+                <button id="btnResetSettings" class="ghost-btn danger" type="button">Reset Defaults</button>
+              </div>
+              <div id="importBox" class="import-box hidden">
+                <textarea id="importTextarea" class="glass-textarea mono-num" rows="4" placeholder="Paste exported Solenne settings JSON here..."></textarea>
+                <div class="inline-actions">
+                  <button id="btnApplyImport" class="primary-btn sm" type="button">Apply Import</button>
+                  <button id="btnCancelImport" class="secondary-btn sm" type="button">Cancel</button>
+                </div>
               </div>
             </div>
           </div>
-        </section>
 
-        <!-- 8. LOGS & ABOUT VIEW (Full Phase 2) -->
-        <section id="view-logs" class="view">
-          <div class="view-header">
-            <div>
-              <h1 class="view-title">Logs &amp; About</h1>
-              <p class="view-sub">Session events, diagnostics folder and app credits</p>
+          <!-- Sub-tab 6D: Updates, logs & about -->
+          <div id="settings-panel-updates" class="settings-panel">
+            <div class="card">
+              <div class="card-head">
+                <span class="section-label">SOFTWARE UPDATES</span>
+                <span id="updateVersionPill" class="micro-pill mono-num">v1.0.0</span>
+              </div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">GitHub Release Checker</div>
+                  <div id="updateStatusText" class="row-sub">Checks omkarnub/Solenne on GitHub Releases</div>
+                </div>
+                <div class="inline-actions">
+                  <button id="btnInstallUpdate" class="primary-btn sm hidden" type="button">Download &amp; Install</button>
+                  <button id="btnOpenRelease" class="secondary-btn sm hidden" type="button">Release Notes</button>
+                  <button id="btnCheckUpdate" class="secondary-btn sm" type="button">Check for Updates</button>
+                </div>
+              </div>
+              <div id="updateProgressWrap" class="update-progress-wrap hidden">
+                <div class="update-progress-head">
+                  <span id="updateProgressLabel">Downloading update...</span>
+                  <span id="updateProgressPct" class="mono-num">0%</span>
+                </div>
+                <div class="update-progress-track">
+                  <div id="updateProgressFill" class="update-progress-fill"></div>
+                </div>
+              </div>
+              <div id="updateNotesBox" class="update-notes hidden"></div>
             </div>
-            <div class="inline-actions">
-              <button id="btnOpenDataFolder" class="secondary-btn sm" type="button">Open Folder</button>
-              <button id="btnCopyLogs" class="secondary-btn sm" type="button">Copy</button>
-              <button id="btnClearLogs" class="secondary-btn sm" type="button">Clear</button>
-            </div>
-          </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">RECENT ACTIVITY</span>
-              <div class="filter-pills" role="group" aria-label="Filter logs">
+            <div class="card">
+              <div class="card-head">
+                <span class="section-label">RECENT ACTIVITY</span>
+                <div class="inline-actions">
+                  <button id="btnOpenDataFolder" class="secondary-btn sm" type="button">Open Folder</button>
+                  <button id="btnCopyLogs" class="secondary-btn sm" type="button">Copy</button>
+                  <button id="btnClearLogs" class="secondary-btn sm" type="button">Clear</button>
+                </div>
+              </div>
+              <div class="filter-pills" role="group" aria-label="Filter logs" style="margin-bottom:10px;">
                 <button class="filter-pill active" data-log-filter="all" type="button">All</button>
                 <button class="filter-pill" data-log-filter="info" type="button">Info</button>
                 <button class="filter-pill" data-log-filter="warn" type="button">Warn</button>
                 <button class="filter-pill" data-log-filter="error" type="button">Error</button>
               </div>
+              <div id="logsList" class="logs-list mono-num"></div>
             </div>
-            <div id="logsList" class="logs-list mono-num"></div>
-          </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="section-label">ABOUT SOLENNE</span>
-              <span class="micro-pill mono-num">v4.4</span>
+            <div class="card">
+              <div class="card-head">
+                <span class="section-label">ABOUT SOLENNE</span>
+                <span class="micro-pill mono-num">v1.0.0</span>
+              </div>
+              <div class="row-title">Solenne PC Companion</div>
+              <p class="row-sub">Local-first Windows 11 companion for your Android desk controller. Zero cloud relays — direct TLS WebSocket sync over LAN or USB ADB.</p>
+              <div class="hairline-sep"></div>
+              <div class="row-sub">Built with Rust, Tauri v2, Windows GSMTC, rustls, lofty, qrcode, window-vibrancy (MIT / Apache-2.0 licences).</div>
+              <div class="row-sub" style="margin-top:6px;">Support &amp; feedback: <a href="mailto:support.solennedeck@gmail.com" style="color:inherit;text-decoration:underline;">support.solennedeck@gmail.com</a></div>
             </div>
-            <div class="row-title">Solenne PC Companion</div>
-            <p class="row-sub">Local-first Windows 11 companion for your Android desk controller. Zero cloud relays — direct TLS WebSocket sync over LAN or USB ADB.</p>
-            <div class="hairline-sep"></div>
-            <div class="row-sub">Built with Rust, Tauri v2, Windows GSMTC, rustls, lofty, qrcode, window-vibrancy, and discord-rich-presence (MIT / Apache-2.0 licences).</div>
           </div>
         </section>
       </main>
@@ -1042,5 +1018,6 @@
   <script src="app.js"></script>
   <script src="deck_studio.js"></script>
   <script src="solenne-inline-slider.js"></script>
+  <script src="setup_wizard.js"></script>
 </body>
 </html>

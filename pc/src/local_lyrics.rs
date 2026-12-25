@@ -222,13 +222,16 @@ fn read_basic_tags(path: &Path) -> (String, String) {
 fn read_embedded_lyrics(path: &Path) -> Option<String> {
     let tagged = read_from_path(path).ok()?;
 
-    // Check primary tag first, then all remaining tags
+    // Check primary tag first, then remaining non-primary tags without double-scanning.
+    let primary_type = tagged.primary_tag().map(|t| t.tag_type());
     let mut tags_to_check = Vec::new();
     if let Some(primary) = tagged.primary_tag() {
         tags_to_check.push(primary);
     }
     for t in tagged.tags() {
-        tags_to_check.push(t);
+        if primary_type != Some(t.tag_type()) {
+            tags_to_check.push(t);
+        }
     }
 
     for tag in tags_to_check {

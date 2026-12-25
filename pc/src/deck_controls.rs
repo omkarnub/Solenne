@@ -840,10 +840,8 @@ fn write_display_brightness_3tier(
     if disp.is_hdr && write_hdr_sdr_brightness(disp.adapter_id, disp.target_id, pct) {
         return;
     }
-    if disp.is_internal {
-        if write_wmi_brightness(pct) {
-            return;
-        }
+    if disp.is_internal && write_wmi_brightness(pct) {
+        return;
     }
     let _ = write_ddc_brightness_cached(ddc_cache, disp.hmonitor, pct);
 }
@@ -864,9 +862,9 @@ fn ensure_brightness_worker() -> &'static BrightnessWorkerState {
                 loop {
                     {
                         let (lock, cv) = &worker.signal;
-                        let mut wake = lock.lock().unwrap();
+                        let mut wake = lock.lock().unwrap_or_else(|e| e.into_inner());
                         while !*wake {
-                            wake = cv.wait(wake).unwrap();
+                            wake = cv.wait(wake).unwrap_or_else(|e| e.into_inner());
                         }
                         *wake = false;
                     }
@@ -996,8 +994,8 @@ pub fn set_monitor_brightness(target: &str, pct: u8, linked_mode: &str) -> bool 
         if let Some(slot) = parsed_slot {
             worker.targets[slot].store(pct as i32, Ordering::Release);
         } else if matches!(norm_target.as_str(), "both" | "all") {
-            for idx in 0..MAX_MONITORS {
-                worker.targets[idx].store(pct as i32, Ordering::Release);
+            for target in &worker.targets {
+                target.store(pct as i32, Ordering::Release);
             }
         } else {
             return false;
@@ -1090,12 +1088,12 @@ fn cycle_power_mode() -> bool {
     type GetOverlayFn = unsafe extern "system" fn(*mut GUID) -> u32;
     type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
     unsafe {
-        let hmod = LoadLibraryA(b"powrprof.dll\0".as_ptr());
+        let hmod = LoadLibraryA(c"powrprof.dll".as_ptr().cast());
         if hmod.is_null() {
             return false;
         }
-        let get_ptr = GetProcAddress(hmod, b"PowerGetEffectiveOverlayScheme\0".as_ptr());
-        let set_ptr = GetProcAddress(hmod, b"PowerSetEffectiveOverlayScheme\0".as_ptr());
+        let get_ptr = GetProcAddress(hmod, c"PowerGetEffectiveOverlayScheme".as_ptr().cast());
+        let set_ptr = GetProcAddress(hmod, c"PowerSetEffectiveOverlayScheme".as_ptr().cast());
         if get_ptr.is_null() || set_ptr.is_null() {
             return false;
         }
@@ -1134,9 +1132,9 @@ pub fn set_power_mode(mode: &str) {
 
     type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
     let overlay_ok = unsafe {
-        let hmod = LoadLibraryA(b"powrprof.dll\0".as_ptr());
+        let hmod = LoadLibraryA(c"powrprof.dll".as_ptr().cast());
         if !hmod.is_null() {
-            let set_ptr = GetProcAddress(hmod, b"PowerSetEffectiveOverlayScheme\0".as_ptr());
+            let set_ptr = GetProcAddress(hmod, c"PowerSetEffectiveOverlayScheme".as_ptr().cast());
             if !set_ptr.is_null() {
                 let set_fn: SetOverlayFn = std::mem::transmute(set_ptr);
                 set_fn(&overlay_guid) == 0
@@ -1388,15 +1386,15 @@ static PDH_PERF: OnceLock<Mutex<Option<PdhState>>> = OnceLock::new();
 
 fn init_pdh_state() -> Option<PdhState> {
     unsafe {
-        let hmod = LoadLibraryA(b"pdh.dll\0".as_ptr());
+        let hmod = LoadLibraryA(c"pdh.dll".as_ptr().cast());
         if hmod.is_null() {
             return None;
         }
-        let open_p = GetProcAddress(hmod, b"PdhOpenQueryW\0".as_ptr());
-        let add_p = GetProcAddress(hmod, b"PdhAddEnglishCounterW\0".as_ptr());
-        let collect_p = GetProcAddress(hmod, b"PdhCollectQueryData\0".as_ptr());
-        let get_val_p = GetProcAddress(hmod, b"PdhGetFormattedCounterValue\0".as_ptr());
-        let get_arr_p = GetProcAddress(hmod, b"PdhGetFormattedCounterArrayW\0".as_ptr());
+        let open_p = GetProcAddress(hmod, c"PdhOpenQueryW".as_ptr().cast());
+        let add_p = GetProcAddress(hmod, c"PdhAddEnglishCounterW".as_ptr().cast());
+        let collect_p = GetProcAddress(hmod, c"PdhCollectQueryData".as_ptr().cast());
+        let get_val_p = GetProcAddress(hmod, c"PdhGetFormattedCounterValue".as_ptr().cast());
+        let get_arr_p = GetProcAddress(hmod, c"PdhGetFormattedCounterArrayW".as_ptr().cast());
         if open_p.is_null()
             || add_p.is_null()
             || collect_p.is_null()
@@ -1633,7 +1631,7 @@ pub fn sample_top_processes(metric: &str) -> Vec<crate::protocol::TopProcessItem
             }
         }
         let mut sorted: Vec<(String, u64)> = by_name.into_iter().collect();
-        sorted.sort_by(|a, b| b.1.cmp(&a.1));
+        sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
         sorted.truncate(3);
         return sorted
             .into_iter()

@@ -903,8 +903,7 @@ fn pretty_app_name(stem_lower: &str, raw_stem: &str) -> String {
             let clean = raw_stem
                 .replace("-Win64-Shipping", "")
                 .replace("-win64-shipping", "")
-                .replace('_', " ")
-                .replace('-', " ");
+                .replace(['_', '-'], " ");
             let mut chars = clean.chars();
             match chars.next() {
                 None => String::new(),

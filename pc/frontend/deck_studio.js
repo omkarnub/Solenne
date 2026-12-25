@@ -1731,7 +1731,9 @@
   ========================================================= */
   window.__solenneRenderDeckStudio = function (guiState) {
     wireEvents();
-    if (guiState?.volume && typeof guiState.volume.master === "number") {
+    if (typeof guiState?.volume === "number") {
+      liveVolumePct = guiState.volume;
+    } else if (guiState?.volume && typeof guiState.volume.master === "number") {
       liveVolumePct = guiState.volume.master;
     }
     if (!deckState) {

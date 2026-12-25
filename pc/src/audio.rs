@@ -452,12 +452,13 @@ pub fn spawn_audio_thread(
     out_tx: mpsc::UnboundedSender<ServerMessage>,
     mic_muted: Arc<AtomicBool>,
     on_mic_changed: Arc<dyn Fn() + Send + Sync>,
+    is_active: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> std_mpsc::Sender<AudioCommand> {
     let (cmd_tx, cmd_rx) = std_mpsc::channel::<AudioCommand>();
 
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let clsid = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C457_9291_692E);
+        let clsid = GUID::from_u128(0xBCDE_0395_E52F_467C_8E3D_C457_9291_692E);
         let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&clsid, None, CLSCTX_ALL) {
             Ok(e) => e,
             Err(e) => {
@@ -505,7 +506,13 @@ pub fn spawn_audio_thread(
         };
 
         loop {
-            match cmd_rx.recv_timeout(Duration::from_secs(2)) {
+            let active_now = is_active();
+            let wait_dur = if active_now {
+                Duration::from_secs(2)
+            } else {
+                Duration::from_secs(6)
+            };
+            match cmd_rx.recv_timeout(wait_dur) {
                 Ok(cmd) => match cmd {
                     AudioCommand::ToggleMicMute => {
                         ensure_current_mic_endpoint(
@@ -620,6 +627,10 @@ pub fn spawn_audio_thread(
                         &out_tx,
                         &on_mic_changed,
                     );
+                    if !is_active() {
+                        // Ultra-lightweight tray idle: keep COM callbacks live, skip session/registry polling.
+                        continue;
+                    }
                     let (nl, dnd, dark) = crate::deck_controls::read_windows_toggle_states();
                     let pc_locked = crate::deck_controls::is_pc_locked();
                     let pc_idle_sec = crate::deck_controls::get_pc_idle_seconds();

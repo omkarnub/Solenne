@@ -184,6 +184,10 @@ async fn handle_client(
     ws.send(Message::Text(hello.into())).await?;
 
     let mut authed = false;
+    let mut session_token: Option<String> = None;
+    let mut last_seen = std::time::Instant::now();
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(5));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let peer_ip = peer.ip().to_string();
     let conn_type = if peer.ip().is_loopback() {
         "USB".to_string()
@@ -193,9 +197,22 @@ async fn handle_client(
 
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                if last_seen.elapsed() > std::time::Duration::from_secs(12) {
+                    let _ = ws.close(None).await;
+                    break;
+                }
+                if ws.send(Message::Ping(Vec::<u8>::new().into())).await.is_err() {
+                    break;
+                }
+            }
             incoming = ws.next() => {
                 let Some(frame) = incoming else { break; };
                 let msg = frame?;
+                last_seen = std::time::Instant::now();
+                if let Message::Pong(_) = msg {
+                    continue;
+                }
                 if let Message::Text(txt) = msg {
                     match serde_json::from_str::<ClientMessage>(&txt) {
                         Ok(ClientMessage::PairVerify { code, device_name }) => {
@@ -206,6 +223,7 @@ async fn handle_client(
                             match res {
                                 Ok(token) => {
                                     authed = true;
+                                    session_token = Some(token.clone());
                                     let was_empty = {
                                         let mut list = connected.write().await;
                                         let empty = list.is_empty();
@@ -248,6 +266,7 @@ async fn handle_client(
                             };
                             if let Some(name) = dev_name {
                                 authed = true;
+                                session_token = Some(token.clone());
                                 let was_empty = {
                                     let mut list = connected.write().await;
                                     let empty = list.is_empty();
@@ -289,6 +308,14 @@ async fn handle_client(
                         Ok(ClientMessage::Command { id, value }) => {
                             if !authed {
                                 continue;
+                            }
+                            if id == "unpair_self" {
+                                if let Some(ref tok) = session_token {
+                                    let mut sec = security.lock().await;
+                                    sec.revoke_device(tok);
+                                }
+                                let _ = ws.close(None).await;
+                                break;
                             }
                             if id == "top_processes" {
                                 let metric = value
@@ -514,6 +541,24 @@ async fn handle_client(
             }
             evt = broadcast_rx.recv(), if authed => {
                 if let Ok(server_msg) = evt {
+                    if matches!(&server_msg, ServerMessage::Error { code, .. } if code == "device_revoked") {
+                        let still_valid = if let Some(ref tok) = session_token {
+                            let sec = security.lock().await;
+                            sec.is_valid_token(tok)
+                        } else {
+                            false
+                        };
+                        if !still_valid {
+                            let kick = serde_json::to_string(&ServerMessage::Error {
+                                code: "unauthorized".into(),
+                                message: "Device unpaired from PC".into(),
+                            })?;
+                            let _ = ws.send(Message::Text(kick.into())).await;
+                            let _ = ws.close(None).await;
+                            break;
+                        }
+                        continue;
+                    }
                     if !sharing_paused.load(Ordering::Relaxed) {
                         let json = serde_json::to_string(&server_msg)?;
                         ws.send(Message::Text(json.into())).await?;
