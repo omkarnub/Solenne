@@ -760,6 +760,7 @@ pub fn check_windows_firewall(port: u16) -> String {
 }
 
 /// Builds a scoped netsh firewall argument list restricted to Private profile, local subnet, and exe path.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_firewall_add_args(port: u16, exe_path: &str) -> Vec<String> {
     vec![
         "advfirewall".into(),

@@ -245,7 +245,6 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetTickCount() -> u32;
-    fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
     fn CreateFileW(
         lp_file_name: *const u16,
@@ -1107,8 +1106,22 @@ fn powrprof_fns() -> &'static PowrProfFns {
         let get_ptr = GetProcAddress(hmod, c"PowerGetEffectiveOverlayScheme".as_ptr().cast());
         let set_ptr = GetProcAddress(hmod, c"PowerSetEffectiveOverlayScheme".as_ptr().cast());
         PowrProfFns {
-            get: if get_ptr.is_null() { None } else { Some(std::mem::transmute(get_ptr)) },
-            set: if set_ptr.is_null() { None } else { Some(std::mem::transmute(set_ptr)) },
+            get: if get_ptr.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute::<
+                    *const std::ffi::c_void,
+                    unsafe extern "system" fn(*mut GUID) -> u32,
+                >(get_ptr))
+            },
+            set: if set_ptr.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute::<
+                    *const std::ffi::c_void,
+                    unsafe extern "system" fn(*const GUID) -> u32,
+                >(set_ptr))
+            },
         }
     })
 }

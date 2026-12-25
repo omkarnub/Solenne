@@ -67,6 +67,7 @@ pub struct ConnectedDevice {
 pub struct PendingPairEntry {
     pub info: PendingPairApprovalInfo,
     pub device_name: String,
+    #[allow(dead_code)]
     pub peer_ip: IpAddr,
     pub expires_at: Instant,
     pub reply_tx: oneshot::Sender<Option<(String, String, i64)>>,
@@ -1298,7 +1299,10 @@ mod tests {
                 allowed += 1;
             }
         }
-        assert!(allowed >= 30 && allowed <= 32, "expected burst ~30, got {allowed}");
+        assert!(
+            (30..=32).contains(&allowed),
+            "expected burst ~30, got {allowed}"
+        );
         assert!(!rl.allow_command());
         assert!(rl.allow_top_processes());
         assert!(!rl.allow_top_processes());

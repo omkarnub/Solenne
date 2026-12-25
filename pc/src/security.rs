@@ -570,6 +570,7 @@ impl SecurityState {
     }
 
     pub fn load_or_init() -> Result<(Self, Arc<rustls::ServerConfig>), Box<dyn std::error::Error>> {
+        #[allow(deprecated)]
         let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
         let _ = rustls::crypto::CryptoProvider::install_default((*crypto_provider).clone());
         let dir = Self::try_data_dir()?;
@@ -1014,8 +1015,10 @@ mod tests {
         let dir = temp_test_dir("atomic");
         let target = dir.join("tokens.json");
 
-        let mut store1 = TokenStoreV2::default();
-        store1.version = 2;
+        let mut store1 = TokenStoreV2 {
+            version: 2,
+            ..Default::default()
+        };
         store1.devices.insert(
             "dev1".into(),
             DeviceRecord {
@@ -1034,8 +1037,10 @@ mod tests {
             .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
         assert!(!left_tmp, "temp file must be moved away");
 
-        let mut store2 = TokenStoreV2::default();
-        store2.version = 2;
+        let mut store2 = TokenStoreV2 {
+            version: 2,
+            ..Default::default()
+        };
         store2.devices.insert(
             "dev2".into(),
             DeviceRecord {

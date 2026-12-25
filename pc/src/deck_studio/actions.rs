@@ -313,13 +313,14 @@ pub(crate) fn check_button_policy(
                 btn.name
             ));
         }
-        if is_destructive_power_action(action) && cur.deck_confirm_power {
-            if origin == TriggerOrigin::PhoneRemote || !pc_confirmed {
-                return Err(format!(
-                    "{CONFIRM_PREFIX}Approve '{}' ({action}) on PC before running",
-                    btn.name
-                ));
-            }
+        if is_destructive_power_action(action)
+            && cur.deck_confirm_power
+            && (origin == TriggerOrigin::PhoneRemote || !pc_confirmed)
+        {
+            return Err(format!(
+                "{CONFIRM_PREFIX}Approve '{}' ({action}) on PC before running",
+                btn.name
+            ));
         }
         if action == "custom_command"
             && origin == TriggerOrigin::PhoneRemote
@@ -647,10 +648,12 @@ mod tests {
 
     #[test]
     fn macro_chain_enforces_power_gate_and_confirmation() {
-        let mut s = PcSettings::default();
-        s.deck_power_actions_enabled = false;
-        s.deck_confirm_power = true;
-        s.deck_allow_remote_commands = false;
+        let mut s = PcSettings {
+            deck_power_actions_enabled: false,
+            deck_confirm_power: true,
+            deck_allow_remote_commands: false,
+            ..Default::default()
+        };
 
         let m_shutdown = mk_macro(
             vec![MacroStep {

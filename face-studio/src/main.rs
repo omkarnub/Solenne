@@ -1002,7 +1002,7 @@ fn shell_open_localhost(url: &str) {
 
 fn build_csp(bridge_port: u16) -> String {
     format!(
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:{bridge_port}; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:{bridge_port}; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     )
 }
 
