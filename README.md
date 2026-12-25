@@ -123,15 +123,13 @@ A dedicated landscape desk dock built in Kotlin and Jetpack Compose — designed
   </tr>
 </table>
 
-<details>
-  <summary><strong>Preview Music Mode &mdash; Kinetic Typography Layout</strong> <sub><em>(one of 5 player views: Dock &middot; Split &middot; Lyrics &middot; Typography &middot; MV)</em></sub></summary>
+<br />
+
+<div align="center">
+  <img src="docs/media/typography-showcase.gif" width="760" alt="Solenne Music Mode Kinetic Typography layout in motion" />
   <br />
-  <div align="center">
-    <img src="docs/media/typography-showcase.gif" width="880" alt="Solenne Music Mode Kinetic Typography layout in motion" />
-    <br />
-    <sub><em>Optional full-bleed lyrics layout inside Music Mode — switch anytime from the player layout menu or vertical swipe.</em></sub>
-  </div>
-</details>
+  <sub><strong>Music Mode &mdash; Kinetic Typography</strong> &nbsp;&middot;&nbsp; <em>One of 5 player layouts: Dock &middot; Split &middot; Lyrics &middot; Typography &middot; MV</em></sub>
+</div>
 
 <br />
 

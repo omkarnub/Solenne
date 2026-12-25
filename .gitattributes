@@ -1,5 +1,6 @@
 # Exclude bundled live shader/scene assets and docs from GitHub Linguist language stats
-faces-core/bgs/** linguist-vendored
-faces-core/bgs/vendor/** linguist-vendored
-faces-core/presets/** linguist-vendored
-docs/** linguist-documentation
+faces-core/bgs/* linguist-vendored=true linguist-detectable=false
+faces-core/bgs/*.html linguist-vendored=true linguist-detectable=false
+faces-core/bgs/**/* linguist-vendored=true linguist-detectable=false
+faces-core/presets/* linguist-vendored=true linguist-detectable=false
+docs/** linguist-documentation=true
