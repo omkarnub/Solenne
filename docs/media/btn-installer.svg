@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 232 46" width="232" height="46" role="img" aria-label="Direct Windows x64 Installer">
+  <rect x="0.5" y="0.5" width="231" height="45" rx="9" fill="#181818" stroke="#363532" stroke-width="1"/>
+  <g stroke="#FAF6EE" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round" transform="translate(24 15)">
+    <path d="M8 0 V11"/>
+    <path d="M3.5 7 L8 11.5 L12.5 7"/>
+    <path d="M1 15 H15"/>
+  </g>
+  <text x="50" y="28" font-family="Inter, Segoe UI, -apple-system, sans-serif" font-size="13.5" font-weight="500" fill="#FAF6EE">Direct Installer</text>
+  <text x="172" y="27.5" font-family="JetBrains Mono, ui-monospace, monospace" font-size="10.5" fill="#8C8984">x64</text>
+</svg>

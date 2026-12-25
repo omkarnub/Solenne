@@ -1,25 +1,28 @@
 <div align="center">
 
-<a href="#download">
-  <img src="docs/media/solenne-hero.svg" width="100%" alt="Solenne — Ambient Desk Clock, Media Deck, and Featherweight Windows Companion" />
+<a href="#install">
+  <img src="docs/media/solenne-hero.svg" width="100%" alt="Solenne — Release PC v1.0.0 / Android v0.1.0, Windows 11, Android 10+, ~5.8 MB RAM, 0% Idle CPU, All Rights Reserved" />
 </a>
 
 <br /><br />
 
-![Windows 11](https://img.shields.io/badge/Windows_11-1A1A1A?style=flat-square&logo=windows11&logoColor=FAF6EE)
-![Android](https://img.shields.io/badge/Android-1A1A1A?style=flat-square&logo=android&logoColor=FAF6EE)
-![Rust / Tauri v2](https://img.shields.io/badge/Rust_%2F_Tauri_v2-1A1A1A?style=flat-square&logo=rust&logoColor=FAF6EE)
-![Kotlin](https://img.shields.io/badge/Kotlin-1A1A1A?style=flat-square&logo=kotlin&logoColor=FAF6EE)
-![All Rights Reserved](https://img.shields.io/badge/License-All_Rights_Reserved-262626?style=flat-square)
+<p>
+  <a href="https://apps.microsoft.com/detail/9NN7L4MWN5ZV"><img src="docs/media/btn-store.svg" height="44" alt="Get on Microsoft Store" /></a>
+  &nbsp;&nbsp;
+  <a href="https://github.com/omkarnub/Solenne/releases/latest"><img src="docs/media/btn-apk.svg" height="44" alt="Download Android APK" /></a>
+  &nbsp;&nbsp;
+  <a href="https://github.com/omkarnub/Solenne/releases/latest"><img src="docs/media/btn-installer.svg" height="44" alt="Direct Windows x64 Installer" /></a>
+</p>
 
 <br />
 
 <p>
-  <a href="#typography">Typography</a> &nbsp;&middot;&nbsp;
-  <a href="#download">Download</a> &nbsp;&middot;&nbsp;
+  <a href="#overview">Overview</a> &nbsp;&middot;&nbsp;
+  <a href="#how-it-works">How It Works</a> &nbsp;&middot;&nbsp;
+  <a href="#features">Features</a> &nbsp;&middot;&nbsp;
   <a href="#android">Android</a> &nbsp;&middot;&nbsp;
   <a href="#windows-pc">Windows PC</a> &nbsp;&middot;&nbsp;
-  <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp;
+  <a href="#install">Install</a> &nbsp;&middot;&nbsp;
   <a href="#license">License</a>
 </p>
 
@@ -27,152 +30,182 @@
 
 <img src="docs/media/divider.svg" width="100%" alt="" />
 
-<a id="typography"></a>
-## Typography in Motion
+<a id="overview"></a>
+## What is Solenne
+
+**Solenne** turns any Android phone into a quiet, always-on desk companion for Windows 11 — blending an ambient desk clock, a live music display, a customizable touch deck, and real-time PC telemetry over a private, encrypted local connection.
+
+No cloud accounts, no subscriptions, no background bloat.
+
+<br />
 
 <div align="center">
-  <img src="docs/media/typography-showcase.gif" width="960" alt="Solenne Typography in Motion — live kinetic lyrics and editorial shader transitions" />
-  <br />
-  <sub><em>Live kinetic lyrics, editorial typography stages, and reactive transitions streamed directly from Windows playback.</em></sub>
+  <img src="docs/media/showcase/hero-ecosystem.png" width="100%" alt="Solenne Windows 11 companion paired with Android landscape desk dock" />
 </div>
 
 <br />
 
 <img src="docs/media/divider.svg" width="100%" alt="" />
 
-<a id="download"></a>
-## Download
+<a id="how-it-works"></a>
+## How It Works
 
-| Platform | Primary Distribution | Notes |
-| :--- | :--- | :--- |
-| **Windows 11** *(Recommended)* | [**Microsoft Store**](https://apps.microsoft.com/detail/9NN7L4MWN5ZV) &nbsp;&middot;&nbsp; [Direct Installer Backup](https://github.com/omkarnub/Solenne/releases/latest) | Signed tray daemon (`solenne-pc.exe`) bundling standalone Face Studio & minimal ADB |
-| **Android** | [**Signed APK**](https://github.com/omkarnub/Solenne/releases/latest) | Android 10+ (`minSdk 29`, `arm64-v8a`) — Desk Clock, Music Mode, Deck & PC Stats |
+<div align="center">
+  <img src="docs/media/how-it-works.svg" width="100%" alt="Three steps: Install both apps, Pair once, Dock and forget" />
+</div>
+
+<br />
+
+<div align="center">
+  <img src="docs/media/solenne-flow.svg" width="100%" alt="Android Phone connected directly to Windows PC over encrypted Wi-Fi or Auto-USB ADB" />
+  <br />
+  <sub><em>Direct phone-to-PC link over local Wi-Fi (mDNS) or automatic USB bridging (ADB) — encrypted with TLS on <code>wss://:9443</code>.</em></sub>
+</div>
+
+<br />
+
+<img src="docs/media/divider.svg" width="100%" alt="" />
+
+<a id="features"></a>
+## Features
+
+<div align="center">
+  <img src="docs/media/features-strip.svg" width="100%" alt="Core features: Ambient Desk Clock, Music and Synced Lyrics, Tactile Touch Deck, Live PC Telemetry, Featherweight Daemon, Built-In Studios" />
+</div>
 
 <br />
 
 <img src="docs/media/divider.svg" width="100%" alt="" />
 
 <a id="android"></a>
-## Android Experience
+## Android App
+
+A dedicated landscape desk dock built in Kotlin and Jetpack Compose — designed to sit cleanly beside your monitor on a charging stand.
 
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="docs/media/android/clock-typography.png" width="100%" alt="Editorial Clock Faces and Typography" />
+      <img src="docs/media/showcase/android-clock.png" width="100%" alt="Solenne Ambient Desk Clock on Android" />
       <br />
-      <sub><strong>Editorial Clock Faces &amp; Typography</strong></sub>
-      <br />
-      <sub><em>Instrument Serif numerals over live atmospheric shaders &amp; weather card</em></sub>
+      <sub><strong>Ambient Desk Clock</strong> — <em>Live weather sky shader, crisp serif time &amp; night dimming</em></sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="docs/media/android/music-mode.png" width="100%" alt="Live Music Mode and Lyrics Sync" />
+      <img src="docs/media/showcase/android-music.png" width="100%" alt="Solenne Live Music Mode on Android" />
       <br />
-      <sub><strong>Live Music Mode &amp; Lyrics Sync</strong></sub>
-      <br />
-      <sub><em>Canvas artwork bleed, live audio indicator, playback &amp; synced lyrics</em></sub>
+      <sub><strong>Live Music Mode</strong> — <em>Seamless artwork bleed, volume control, playback &amp; synced lyrics</em></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center" valign="middle">
-      <img src="docs/media/android/deck-mode.png" width="100%" alt="Tactile Deck Mode" />
+    <td width="50%" align="center" valign="top">
+      <img src="docs/media/showcase/android-deck.png" width="100%" alt="Solenne Tactile 8x3 Deck Mode on Android" />
       <br />
-      <sub><strong>Tactile Deck Mode</strong></sub>
-      <br />
-      <sub><em>8&times;3 customizable grid with live volume/brightness sliders, apps &amp; macros</em></sub>
+      <sub><strong>Tactile Touch Deck</strong> — <em>8&times;3 customizable grid with sliders, live apps, system toggles &amp; macros</em></sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="docs/media/android/themes-presets.png" width="220" alt="28 Curated Faces and Procedural Shaders" />
+      <img src="docs/media/showcase/android-faces.png" width="100%" alt="Solenne Clock Faces Gallery on Android" />
       <br />
-      <sub><strong>28 Curated Faces &amp; Procedural Shaders</strong></sub>
-      <br />
-      <sub><em>Live sky, topography, ink ridges, ambient pixel scenes &amp; custom presets</em></sub>
+      <sub><strong>Curated Face Library</strong> — <em>38 pre-tuned faces &amp; offline procedural shaders ready to switch</em></sub>
     </td>
   </tr>
 </table>
+
+<details>
+  <summary><strong>Preview Music Mode &mdash; Kinetic Typography Layout</strong> <sub><em>(one of 5 player views: Dock &middot; Split &middot; Lyrics &middot; Typography &middot; MV)</em></sub></summary>
+  <br />
+  <div align="center">
+    <img src="docs/media/typography-showcase.gif" width="880" alt="Solenne Music Mode Kinetic Typography layout in motion" />
+    <br />
+    <sub><em>Optional full-bleed lyrics layout inside Music Mode — switch anytime from the player layout menu or vertical swipe.</em></sub>
+  </div>
+</details>
 
 <br />
 
 <img src="docs/media/divider.svg" width="100%" alt="" />
 
 <a id="windows-pc"></a>
-## Windows PC Companion (`solenne-pc.exe`)
+## Windows PC Companion
 
-Three cohesive monochrome themes — zero visual clutter, crisp hairline geometry, and native Windows 11 Acrylic translucency.
+A native Rust &amp; Tauri v2 tray daemon (`solenne-pc.exe`) that bridges Windows media, audio, global hotkeys, clipboard, and system telemetry directly to your phone.
 
-### Themes
+<div align="center">
+  <img src="docs/media/showcase/pc-themes.png" width="100%" alt="Solenne PC themes: Dark #262626, Creamy Light #FAF6EE, and Clear Glass Acrylic" />
+  <br />
+  <sub><em>Three unified monochrome themes — Dark Charcoal, Creamy Paper, and untinted Windows 11 Acrylic glass.</em></sub>
+</div>
 
-<table>
-  <tr>
-    <td width="33.3%" align="center" valign="top">
-      <img src="docs/media/pc/theme-dark.png" width="100%" alt="Dark Theme #262626" />
-      <br />
-      <sub><strong>Dark (<code>#262626</code>)</strong></sub>
-    </td>
-    <td width="33.3%" align="center" valign="top">
-      <img src="docs/media/pc/theme-light.png" width="100%" alt="Creamy Light Theme #FAF6EE" />
-      <br />
-      <sub><strong>Creamy Light (<code>#FAF6EE</code>)</strong></sub>
-    </td>
-    <td width="33.3%" align="center" valign="top">
-      <img src="docs/media/pc/theme-glass.png" width="100%" alt="Clear Glass Acrylic Theme" />
-      <br />
-      <sub><strong>Clear Glass</strong></sub>
-    </td>
-  </tr>
-</table>
+<br />
 
-### Built-In Studios
+### Built-In Tools
 
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="docs/media/pc/deck-studio.png" width="100%" alt="Deck Studio" />
+      <img src="docs/media/showcase/pc-deck-studio.png" width="100%" alt="Solenne Deck Studio" />
       <br />
-      <sub><strong>Deck Studio</strong></sub>
-      <br />
-      <sub><em>Drag-and-drop 8&times;3 editor with profiles, undo/redo &amp; instant phone sync</em></sub>
+      <sub><strong>Deck Studio</strong> — <em>Drag-and-drop 8&times;3 editor with profiles, undo/redo &amp; instant sync</em></sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="docs/media/pc/face-studio.png" width="100%" alt="Face Studio" />
+      <img src="docs/media/showcase/pc-face-studio.png" width="100%" alt="Solenne Face Studio" />
       <br />
-      <sub><strong>Face Studio</strong></sub>
-      <br />
-      <sub><em>5-step guided composer for live scenes, typography, widgets &amp; presets</em></sub>
+      <sub><strong>Face Studio</strong> — <em>Standalone 5-step composer for custom clock faces &amp; live scenes</em></sub>
     </td>
   </tr>
 </table>
 
-### Engineering Metrics
+<br />
 
-| Metric | Measurement / Architecture |
+### Performance &amp; Footprint
+
+| Metric | Specification |
 | :--- | :--- |
-| **Idle Private RAM** | `~5.8 MB` in tray (WebView2 destroys cleanly on close to tray) |
-| **Idle CPU Usage** | `0%` (zero polling loops while idle) |
-| **Native Binary Size** | `13.3 MB` slim release build (`opt-level = "s"`, LTO, stripped) |
-| **Global Hotkeys** | Event-driven Win32 `GetMessageW` message pump |
-| **Clipboard Integration** | Native Win32 clipboard handling |
-| **Tray Boot Behavior** | Zero-flash silent tray startup with instant restore |
+| **Idle Private RAM** | `~5.8 MB` in tray *(WebView2 destroys cleanly when closed to tray)* |
+| **Idle CPU Usage** | `0%` *(event-driven architecture, zero idle polling loops)* |
+| **Native Binary Size** | `13.3 MB` release build *(`opt-level = "s"`, LTO, stripped)* |
+| **Global Hotkeys** | Win32 `GetMessageW` event-driven message pump |
+| **Clipboard &amp; Media** | Native Win32 clipboard &amp; Windows Media Control (SMTC) |
+| **Tray Boot &amp; Security** | Zero-flash silent tray boot &middot; pinned local TLS (`wss://:9443`) |
 
 <br />
 
 <img src="docs/media/divider.svg" width="100%" alt="" />
 
-<a id="architecture"></a>
-## Architecture &amp; Repo Structure
+<a id="install"></a>
+## Download &amp; Install
 
-<div align="center">
-  <img src="docs/media/solenne-flow.svg" width="100%" alt="Solenne Architecture Flow" />
-</div>
+| Platform | Download | Details |
+| :--- | :--- | :--- |
+| **Windows 11** *(Recommended)* | [**Microsoft Store**](https://apps.microsoft.com/detail/9NN7L4MWN5ZV) | Automatic updates &middot; bundles `solenne-pc.exe`, Face Studio &amp; minimal ADB |
+| **Windows 11** *(Backup)* | [**Direct Installer**](https://github.com/omkarnub/Solenne/releases/latest) | Standalone x64 NSIS installer (`currentUser`, no admin required) |
+| **Android** | [**Signed APK**](https://github.com/omkarnub/Solenne/releases/latest) | Android 10+ (`minSdk 29`, `arm64-v8a`) |
+
+### Quick Start
+
+1. **Install** Solenne on Windows 11 and the signed APK on your Android phone.
+2. **Pair once** by opening Solenne on Windows, choosing **Connect Device**, and scanning the QR code (or entering the 6-digit pairing PIN). Both devices must be on the same Wi-Fi network — or plug in via USB for automatic ADB bridging.
+3. **Dock your phone** horizontally on a charger. Solenne can wake automatically on charge or PC connect, stay dim at night, and quietly keep everything in sync.
+
+### System Requirements
+
+| Component | Minimum |
+| :--- | :--- |
+| **Desktop OS** | Windows 11 (64-bit, `x64`) &middot; WebView2 Runtime |
+| **Mobile OS** | Android 10 (API 29) or newer &middot; `arm64-v8a` |
+| **Network** | Local Wi-Fi (mDNS) **or** USB cable with USB debugging enabled (Auto-ADB) |
 
 <br />
 
-| Directory | Purpose |
+<img src="docs/media/divider.svg" width="100%" alt="" />
+
+## Repository Structure
+
+| Directory | Contents |
 | :--- | :--- |
-| `android/` | Kotlin &amp; Jetpack Compose desk client — Clock Faces, Music Mode, Typography Stages, Deck &amp; PC Stats |
-| `pc/` | Rust / Tauri v2 Windows tray daemon, TLS WebSocket server (`wss://:9443`), Win32 media/audio/hotkey bridges &amp; Deck Studio |
-| `face-studio/` | Standalone native Rust local server &amp; 5-step guided face composer UI |
-| `faces-core/` | Shared live shader backgrounds, typography fonts, viewer engine &amp; curated preset definitions |
-| `protocol/` | Wire protocol specification ([`protocol/v1.md`](protocol/v1.md)) covering pairing, auth, media sync &amp; clock sync |
+| `android/` | Kotlin &amp; Jetpack Compose desk client — Clock, Music, Deck, PC Stats &amp; Settings |
+| `pc/` | Rust / Tauri v2 tray daemon, local TLS server, Win32 bridges &amp; Deck Studio |
+| `face-studio/` | Standalone native Rust asset server &amp; 5-step guided face composer |
+| `faces-core/` | Shared live shader scenes, typography fonts, viewer engine &amp; 38 preset definitions |
+| `protocol/` | Wire protocol specification ([`protocol/v1.md`](protocol/v1.md)) |
 
 <br />
 

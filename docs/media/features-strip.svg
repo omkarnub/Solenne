@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 264" width="1100" height="264" role="img" aria-label="Solenne core features: Ambient Desk Clock, Music and Synced Lyrics, Tactile Touch Deck, Live PC Telemetry, Featherweight Daemon, and Built-In Studios">
+  <defs>
+    <style>
+      .serif {
+        font-family: "Instrument Serif", "Iowan Old Style", Georgia, "Times New Roman", serif;
+      }
+      .sans {
+        font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      .mono {
+        font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      .sec {
+        transform-origin: 64px 56px;
+        animation: spinSec 14s linear infinite;
+      }
+      @keyframes spinSec {
+        from { transform: rotate(0deg); }
+        to   { transform: rotate(360deg); }
+      }
+      .eq {
+        transform-box: fill-box;
+        transform-origin: center bottom;
+      }
+      .e1 { animation: eqA 1.7s ease-in-out infinite 0.0s; }
+      .e2 { animation: eqA 1.4s ease-in-out infinite 0.2s; }
+      .e3 { animation: eqA 1.9s ease-in-out infinite 0.4s; }
+      .e4 { animation: eqA 1.5s ease-in-out infinite 0.1s; }
+      @keyframes eqA {
+        0%, 100% { transform: scaleY(0.32); }
+        50%      { transform: scaleY(1); }
+      }
+      .sq { animation: sqBlink 3.2s ease-in-out infinite; }
+      .sq2 { animation-delay: 0.8s; }
+      .sq3 { animation-delay: 1.6s; }
+      @keyframes sqBlink {
+        0%, 100% { opacity: 0.45; }
+        50%      { opacity: 1; }
+      }
+      .wave {
+        stroke-dasharray: 46;
+        animation: drawWave 2.8s ease-in-out infinite;
+      }
+      @keyframes drawWave {
+        0%   { stroke-dashoffset: 46; opacity: 0.4; }
+        50%  { stroke-dashoffset: 0;  opacity: 1; }
+        100% { stroke-dashoffset: -46; opacity: 0.4; }
+      }
+      .dot-idle {
+        animation: idleBeat 2.8s ease-in-out infinite;
+      }
+      @keyframes idleBeat {
+        0%, 100% { opacity: 0.35; transform: scale(1); }
+        50%      { opacity: 1; transform: scale(1.25); }
+      }
+      .gem-rot {
+        transform-origin: 786px 180px;
+        animation: gemTurn 9s ease-in-out infinite;
+      }
+      @keyframes gemTurn {
+        0%, 100% { transform: rotate(0deg); opacity: 0.8; }
+        50%      { transform: rotate(45deg); opacity: 1; }
+      }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1099" height="263" rx="14" fill="#121212" stroke="#262626" stroke-width="1"/>
+
+  <!-- Subtle architectural grid lines (3 x 2) -->
+  <line x1="367" y1="22" x2="367" y2="242" stroke="#212121" stroke-width="1"/>
+  <line x1="733" y1="22" x2="733" y2="242" stroke="#212121" stroke-width="1"/>
+  <line x1="28" y1="132" x2="1072" y2="132" stroke="#212121" stroke-width="1"/>
+
+  <!-- Cell 1: Ambient Desk Clock -->
+  <g>
+    <circle cx="64" cy="56" r="14" fill="none" stroke="#FAF6EE" stroke-width="1.2"/>
+    <line x1="64" y1="56" x2="64" y2="48" stroke="#FAF6EE" stroke-width="1.2" stroke-linecap="round"/>
+    <line class="sec" x1="64" y1="56" x2="72" y2="56" stroke="#9A968E" stroke-width="1.1" stroke-linecap="round"/>
+    <text x="330" y="59" text-anchor="end" class="mono" font-size="9.5" letter-spacing="1.6" fill="#504E49">01</text>
+    <text x="50" y="92" class="serif" font-size="24" fill="#FAF6EE">Ambient Desk Clock</text>
+    <text x="50" y="112" class="sans" font-size="12" fill="#949088">38 presets, live shaders, weather &amp; smart dim</text>
+  </g>
+
+  <!-- Cell 2: Music & Synced Lyrics -->
+  <g>
+    <g fill="#FAF6EE">
+      <rect class="eq e1" x="406" y="48" width="2.8" height="18" rx="1"/>
+      <rect class="eq e2" x="413" y="44" width="2.8" height="22" rx="1"/>
+      <rect class="eq e3" x="420" y="47" width="2.8" height="19" rx="1"/>
+      <rect class="eq e4" x="427" y="50" width="2.8" height="16" rx="1"/>
+    </g>
+    <text x="696" y="59" text-anchor="end" class="mono" font-size="9.5" letter-spacing="1.6" fill="#504E49">02</text>
+    <text x="404" y="92" class="serif" font-size="24" fill="#FAF6EE">Music &amp; Synced Lyrics</text>
+    <text x="404" y="112" class="sans" font-size="12" fill="#949088">Dock, Split, Lyrics, Typography &amp; MV layouts</text>
+  </g>
+
+  <!-- Cell 3: Tactile Touch Deck -->
+  <g>
+    <g fill="#FAF6EE">
+      <rect class="sq" x="772" y="43" width="9" height="9" rx="2"/>
+      <rect class="sq sq2" x="785" y="43" width="9" height="9" rx="2"/>
+      <rect class="sq sq3" x="772" y="56" width="9" height="9" rx="2"/>
+      <rect x="785" y="56" width="9" height="9" rx="2" fill="none" stroke="#9A968E" stroke-width="1"/>
+    </g>
+    <text x="1050" y="59" text-anchor="end" class="mono" font-size="9.5" letter-spacing="1.6" fill="#504E49">03</text>
+    <text x="772" y="92" class="serif" font-size="24" fill="#FAF6EE">Tactile Touch Deck</text>
+    <text x="772" y="112" class="sans" font-size="12" fill="#949088">8×3 customizable grid, sliders, apps &amp; macros</text>
+  </g>
+
+  <!-- Cell 4: Live PC Telemetry -->
+  <g>
+    <polyline points="50,188 60,188 65,172 71,192 77,178 82,188 92,188" fill="none" stroke="#2F2F2F" stroke-width="1.3"/>
+    <polyline class="wave" points="50,188 60,188 65,172 71,192 77,178 82,188 92,188" fill="none" stroke="#FAF6EE" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="330" y="185" text-anchor="end" class="mono" font-size="9.5" letter-spacing="1.6" fill="#504E49">04</text>
+    <text x="50" y="216" class="serif" font-size="24" fill="#FAF6EE">Live PC Telemetry</text>
+    <text x="50" y="236" class="sans" font-size="12" fill="#949088">CPU, memory, GPU, network &amp; disk in real time</text>
+  </g>
+
+  <!-- Cell 5: Featherweight Daemon -->
+  <g>
+    <circle cx="418" cy="180" r="12" fill="none" stroke="#363636" stroke-width="1"/>
+    <circle class="dot-idle" cx="418" cy="180" r="3.5" fill="#FAF6EE" style="transform-box:fill-box; transform-origin:center;"/>
+    <text x="696" y="185" text-anchor="end" class="mono" font-size="9.5" letter-spacing="1.6" fill="#504E49">05</text>
+    <text x="404" y="216" class="serif" font-size="24" fill="#FAF6EE">Featherweight Daemon</text>
+    <text x="404" y="236" class="sans" font-size="12" fill="#949088">~5.8 MB tray RAM · 0% idle CPU · zero-flash boot</text>
+  </g>
+
+  <!-- Cell 6: Built-In Studios -->
+  <g>
+    <path class="gem-rot" d="M786 168 L797 180 L786 192 L775 180 Z" fill="none" stroke="#FAF6EE" stroke-width="1.2" stroke-linejoin="round"/>
+    <circle cx="786" cy="180" r="2" fill="#FAF6EE"/>
+    <text x="1050" y="185" text-anchor="end" class="mono" font-size="9.5" letter-spacing="1.6" fill="#504E49">06</text>
+    <text x="772" y="216" class="serif" font-size="24" fill="#FAF6EE">Built-In Studios</text>
+    <text x="772" y="236" class="sans" font-size="12" fill="#949088">Deck Studio editor &amp; standalone Face Studio</text>
+  </g>
+</svg>

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 186" width="1100" height="186" role="img" aria-label="How Solenne works in three steps: Install both apps, Pair once, Live desk sync">
+  <defs>
+    <style>
+      .serif {
+        font-family: "Instrument Serif", "Iowan Old Style", Georgia, "Times New Roman", serif;
+      }
+      .sans {
+        font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+      }
+      .mono {
+        font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, Menlo, Consolas, monospace;
+      }
+      .beam {
+        stroke-dasharray: 5 11;
+        animation: runBeam 2.2s linear infinite;
+      }
+      @keyframes runBeam {
+        from { stroke-dashoffset: 32; }
+        to   { stroke-dashoffset: 0; }
+      }
+      .node-hi {
+        animation: stepPulse 4.5s ease-in-out infinite;
+      }
+      .s2 { animation-delay: 1.5s; }
+      .s3 { animation-delay: 3.0s; }
+      @keyframes stepPulse {
+        0%, 100% { fill: #181818; stroke: #383838; }
+        25%      { fill: #222220; stroke: #FAF6EE; }
+        50%      { fill: #181818; stroke: #383838; }
+      }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1099" height="185" rx="14" fill="#121212" stroke="#262626" stroke-width="1"/>
+
+  <!-- Step connectors -->
+  <line x1="258" y1="62" x2="482" y2="62" stroke="#242424" stroke-width="1"/>
+  <line class="beam" x1="258" y1="62" x2="482" y2="62" stroke="#C8C4BC" stroke-width="1.2" stroke-linecap="round"/>
+
+  <line x1="618" y1="62" x2="842" y2="62" stroke="#242424" stroke-width="1"/>
+  <line class="beam" x1="618" y1="62" x2="842" y2="62" stroke="#C8C4BC" stroke-width="1.2" stroke-linecap="round"/>
+
+  <!-- Step 01 -->
+  <g>
+    <rect class="node-hi" x="166" y="42" width="44" height="40" rx="10" fill="#181818" stroke="#383838" stroke-width="1"/>
+    <text x="188" y="67" text-anchor="middle" class="mono" font-size="13" font-weight="500" fill="#FAF6EE">01</text>
+    <text x="188" y="114" text-anchor="middle" class="serif" font-size="25" fill="#FAF6EE">Install Both Apps</text>
+    <text x="188" y="137" text-anchor="middle" class="sans" font-size="12" fill="#9A968E">Windows 11 via Microsoft Store</text>
+    <text x="188" y="155" text-anchor="middle" class="sans" font-size="12" fill="#9A968E">&amp; Android via the signed APK</text>
+  </g>
+
+  <!-- Step 02 -->
+  <g>
+    <rect class="node-hi s2" x="528" y="42" width="44" height="40" rx="10" fill="#181818" stroke="#383838" stroke-width="1"/>
+    <text x="550" y="67" text-anchor="middle" class="mono" font-size="13" font-weight="500" fill="#FAF6EE">02</text>
+    <text x="550" y="114" text-anchor="middle" class="serif" font-size="25" fill="#FAF6EE">Pair Once</text>
+    <text x="550" y="137" text-anchor="middle" class="sans" font-size="12" fill="#9A968E">Scan QR or enter a 6-digit code</text>
+    <text x="550" y="155" text-anchor="middle" class="sans" font-size="12" fill="#9A968E">Auto-bridges over Wi-Fi or USB</text>
+  </g>
+
+  <!-- Step 03 -->
+  <g>
+    <rect class="node-hi s3" x="890" y="42" width="44" height="40" rx="10" fill="#181818" stroke="#383838" stroke-width="1"/>
+    <text x="912" y="67" text-anchor="middle" class="mono" font-size="13" font-weight="500" fill="#FAF6EE">03</text>
+    <text x="912" y="114" text-anchor="middle" class="serif" font-size="25" fill="#FAF6EE">Dock &amp; Forget</text>
+    <text x="912" y="137" text-anchor="middle" class="sans" font-size="12" fill="#9A968E">Clock, music, deck &amp; PC telemetry</text>
+    <text x="912" y="155" text-anchor="middle" class="sans" font-size="12" fill="#9A968E">wake automatically on charge</text>
+  </g>
+</svg>
