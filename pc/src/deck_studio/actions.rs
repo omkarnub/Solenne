@@ -2,13 +2,21 @@ use crate::audio::AudioCommand;
 use crate::deck_controls;
 use crate::deck_studio::model::{CatalogGroup, CatalogItem, DeckCatalogResponse};
 use crate::pc_settings::{
-    empty_windows_recycle_bin, lock_windows_workstation, open_windows_app,
-    open_windows_app_new_window, open_windows_file,
-    open_windows_folder, open_windows_url, restart_windows_pc, run_custom_command,
-    run_custom_webhook, shutdown_windows_pc, sleep_windows_pc, toggle_windows_dark_mode,
-    turn_off_display, MacroStep, PcSettings,
+    empty_windows_recycle_bin, hibernate_windows_pc, lock_windows_workstation, open_windows_app,
+    open_windows_app_new_window, open_windows_file, open_windows_folder, open_windows_url,
+    restart_windows_pc, run_custom_command, run_custom_webhook, shutdown_windows_pc,
+    sign_out_windows_pc, sleep_windows_pc, toggle_windows_dark_mode, turn_off_display,
+    DeckButton, MacroStep, PcSettings,
 };
 use std::sync::mpsc as std_mpsc;
+
+pub const CONFIRM_PREFIX: &str = "CONFIRMATION_REQUIRED:";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerOrigin {
+    PcLocal,
+    PhoneRemote,
+}
 
 pub fn build_catalog() -> DeckCatalogResponse {
     let mk = |id: &str, label: &str, icon: &str, action: &str, size: &str, meta: &str, target: &str| CatalogItem {
@@ -135,23 +143,19 @@ pub fn build_catalog() -> DeckCatalogResponse {
         CatalogGroup {
             group: "Streaming & Recording".into(),
             items: vec![
-                // NVIDIA ShadowPlay / NVIDIA App
                 mk_ind("str_nv_rec", "NVIDIA Record", "video", "hotkey", "1x1", "Alt+F9", "alt+f9", "recording"),
                 mk("str_nv_rep", "Instant Replay", "refresh", "hotkey", "1x1", "Alt+F10", "alt+f10"),
                 mk("str_nv_ovl", "NVIDIA Overlay", "gamepad", "hotkey", "1x1", "Alt+Z", "alt+z"),
                 mk("str_nv_shot", "NVIDIA Shot", "camera", "hotkey", "1x1", "Alt+F1", "alt+f1"),
                 mk_ind("str_nv_mic", "NVIDIA Mic", "mic", "hotkey", "1x1", "Alt+F7", "alt+f7", "toggle"),
                 mk_ind("str_nv_hud", "NVIDIA Perf", "activity", "hotkey", "1x1", "Alt+R", "alt+r", "toggle"),
-                // AMD Adrenalin / ReLive
                 mk_ind("str_amd_rec", "AMD Record", "video", "hotkey", "1x1", "Ctrl+Shift+E", "ctrl+shift+e", "recording"),
                 mk("str_amd_rep", "AMD Replay", "refresh", "hotkey", "1x1", "Ctrl+Shift+S", "ctrl+shift+s"),
                 mk_ind("str_amd_hud", "AMD Overlay", "activity", "hotkey", "1x1", "Ctrl+Shift+O", "ctrl+shift+o", "toggle"),
-                // Xbox Game Bar (built into all Windows 10/11 PCs)
                 mk_ind("str_xb_rec", "Game Bar Rec", "video", "hotkey", "1x1", "Win+Alt+R", "win+alt+r", "recording"),
                 mk("str_xb_30s", "Clip Last 30s", "spark", "hotkey", "1x1", "Win+Alt+G", "win+alt+g"),
                 mk("str_xb_shot", "Game Bar Shot", "camera", "hotkey", "1x1", "Win+Alt+PrtSc", "win+alt+printscreen"),
                 mk_ind("str_xb_mic", "Game Bar Mic", "mic", "hotkey", "1x1", "Win+Alt+M", "win+alt+m", "toggle"),
-                // OBS Studio / Streamlabs (universal creator hotkeys + conflict-free F13-F16 scenes)
                 mk_ind("str_obs_rec", "OBS Record", "video", "hotkey", "1x1", "Ctrl+Alt+R", "ctrl+alt+r", "recording"),
                 mk_ind("str_obs_stm", "OBS Stream", "cast", "hotkey", "1x1", "Ctrl+Alt+S", "ctrl+alt+s", "recording"),
                 mk("str_obs_rep", "OBS Replay", "refresh", "hotkey", "1x1", "Ctrl+Alt+B", "ctrl+alt+b"),
@@ -280,6 +284,84 @@ pub fn build_catalog() -> DeckCatalogResponse {
     }
 }
 
+fn is_power_action(action: &str) -> bool {
+    matches!(
+        action,
+        "lock" | "sleep" | "hibernate" | "sign_out" | "shutdown" | "restart"
+    )
+}
+
+fn is_destructive_power_action(action: &str) -> bool {
+    matches!(
+        action,
+        "sleep" | "hibernate" | "sign_out" | "shutdown" | "restart"
+    )
+}
+
+/// Validates a button (and recursively every step of a `macro_chain`) against PC safety policy.
+/// Enforces `deck_power_actions_enabled`, `deck_confirm_power`, and `deck_allow_remote_commands`.
+pub(crate) fn check_button_policy(
+    btn: &DeckButton,
+    origin: TriggerOrigin,
+    pc_confirmed: bool,
+    cur: &PcSettings,
+) -> Result<(), String> {
+    let check_action = |action: &str| -> Result<(), String> {
+        if is_power_action(action) && !cur.deck_power_actions_enabled {
+            return Err(format!(
+                "Blocked '{}' — power actions are disabled in Deck Safety",
+                btn.name
+            ));
+        }
+        if is_destructive_power_action(action) && cur.deck_confirm_power {
+            if origin == TriggerOrigin::PhoneRemote || !pc_confirmed {
+                return Err(format!(
+                    "{CONFIRM_PREFIX}Approve '{}' ({action}) on PC before running",
+                    btn.name
+                ));
+            }
+        }
+        if action == "custom_command"
+            && origin == TriggerOrigin::PhoneRemote
+            && !cur.deck_allow_remote_commands
+            && !pc_confirmed
+        {
+            return Err(format!(
+                "{CONFIRM_PREFIX}Approve custom command '{}' on PC before running",
+                btn.name
+            ));
+        }
+        Ok(())
+    };
+
+    check_action(btn.action.as_str())?;
+
+    if btn.action == "macro_chain" {
+        if !btn.steps.is_empty() {
+            for step in &btn.steps {
+                match step.kind.as_str() {
+                    "custom_command" => check_action("custom_command")?,
+                    "delay" | "hotkey" | "open_app" | "open_website" => {}
+                    _ => check_action(step.value.trim().to_ascii_lowercase().as_str())?,
+                }
+            }
+        } else {
+            for raw_step in btn.target.split(';') {
+                let step = raw_step.trim();
+                if step.is_empty() {
+                    continue;
+                }
+                if step.starts_with("cmd:") {
+                    check_action("custom_command")?;
+                } else if !step.contains(':') {
+                    check_action(&step.to_ascii_lowercase())?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn launch_touch_keyboard() -> Result<(), String> {
     let tabtip = r"C:\Program Files\Common Files\microsoft shared\ink\TabTip.exe";
     if std::path::Path::new(tabtip).exists() {
@@ -292,7 +374,7 @@ fn launch_touch_keyboard() -> Result<(), String> {
 fn execute_single_action(
     action: &str,
     target: &str,
-    audio_cmd_tx: &std_mpsc::Sender<AudioCommand>,
+    audio_cmd_tx: &std_mpsc::SyncSender<AudioCommand>,
 ) -> Result<(), String> {
     match action {
         "open_app" => open_windows_app(target)?,
@@ -303,19 +385,19 @@ fn execute_single_action(
         "custom_webhook" => run_custom_webhook(target)?,
         "volume_set" => {
             let pct = target.trim().parse::<u8>().unwrap_or(50).min(100);
-            let _ = audio_cmd_tx.send(AudioCommand::SetMaster(pct));
+            let _ = audio_cmd_tx.try_send(AudioCommand::SetMaster(pct));
         }
         "volume_up" => {
-            let _ = audio_cmd_tx.send(AudioCommand::StepMaster(10));
+            let _ = audio_cmd_tx.try_send(AudioCommand::StepMaster(10));
         }
         "volume_down" => {
-            let _ = audio_cmd_tx.send(AudioCommand::StepMaster(-10));
+            let _ = audio_cmd_tx.try_send(AudioCommand::StepMaster(-10));
         }
         "mute_audio" => {
-            let _ = audio_cmd_tx.send(AudioCommand::ToggleMute);
+            let _ = audio_cmd_tx.try_send(AudioCommand::ToggleMute);
         }
         "mic_mute" => {
-            let _ = audio_cmd_tx.send(AudioCommand::ToggleMicMute);
+            let _ = audio_cmd_tx.try_send(AudioCommand::ToggleMicMute);
         }
         "night_light" | "night_light_toggle" => {
             deck_controls::handle_deck_system_command("night_light_toggle");
@@ -332,7 +414,6 @@ fn execute_single_action(
         "hotkey" => {
             deck_controls::send_hotkey_combo(target)?;
         }
-        // New Windows controls from mac_dock reference
         "win_project" => deck_controls::send_hotkey_combo("win+p")?,
         "win_cast" => deck_controls::send_hotkey_combo("win+k")?,
         "win_captions" => deck_controls::send_hotkey_combo("win+ctrl+l")?,
@@ -341,7 +422,6 @@ fn execute_single_action(
         "win_osk" => open_windows_app("osk.exe")?,
         "win_touch_kbd" => launch_touch_keyboard()?,
         "win_x_menu" => deck_controls::send_hotkey_combo("win+x")?,
-        // Existing system & window controls
         "task_manager" => open_windows_app("taskmgr.exe")?,
         "show_desktop" => deck_controls::send_hotkey_combo("win+d")?,
         "file_explorer" => deck_controls::send_hotkey_combo("win+e")?,
@@ -378,13 +458,12 @@ fn execute_single_action(
         "empty_trash" => empty_windows_recycle_bin(),
         "calculator" => open_windows_app("calc.exe")?,
         "terminal" => open_windows_app("wt.exe")?,
-        "widget_brightness" | "widget_volume" | "display_mode" | "open_windows" | "open_clipboard" | "stat_battery" | "stat_cpu" | "stat_ram" | "stat_gpu" => {
-            // Interactive sliders & popups handled directly on Android / PC UI
-        }
+        "widget_brightness" | "widget_volume" | "display_mode" | "open_windows" | "open_clipboard"
+        | "stat_battery" | "stat_cpu" | "stat_ram" | "stat_gpu" => {}
         "lock" => lock_windows_workstation(),
         "sleep" => sleep_windows_pc(),
-        "hibernate" => run_custom_command("shutdown /h")?,
-        "sign_out" => run_custom_command("shutdown /l")?,
+        "hibernate" => hibernate_windows_pc(),
+        "sign_out" => sign_out_windows_pc(),
         "shutdown" => shutdown_windows_pc(),
         "restart" => restart_windows_pc(),
         other => return Err(format!("Unsupported deck action: {other}")),
@@ -392,148 +471,223 @@ fn execute_single_action(
     Ok(())
 }
 
-pub async fn execute_button(
-    button_id: &str,
-    confirmed: bool,
-    new_window: bool,
-    cur: &PcSettings,
-    audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
-) -> Result<String, String> {
-    let mut found = None;
-    'outer: for prof in &cur.deck_profiles {
+pub fn find_button(cur: &PcSettings, button_id: &str) -> Option<DeckButton> {
+    for prof in &cur.deck_profiles {
         for page in &prof.pages {
             for btn in &page.buttons {
                 if btn.id == button_id {
-                    found = Some(btn.clone());
-                    break 'outer;
+                    return Some(btn.clone());
                 }
             }
         }
     }
-    let btn = found.ok_or_else(|| "Deck button not found".to_string())?;
-    let is_power = matches!(
-        btn.action.as_str(),
-        "lock" | "sleep" | "hibernate" | "sign_out" | "shutdown" | "restart"
-    );
-    if is_power && !cur.deck_power_actions_enabled {
-        return Err(format!(
-            "Blocked '{}' — power actions are disabled in Deck Safety",
-            btn.name
-        ));
-    }
-    if matches!(
-        btn.action.as_str(),
-        "shutdown" | "restart" | "hibernate" | "sign_out" | "sleep"
-    ) && cur.deck_confirm_power
-        && !confirmed
-    {
-        return Err("Confirmation required before power/session action".into());
-    }
+    None
+}
+
+pub async fn execute_button(
+    button_id: &str,
+    origin: TriggerOrigin,
+    pc_confirmed: bool,
+    new_window: bool,
+    cur: &PcSettings,
+    audio_cmd_tx: std_mpsc::SyncSender<AudioCommand>,
+) -> Result<String, String> {
+    let btn = find_button(cur, button_id).ok_or_else(|| "Deck button not found".to_string())?;
+    check_button_policy(&btn, origin, pc_confirmed, cur)?;
+
+    let btn_name = btn.name.clone();
+    let btn_action = btn.action.clone();
 
     if btn.action == "macro_chain" {
         if !btn.steps.is_empty() {
-            for step in &btn.steps {
-                match step.kind.as_str() {
-                    "delay" => {
-                        let ms = step.value.trim().parse::<u64>().unwrap_or(200).min(10_000);
-                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-                    }
-                    "hotkey" => {
-                        deck_controls::send_hotkey_combo(&step.value)?;
-                    }
-                    "open_app" => open_windows_app(&step.value)?,
-                    "open_website" => open_windows_url(&step.value)?,
-                    "custom_command" => run_custom_command(&step.value)?,
-                    _ => execute_single_action(&step.value, "", &audio_cmd_tx)?,
+            for step in btn.steps {
+                if step.kind == "delay" {
+                    let ms = step.value.trim().parse::<u64>().unwrap_or(200).min(10_000);
+                    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                } else {
+                    let audio_c = audio_cmd_tx.clone();
+                    tokio::task::spawn_blocking(move || match step.kind.as_str() {
+                        "hotkey" => deck_controls::send_hotkey_combo(&step.value),
+                        "open_app" => open_windows_app(&step.value),
+                        "open_website" => open_windows_url(&step.value),
+                        "custom_command" => run_custom_command(&step.value),
+                        _ => execute_single_action(&step.value, "", &audio_c),
+                    })
+                    .await
+                    .map_err(|e| format!("Macro step task failed: {e}"))??;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(45)).await;
             }
         } else {
-            // Backward compatibility for legacy ';' separated macro_chain targets
-            for raw_step in btn.target.split(';') {
-                let step = raw_step.trim();
-                if step.is_empty() {
-                    continue;
-                }
-                let lower = step.to_lowercase();
-                if let Some(rest) = step.strip_prefix("volume:").or_else(|| step.strip_prefix("vol:")) {
-                    let pct = rest.trim().parse::<u8>().unwrap_or(50).min(100);
-                    let _ = audio_cmd_tx.send(AudioCommand::SetMaster(pct));
-                } else if let Some(rest) = step.strip_prefix("brightness:").or_else(|| step.strip_prefix("bright:")) {
-                    let pct = rest.trim().parse::<u8>().unwrap_or(65).min(100);
-                    deck_controls::set_monitor_brightness("both", pct, "sync");
-                } else if let Some(rest) = step.strip_prefix("hotkey:") {
-                    deck_controls::send_hotkey_combo(rest.trim())?;
-                } else if let Some(rest) = step.strip_prefix("open_app:") {
-                    open_windows_app(rest.trim())?;
-                } else if let Some(rest) = step.strip_prefix("open_website:") {
-                    open_windows_url(rest.trim())?;
-                } else if let Some(rest) = step.strip_prefix("cmd:") {
-                    run_custom_command(rest.trim())?;
-                } else {
-                    execute_single_action(&lower, "", &audio_cmd_tx)?;
-                }
+            let steps: Vec<String> = btn
+                .target
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            for step in steps {
+                let audio_c = audio_cmd_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let lower = step.to_lowercase();
+                    if let Some(rest) = step.strip_prefix("volume:").or_else(|| step.strip_prefix("vol:")) {
+                        let pct = rest.trim().parse::<u8>().unwrap_or(50).min(100);
+                        let _ = audio_c.try_send(AudioCommand::SetMaster(pct));
+                        Ok(())
+                    } else if let Some(rest) = step.strip_prefix("brightness:").or_else(|| step.strip_prefix("bright:")) {
+                        let pct = rest.trim().parse::<u8>().unwrap_or(65).min(100);
+                        deck_controls::set_monitor_brightness("both", pct, "sync");
+                        Ok(())
+                    } else if let Some(rest) = step.strip_prefix("hotkey:") {
+                        deck_controls::send_hotkey_combo(rest.trim())
+                    } else if let Some(rest) = step.strip_prefix("open_app:") {
+                        open_windows_app(rest.trim())
+                    } else if let Some(rest) = step.strip_prefix("open_website:") {
+                        open_windows_url(rest.trim())
+                    } else if let Some(rest) = step.strip_prefix("cmd:") {
+                        run_custom_command(rest.trim())
+                    } else {
+                        execute_single_action(&lower, "", &audio_c)
+                    }
+                })
+                .await
+                .map_err(|e| format!("Macro step task failed: {e}"))??;
                 tokio::time::sleep(std::time::Duration::from_millis(60)).await;
             }
         }
     } else {
-        match btn.action.as_str() {
-            "open_app" => {
-                if new_window {
-                    open_windows_app_new_window(&btn.target)?;
-                } else if !crate::system_telemetry::smart_toggle_app_window(&btn.target, &btn.name) {
-                    open_windows_app(&btn.target)?;
+        let audio_c = audio_cmd_tx.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            match btn.action.as_str() {
+                "open_app" => {
+                    if new_window {
+                        open_windows_app_new_window(&btn.target)?;
+                    } else if !crate::system_telemetry::smart_toggle_app_window(&btn.target, &btn.name) {
+                        open_windows_app(&btn.target)?;
+                    }
                 }
-            }
-            "terminal" => {
-                if new_window {
-                    open_windows_app_new_window("wt.exe")?;
-                } else if !crate::system_telemetry::smart_toggle_app_window("WindowsTerminal.exe", "Terminal") {
-                    open_windows_app("wt.exe")?;
+                "terminal" => {
+                    if new_window {
+                        open_windows_app_new_window("wt.exe")?;
+                    } else if !crate::system_telemetry::smart_toggle_app_window("WindowsTerminal.exe", "Terminal") {
+                        open_windows_app("wt.exe")?;
+                    }
                 }
-            }
-            "calculator" => {
-                if new_window
-                    || !crate::system_telemetry::smart_toggle_app_window(
-                        "CalculatorApp.exe",
-                        "Calculator",
-                    )
-                {
-                    open_windows_app("calc.exe")?;
+                "calculator" => {
+                    if new_window
+                        || !crate::system_telemetry::smart_toggle_app_window(
+                            "CalculatorApp.exe",
+                            "Calculator",
+                        )
+                    {
+                        open_windows_app("calc.exe")?;
+                    }
                 }
-            }
-            "file_explorer" if new_window => {
-                open_windows_app_new_window("explorer.exe")?;
-            }
-            "hotkey" => {
-                let id_lc = btn.id.to_lowercase();
-                let nm_lc = btn.name.to_lowercase();
-                let obs_handled = if crate::obs_sync::is_connected() {
-                    if id_lc == "str_obs_rec" || nm_lc.contains("obs record") {
-                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleRecord)
-                    } else if id_lc == "str_obs_stm" || nm_lc.contains("obs stream") {
-                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleStream)
-                    } else if id_lc == "str_obs_rep" || nm_lc.contains("obs replay") {
-                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SaveReplayBuffer)
-                    } else if id_lc == "str_obs_s1" {
-                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(0))
-                    } else if id_lc == "str_obs_s2" {
-                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(1))
-                    } else if id_lc == "str_obs_s3" {
-                        crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(2))
+                "file_explorer" if new_window => {
+                    open_windows_app_new_window("explorer.exe")?;
+                }
+                "hotkey" => {
+                    let id_lc = btn.id.to_lowercase();
+                    let nm_lc = btn.name.to_lowercase();
+                    let obs_handled = if crate::obs_sync::is_connected() {
+                        if id_lc == "str_obs_rec" || nm_lc.contains("obs record") {
+                            crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleRecord)
+                        } else if id_lc == "str_obs_stm" || nm_lc.contains("obs stream") {
+                            crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleStream)
+                        } else if id_lc == "str_obs_rep" || nm_lc.contains("obs replay") {
+                            crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SaveReplayBuffer)
+                        } else if id_lc == "str_obs_s1" {
+                            crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(0))
+                        } else if id_lc == "str_obs_s2" {
+                            crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(1))
+                        } else if id_lc == "str_obs_s3" {
+                            crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(2))
+                        } else {
+                            false
+                        }
                     } else {
                         false
+                    };
+                    if !obs_handled {
+                        execute_single_action(&btn.action, &btn.target, &audio_c)?;
                     }
-                } else {
-                    false
-                };
-                if !obs_handled {
-                    execute_single_action(&btn.action, &btn.target, &audio_cmd_tx)?;
                 }
+                _ => execute_single_action(&btn.action, &btn.target, &audio_c)?,
             }
-            _ => execute_single_action(&btn.action, &btn.target, &audio_cmd_tx)?,
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("Deck action task failed: {e}"))??;
+    }
+
+    Ok(format!("Deck: triggered '{btn_name}' ({btn_action})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_macro(steps: Vec<MacroStep>, legacy_target: &str) -> DeckButton {
+        DeckButton {
+            id: "m1".into(),
+            name: "Macro".into(),
+            icon: "layers".into(),
+            color: "neutral".into(),
+            size: "1x1".into(),
+            action: "macro_chain".into(),
+            target: legacy_target.into(),
+            col: 0,
+            row: 0,
+            icon_data_url: String::new(),
+            steps,
+            link_type: String::new(),
+            toggle_mode: String::new(),
+            hold_to_confirm: false,
         }
     }
 
-    Ok(format!("Deck: triggered '{}' ({})", btn.name, btn.action))
+    #[test]
+    fn macro_chain_enforces_power_gate_and_confirmation() {
+        let mut s = PcSettings::default();
+        s.deck_power_actions_enabled = false;
+        s.deck_confirm_power = true;
+        s.deck_allow_remote_commands = false;
+
+        let m_shutdown = mk_macro(
+            vec![MacroStep {
+                kind: "control".into(),
+                label: "Shut Down".into(),
+                value: "shutdown".into(),
+            }],
+            "",
+        );
+        assert!(check_button_policy(&m_shutdown, TriggerOrigin::PhoneRemote, true, &s).is_err());
+
+        // Legacy `;` shutdown also blocked
+        let m_legacy = mk_macro(vec![], "mute_audio; shutdown");
+        assert!(check_button_policy(&m_legacy, TriggerOrigin::PhoneRemote, true, &s).is_err());
+
+        // Enabling power actions still requires PC confirmation from PhoneRemote (ignoring pc_confirmed!)
+        s.deck_power_actions_enabled = true;
+        let err = check_button_policy(&m_shutdown, TriggerOrigin::PhoneRemote, true, &s).unwrap_err();
+        assert!(err.starts_with(CONFIRM_PREFIX), "got: {err}");
+
+        // PcLocal with explicit confirmation succeeds
+        assert!(check_button_policy(&m_shutdown, TriggerOrigin::PcLocal, true, &s).is_ok());
+
+        // custom_command inside macro requires PC confirmation on PhoneRemote when toggle is off
+        let m_cmd = mk_macro(
+            vec![MacroStep {
+                kind: "custom_command".into(),
+                label: "Echo".into(),
+                value: "echo hi".into(),
+            }],
+            "",
+        );
+        let cmd_err = check_button_policy(&m_cmd, TriggerOrigin::PhoneRemote, false, &s).unwrap_err();
+        assert!(cmd_err.starts_with(CONFIRM_PREFIX), "got: {cmd_err}");
+
+        let m_legacy_cmd = mk_macro(vec![], "cmd:echo hi");
+        let lcmd_err = check_button_policy(&m_legacy_cmd, TriggerOrigin::PhoneRemote, false, &s).unwrap_err();
+        assert!(lcmd_err.starts_with(CONFIRM_PREFIX), "got: {lcmd_err}");
+    }
 }

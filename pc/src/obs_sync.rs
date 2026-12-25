@@ -1,16 +1,20 @@
 //! Lightweight, zero-overhead OBS WebSocket v5 (`ws://127.0.0.1:4455`) two-way sync.
 //!
-//! - Quietly probes `127.0.0.1:4455` every 6s when disconnected (zero CPU, no log spam when OBS is closed).
-//! - Tracks live `connected`, `recording`, `recording_ms`, `streaming`, `current_scene`, and `scenes`.
-//! - Supports instant `ToggleRecord`, `ToggleStream`, `ToggleReplayBuffer`, and `SetSceneByIndex` commands.
+//! - Uses a stateful `watch::Receiver<bool>` to avoid lost wakeups when idle.
+//! - Uses a strict `WebSocketConfig` (256 KiB max message) and bounded command queue.
+//! - Caps scene count and name lengths.
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Notify};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+
+const MAX_OBS_MSG_BYTES: usize = 256 * 1024;
+const MAX_OBS_SCENES: usize = 64;
+const MAX_SCENE_NAME_CHARS: usize = 128;
 
 #[derive(Debug, Clone, Default)]
 pub struct ObsSnapshot {
@@ -41,7 +45,7 @@ pub enum ObsCommand {
 }
 
 static OBS_STATE: OnceLock<RwLock<ObsRuntime>> = OnceLock::new();
-static OBS_CMD_TX: OnceLock<mpsc::UnboundedSender<ObsCommand>> = OnceLock::new();
+static OBS_CMD_TX: OnceLock<mpsc::Sender<ObsCommand>> = OnceLock::new();
 
 fn state_lock() -> &'static RwLock<ObsRuntime> {
     OBS_STATE.get_or_init(|| RwLock::new(ObsRuntime::default()))
@@ -79,14 +83,14 @@ pub fn send_command(cmd: ObsCommand) -> bool {
         return false;
     }
     if let Some(tx) = OBS_CMD_TX.get() {
-        tx.send(cmd).is_ok()
+        tx.try_send(cmd).is_ok()
     } else {
         false
     }
 }
 
-pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<ObsCommand>();
+pub fn spawn_obs_sync_task(mut client_active_rx: watch::Receiver<bool>) {
+    let (tx, mut rx) = mpsc::channel::<ObsCommand>(32);
     if OBS_CMD_TX.set(tx).is_err() {
         return; // already spawned
     }
@@ -94,19 +98,27 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
     tauri::async_runtime::spawn(async move {
         let mut req_seq: u64 = 1;
         loop {
-            // Drain stale commands while disconnected
             while rx.try_recv().is_ok() {}
 
-            // Zero-CPU idle: wait passively until a phone client is connected before probing OBS.
-            if !has_client.load(Ordering::Relaxed) {
+            if !*client_active_rx.borrow() {
                 reset_disconnected();
-                wake_notify.notified().await;
+                if client_active_rx.changed().await.is_err() {
+                    break;
+                }
                 continue;
             }
 
+            let mut ws_cfg = WebSocketConfig::default();
+            ws_cfg.max_message_size = Some(MAX_OBS_MSG_BYTES);
+            ws_cfg.max_frame_size = Some(MAX_OBS_MSG_BYTES);
+
             let connect_res = tokio::time::timeout(
                 Duration::from_secs(2),
-                connect_async("ws://127.0.0.1:4455"),
+                tokio_tungstenite::connect_async_with_config(
+                    "ws://127.0.0.1:4455",
+                    Some(ws_cfg),
+                    false,
+                ),
             )
             .await;
 
@@ -114,7 +126,10 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
                 Ok(Ok((ws, _))) => ws,
                 _ => {
                     reset_disconnected();
-                    tokio::time::sleep(Duration::from_secs(6)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(6)) => {}
+                        _ = client_active_rx.changed() => {}
+                    }
                     continue;
                 }
             };
@@ -126,6 +141,11 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
 
             loop {
                 tokio::select! {
+                    changed = client_active_rx.changed() => {
+                        if changed.is_err() || !*client_active_rx.borrow() {
+                            break;
+                        }
+                    }
                     msg_opt = read.next() => {
                         let msg = match msg_opt {
                             Some(Ok(m)) => m,
@@ -136,14 +156,16 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
                             Message::Close(_) => break,
                             _ => continue,
                         };
+                        if txt.len() > MAX_OBS_MSG_BYTES {
+                            break;
+                        }
                         let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
                         let op = v.get("op").and_then(|x| x.as_u64()).unwrap_or(99);
                         let d = v.get("d").unwrap_or(&Value::Null);
 
                         match op {
-                            // Hello -> Identify (no-auth OBS WebSocket v5)
                             0 => {
-                                // If OBS requires authentication, skip silently so we don't spam failed auths
+                                // If OBS requires authentication, skip silently so we don't spam failed auths.
                                 if d.get("authentication").is_some() {
                                     break;
                                 }
@@ -158,7 +180,6 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
                                     break;
                                 }
                             }
-                            // Identified -> fetch initial Record, Stream, and Scene state
                             2 => {
                                 identified = true;
                                 if let Ok(mut g) = state_lock().write() {
@@ -176,13 +197,11 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
                                     let _ = write.send(Message::Text(req.to_string().into())).await;
                                 }
                             }
-                            // Event (RecordStateChanged, StreamStateChanged, CurrentProgramSceneChanged)
                             5 => {
                                 let ev_type = d.get("eventType").and_then(|x| x.as_str()).unwrap_or("");
                                 let ed = d.get("eventData").unwrap_or(&Value::Null);
                                 handle_obs_event(ev_type, ed);
                             }
-                            // RequestResponse
                             7 => {
                                 let req_type = d.get("requestType").and_then(|x| x.as_str()).unwrap_or("");
                                 let rd = d.get("responseData").unwrap_or(&Value::Null);
@@ -234,7 +253,7 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
                         }
                     }
                     _ = poll_interval.tick() => {
-                        if !has_client.load(Ordering::Relaxed) {
+                        if !*client_active_rx.borrow() {
                             break;
                         }
                         if identified {
@@ -261,6 +280,13 @@ pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>
             tokio::time::sleep(Duration::from_secs(6)).await;
         }
     });
+}
+
+fn sanitize_scene_name(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_SCENE_NAME_CHARS)
+        .collect()
 }
 
 fn reset_disconnected() {
@@ -293,7 +319,7 @@ fn handle_obs_event(ev_type: &str, ed: &Value) {
         }
         "CurrentProgramSceneChanged" => {
             if let Some(name) = ed.get("sceneName").and_then(|x| x.as_str()) {
-                g.current_scene = name.to_string();
+                g.current_scene = sanitize_scene_name(name);
             }
         }
         _ => {}
@@ -315,14 +341,18 @@ fn handle_obs_response(req_type: &str, rd: &Value) {
         }
         "GetSceneList" => {
             if let Some(cur) = rd.get("currentProgramSceneName").and_then(|x| x.as_str()) {
-                g.current_scene = cur.to_string();
+                g.current_scene = sanitize_scene_name(cur);
             }
             if let Some(arr) = rd.get("scenes").and_then(|x| x.as_array()) {
                 let mut names: Vec<String> = arr
                     .iter()
-                    .filter_map(|item| item.get("sceneName").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                    .take(MAX_OBS_SCENES)
+                    .filter_map(|item| {
+                        item.get("sceneName")
+                            .and_then(|x| x.as_str())
+                            .map(sanitize_scene_name)
+                    })
                     .collect();
-                // OBS returns scenes bottom-to-top; reverse so Scene 1 matches top of OBS UI
                 names.reverse();
                 g.scenes = names;
             }

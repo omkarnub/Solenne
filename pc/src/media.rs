@@ -31,6 +31,7 @@ pub enum MediaEvent {
 #[derive(Debug)]
 pub enum MediaCommand {
     PlayPause,
+    Pause,
     Next,
     Prev,
     Seek(u64),
@@ -641,10 +642,11 @@ fn build_playback_msg(session: &MediaSession) -> Option<(ServerMessage, bool, bo
 fn read_thumbnail_b64(props: &MediaProperties) -> Option<(String, String)> {
     let thumb_ref = props.Thumbnail().ok()?;
     let stream = thumb_ref.OpenReadAsync().ok()?.join().ok()?;
-    let size = stream.Size().ok()? as u32;
-    if size == 0 || size > 2 * 1024 * 1024 {
+    let size_u64 = stream.Size().ok()?;
+    if size_u64 == 0 || size_u64 > 2 * 1024 * 1024 {
         return None;
     }
+    let size = size_u64 as u32;
     let content_type = stream
         .ContentType()
         .map(|s| s.to_string_lossy())
@@ -708,8 +710,40 @@ fn read_track_and_thumb(session: &MediaSession) -> Option<(ServerMessage, Option
     Some((track_msg, thumb_msg))
 }
 
+fn read_track_metadata_only(session: &MediaSession) -> Option<ServerMessage> {
+    let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let artist = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let album = props
+        .AlbumTitle()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    if title.is_empty() && artist.is_empty() {
+        return None;
+    }
+    let duration_ms = session
+        .GetTimelineProperties()
+        .and_then(|tl| tl.EndTime())
+        .map(|d| (d.Duration / 10_000).max(0) as u64)
+        .unwrap_or(0);
+    let raw_source = session
+        .SourceAppUserModelId()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_else(|_| "Unknown".to_string());
+    let source = resolve_worldwide_source_label(&raw_source, &title, &artist);
+    let id = make_track_id(&title, &artist, &album);
+    Some(ServerMessage::Track {
+        id,
+        title,
+        artist,
+        album,
+        duration_ms,
+        source,
+    })
+}
+
 async fn broadcast_stopped(
-    out_tx: &mpsc::UnboundedSender<ServerMessage>,
+    out_tx: &mpsc::Sender<ServerMessage>,
     shared_state: &std::sync::Arc<tokio::sync::RwLock<MediaSnapshot>>,
     stopped_sent: &mut bool,
     is_playing: &mut bool,
@@ -742,14 +776,15 @@ async fn broadcast_stopped(
     st.track = Some(empty_track.clone());
     st.thumb = None;
     st.playback = Some(stopped_pb.clone());
-    let _ = out_tx.send(empty_track);
-    let _ = out_tx.send(stopped_pb);
+    let _ = out_tx.try_send(empty_track);
+    let _ = out_tx.try_send(stopped_pb);
+    #[cfg(debug_assertions)]
     println!("[Media] Session closed -> stopped");
 }
 
 async fn publish_session_state(
     session: &MediaSession,
-    out_tx: &mpsc::UnboundedSender<ServerMessage>,
+    out_tx: &mpsc::Sender<ServerMessage>,
     shared_state: &std::sync::Arc<tokio::sync::RwLock<MediaSnapshot>>,
     stopped_sent: &mut bool,
     is_playing: &mut bool,
@@ -766,7 +801,7 @@ async fn publish_session_state(
                 closing_since.get_or_insert_with(Instant::now);
                 let mut st = shared_state.write().await;
                 st.playback = Some(pb.clone());
-                let _ = out_tx.send(pb);
+                let _ = out_tx.try_send(pb);
                 return false;
             }
             *stopped_sent = false;
@@ -775,16 +810,17 @@ async fn publish_session_state(
 
             let mut st = shared_state.write().await;
             if st.track.as_ref() != Some(&track) {
+                #[cfg(debug_assertions)]
                 println!("[Media] Track -> {:?}", track);
                 st.track = Some(track.clone());
                 st.thumb = thumb.clone();
-                let _ = out_tx.send(track);
+                let _ = out_tx.try_send(track);
                 if let Some(t) = thumb {
-                    let _ = out_tx.send(t);
+                    let _ = out_tx.try_send(t);
                 }
             }
             st.playback = Some(pb.clone());
-            let _ = out_tx.send(pb);
+            let _ = out_tx.try_send(pb);
             true
         }
         _ => {
@@ -796,10 +832,10 @@ async fn publish_session_state(
 }
 
 pub async fn run_media_loop(
-    out_tx: mpsc::UnboundedSender<ServerMessage>,
+    out_tx: mpsc::Sender<ServerMessage>,
     shared_state: std::sync::Arc<tokio::sync::RwLock<MediaSnapshot>>,
     filter_cfg: Arc<StdRwLock<MediaFilterConfig>>,
-    mut cmd_rx: mpsc::UnboundedReceiver<MediaCommand>,
+    mut cmd_rx: mpsc::Receiver<MediaCommand>,
 ) -> windows::core::Result<()> {
     let manager = SessionManager::RequestAsync()?.join()?;
     let (tx, mut rx) = mpsc::unbounded_channel::<MediaEvent>();
@@ -891,7 +927,7 @@ pub async fn run_media_loop(
                                 is_playing = false;
                                 let mut st = shared_state.write().await;
                                 st.playback = Some(pb.clone());
-                                let _ = out_tx.send(pb);
+                                let _ = out_tx.try_send(pb);
                             }
                         }
                     }
@@ -1001,23 +1037,39 @@ pub async fn run_media_loop(
                                         is_playing = playing;
                                         closing_since = None;
                                     }
-                                    // Also refresh track/duration in case MediaChanged raced with TimelineChanged
+                                    // Refresh metadata only; fetch 2 MiB thumbnail only if track ID actually changed.
                                     if !is_closed {
-                                        if let Some((track, thumb)) = read_track_and_thumb(&cur.session) {
-                                            let mut st = shared_state.write().await;
-                                            if st.track.as_ref() != Some(&track) {
-                                                st.track = Some(track.clone());
-                                                st.thumb = thumb.clone();
-                                                let _ = out_tx.send(track);
-                                                if let Some(t) = thumb {
-                                                    let _ = out_tx.send(t);
+                                        if let Some(meta) = read_track_metadata_only(&cur.session) {
+                                            let prev_id = match &shared_state.read().await.track {
+                                                Some(ServerMessage::Track { id, .. }) => id.clone(),
+                                                _ => String::new(),
+                                            };
+                                            let new_id = match &meta {
+                                                ServerMessage::Track { id, .. } => id.clone(),
+                                                _ => String::new(),
+                                            };
+                                            if new_id != prev_id {
+                                                if let Some((track, thumb)) = read_track_and_thumb(&cur.session) {
+                                                    let mut st = shared_state.write().await;
+                                                    st.track = Some(track.clone());
+                                                    st.thumb = thumb.clone();
+                                                    let _ = out_tx.try_send(track);
+                                                    if let Some(t) = thumb {
+                                                        let _ = out_tx.try_send(t);
+                                                    }
+                                                }
+                                            } else {
+                                                let mut st = shared_state.write().await;
+                                                if st.track.as_ref() != Some(&meta) {
+                                                    st.track = Some(meta.clone());
+                                                    let _ = out_tx.try_send(meta);
                                                 }
                                             }
                                         }
                                     }
                                     let mut st = shared_state.write().await;
                                     st.playback = Some(pb.clone());
-                                    let _ = out_tx.send(pb);
+                                    let _ = out_tx.try_send(pb);
                                 }
                                 None => {
                                     is_playing = false;
@@ -1029,72 +1081,76 @@ pub async fn run_media_loop(
                 }
             }
             Some(mut cmd) = cmd_rx.recv() => {
-                // Coalesce burst Seek commands so rapid seekbar drags/taps never hammer WinRT SMTC
+                // Coalesce burst Seek commands without dropping a trailing non-Seek command.
+                let mut trailing_cmd: Option<MediaCommand> = None;
                 if matches!(cmd, MediaCommand::Seek(_)) {
                     while let Ok(next_cmd) = cmd_rx.try_recv() {
                         if matches!(next_cmd, MediaCommand::Seek(_)) {
                             cmd = next_cmd;
                         } else {
-                            cmd = next_cmd;
+                            trailing_cmd = Some(next_cmd);
                             break;
                         }
                     }
                 }
-                if matches!(cmd, MediaCommand::RefreshFilter) {
-                    let _ = tx.send(MediaEvent::Sessions);
-                    continue;
-                }
-                // If active was dropped earlier, try re-acquiring before executing command
-                if active.is_none() {
-                    if let Some(session) = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()) {
-                        active = ActiveSession::attach(session, &tx).ok();
+                let cmds_to_run = std::iter::once(cmd).chain(trailing_cmd);
+                for run_cmd in cmds_to_run {
+                    if matches!(run_cmd, MediaCommand::RefreshFilter) {
+                        let _ = tx.send(MediaEvent::Sessions);
+                        continue;
                     }
-                }
-                if let Some(ref cur) = active {
-                    // Dispatch fire-and-forget WinRT async ops WITHOUT blocking .join() to avoid
-                    // windows-rs IAsyncOperation completion-handler heap corruption (0xc0000374) on rapid seeks.
-                    match cmd {
-                        MediaCommand::PlayPause => {
-                            let _ = cur.session.TryTogglePlayPauseAsync();
+                    if active.is_none() {
+                        if let Some(session) = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()) {
+                            active = ActiveSession::attach(session, &tx).ok();
                         }
-                        MediaCommand::Next => {
-                            let _ = cur.session.TrySkipNextAsync();
-                        }
-                        MediaCommand::Prev => {
-                            let _ = cur.session.TrySkipPreviousAsync();
-                        }
-                        MediaCommand::Seek(pos_ms) => {
-                            let mut ticks = (pos_ms as i64).saturating_mul(10_000).max(0);
-                            if let Ok(tl) = cur.session.GetTimelineProperties() {
-                                if let Ok(end) = tl.EndTime() {
-                                    if end.Duration > 0 {
-                                        ticks = ticks.min(end.Duration);
+                    }
+                    if let Some(ref cur) = active {
+                        match run_cmd {
+                            MediaCommand::PlayPause => {
+                                let _ = cur.session.TryTogglePlayPauseAsync();
+                            }
+                            MediaCommand::Pause => {
+                                let _ = cur.session.TryPauseAsync();
+                            }
+                            MediaCommand::Next => {
+                                let _ = cur.session.TrySkipNextAsync();
+                            }
+                            MediaCommand::Prev => {
+                                let _ = cur.session.TrySkipPreviousAsync();
+                            }
+                            MediaCommand::Seek(pos_ms) => {
+                                let mut ticks = (pos_ms as i64).saturating_mul(10_000).max(0);
+                                if let Ok(tl) = cur.session.GetTimelineProperties() {
+                                    if let Ok(end) = tl.EndTime() {
+                                        if end.Duration > 0 {
+                                            ticks = ticks.min(end.Duration);
+                                        }
                                     }
                                 }
+                                let _ = cur.session.TryChangePlaybackPositionAsync(ticks);
                             }
-                            let _ = cur.session.TryChangePlaybackPositionAsync(ticks);
-                        }
-                        MediaCommand::ToggleShuffle => {
-                            let current = cur.session
-                                .GetPlaybackInfo()
-                                .and_then(|i| i.IsShuffleActive())
-                                .and_then(|v| v.Value())
-                                .unwrap_or(false);
-                            let _ = cur.session.TryChangeShuffleActiveAsync(!current);
-                        }
-                        MediaCommand::RefreshFilter => {}
-                        MediaCommand::CycleRepeat => {
-                            let current = cur.session
-                                .GetPlaybackInfo()
-                                .and_then(|i| i.AutoRepeatMode())
-                                .and_then(|v| v.Value())
-                                .unwrap_or(MediaPlaybackAutoRepeatMode::None);
-                            let next = match current {
-                                MediaPlaybackAutoRepeatMode::None => MediaPlaybackAutoRepeatMode::List,
-                                MediaPlaybackAutoRepeatMode::List => MediaPlaybackAutoRepeatMode::Track,
-                                _ => MediaPlaybackAutoRepeatMode::None,
-                            };
-                            let _ = cur.session.TryChangeAutoRepeatModeAsync(next);
+                            MediaCommand::ToggleShuffle => {
+                                let current = cur.session
+                                    .GetPlaybackInfo()
+                                    .and_then(|i| i.IsShuffleActive())
+                                    .and_then(|v| v.Value())
+                                    .unwrap_or(false);
+                                let _ = cur.session.TryChangeShuffleActiveAsync(!current);
+                            }
+                            MediaCommand::RefreshFilter => {}
+                            MediaCommand::CycleRepeat => {
+                                let current = cur.session
+                                    .GetPlaybackInfo()
+                                    .and_then(|i| i.AutoRepeatMode())
+                                    .and_then(|v| v.Value())
+                                    .unwrap_or(MediaPlaybackAutoRepeatMode::None);
+                                let next = match current {
+                                    MediaPlaybackAutoRepeatMode::None => MediaPlaybackAutoRepeatMode::List,
+                                    MediaPlaybackAutoRepeatMode::List => MediaPlaybackAutoRepeatMode::Track,
+                                    _ => MediaPlaybackAutoRepeatMode::None,
+                                };
+                                let _ = cur.session.TryChangeAutoRepeatModeAsync(next);
+                            }
                         }
                     }
                 }

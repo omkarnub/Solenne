@@ -1,7 +1,75 @@
 use crate::protocol::{ClipboardEntry, DriveInfo, MonitorInfo, ServerMessage, WindowItem};
+use std::collections::HashSet;
+use std::io::Read;
 use std::os::windows::process::CommandExt;
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static ALLOWED_HWNDS: OnceLock<Mutex<HashSet<isize>>> = OnceLock::new();
+static NVIDIA_SMI_MISSING: AtomicBool = AtomicBool::new(false);
+
+fn run_command_with_timeout(mut cmd: Command, timeout: Duration) -> Option<String> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let stdout = child.stdout.take()?;
+                let mut out = Vec::new();
+                stdout.take(256 * 1024).read_to_end(&mut out).ok()?;
+                return Some(String::from_utf8_lossy(&out).into_owned());
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+pub fn is_allowed_window_hwnd(hwnd_raw: isize) -> bool {
+    if hwnd_raw <= 0 || hwnd_raw == 0xFFFF {
+        return false;
+    }
+    let allowed = ALLOWED_HWNDS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .map(|g| g.contains(&hwnd_raw))
+        .unwrap_or(false);
+    if !allowed {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        let mut pid = 0u32;
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return false;
+            }
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
+        if pid == std::process::id() {
+            return false;
+        }
+    }
+    true
+}
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::System::Threading::{
@@ -118,15 +186,11 @@ if ($null -eq $t) {
 }
 if ($null -ne $t) { [math]::Round($t, 1) }
 "#;
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let val = String::from_utf8_lossy(&out.stdout).trim().parse::<f32>().ok()?;
+    let mut cmd = Command::new(crate::pc_settings::resolve_powershell_binary());
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW);
+    let stdout = run_command_with_timeout(cmd, Duration::from_secs(5))?;
+    let val = stdout.trim().parse::<f32>().ok()?;
     if (20.0..=115.0).contains(&val) {
         Some(val)
     } else {
@@ -145,16 +209,22 @@ struct GpuSample {
 }
 
 fn sample_nvidia_gpu() -> GpuSample {
-    let out = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,name",
-            "--format=csv,noheader,nounits",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
-    let Ok(output) = out else {
+    if NVIDIA_SMI_MISSING.load(Ordering::Relaxed) {
         return GpuSample::default();
+    }
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,name",
+        "--format=csv,noheader,nounits",
+    ])
+    .creation_flags(CREATE_NO_WINDOW);
+    let output = match cmd.output() {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            NVIDIA_SMI_MISSING.store(true, Ordering::Relaxed);
+            return GpuSample::default();
+        }
+        Err(_) => return GpuSample::default(),
     };
     if !output.status.success() {
         return GpuSample::default();
@@ -219,18 +289,12 @@ $mons = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object {
 } | ConvertTo-Json -Compress -Depth 4
 "#;
 
-    let out = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
-    let Ok(output) = out else {
+    let mut cmd = Command::new(crate::pc_settings::resolve_powershell_binary());
+    cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
+        .creation_flags(CREATE_NO_WINDOW);
+    let Some(raw) = run_command_with_timeout(cmd, Duration::from_secs(8)) else {
         return SlowHostSample::default();
     };
-    if !output.status.success() {
-        return SlowHostSample::default();
-    }
-    let raw = String::from_utf8_lossy(&output.stdout);
     let Ok(v) = serde_json::from_str::<serde_json::Value>(raw.trim()) else {
         return SlowHostSample::default();
     };
@@ -580,6 +644,14 @@ pub fn list_open_windows() -> Vec<WindowItem> {
         );
     }
     raw.truncate(24);
+    if let Ok(mut guard) = ALLOWED_HWNDS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
+        guard.clear();
+        for (item, _) in &raw {
+            if item.hwnd > 0 && item.hwnd != 0xFFFF {
+                guard.insert(item.hwnd);
+            }
+        }
+    }
     raw.into_iter()
         .map(|(mut item, exe_path)| {
             if !exe_path.is_empty() {
@@ -638,6 +710,9 @@ pub fn focus_window(hwnd_raw: isize) {
 }
 
 pub fn close_window(hwnd_raw: isize) {
+    if !is_allowed_window_hwnd(hwnd_raw) {
+        return;
+    }
     unsafe {
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
         let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -785,7 +860,7 @@ pub fn switch_display_mode(mode: &str) -> Result<(), String> {
         "clone" | "duplicate" => "/clone",
         other => return Err(format!("Unknown display mode: {other}")),
     };
-    Command::new("DisplaySwitch.exe")
+    Command::new(crate::pc_settings::resolve_system_binary("DisplaySwitch.exe"))
         .arg(arg)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
@@ -882,12 +957,35 @@ extern "system" {
 }
 
 pub fn read_pc_clipboard_text() -> Option<String> {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClipboardFormatW(lpsz_format: *const u16) -> u32;
+        fn IsClipboardFormatAvailable(format: u32) -> i32;
+    }
 
     static LAST_CLIP_SEQ: AtomicU32 = AtomicU32::new(0);
     let seq = unsafe { GetClipboardSequenceNumber() };
     if seq != 0 && seq == LAST_CLIP_SEQ.load(Ordering::Relaxed) {
         return None;
+    }
+
+    // Honor Windows & password-manager exclusion markers (KeePass, Bitwarden, 1Password, Win+V ignore).
+    unsafe {
+        for fmt_name in [
+            "ExcludeClipboardContentFromMonitorProcessing\0",
+            "Clipboard Viewer Ignore\0",
+            "CanIncludeInClipboardHistory\0",
+        ] {
+            let wide: Vec<u16> = fmt_name.encode_utf16().collect();
+            let fmt = RegisterClipboardFormatW(wide.as_ptr());
+            if fmt != 0 && IsClipboardFormatAvailable(fmt) != 0 {
+                // Skip sensitive clipboard content marked excluded.
+                LAST_CLIP_SEQ.store(seq, Ordering::Relaxed);
+                return None;
+            }
+        }
     }
 
     unsafe {
@@ -925,6 +1023,10 @@ pub fn read_pc_clipboard_text() -> Option<String> {
 }
 
 pub fn set_pc_clipboard_text(text: &str) {
+    const MAX_CLIP_SET_BYTES: usize = 64 * 1024;
+    if text.len() > MAX_CLIP_SET_BYTES || text.contains('\0') {
+        return;
+    }
     let clean = text.trim();
     if clean.is_empty() {
         return;

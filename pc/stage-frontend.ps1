@@ -6,6 +6,7 @@ $ErrorActionPreference = "Stop"
 
 $PcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SrcDir = Join-Path $PcDir "frontend"
+$SrcDirFull = [System.IO.Path]::GetFullPath($SrcDir).TrimEnd('\') + '\'
 $DstDir = Join-Path $PcDir "frontend-dist"
 
 if (-not (Test-Path $SrcDir)) {
@@ -23,7 +24,7 @@ Get-ChildItem -Path $SrcDir -File | Where-Object { $_.Extension -in @(".js", ".c
     Copy-Item -Force $_.FullName (Join-Path $DstDir $_.Name)
 }
 
-# 2. Only font files explicitly referenced by url(...) in pc/frontend/*.css
+# 2. Only font files explicitly referenced by url(...) in pc/frontend/*.css (with strict containment check)
 $FontRefs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 Get-ChildItem -Path $SrcDir -Filter "*.css" -File | ForEach-Object {
     $cssText = Get-Content -Raw $_.FullName
@@ -35,7 +36,10 @@ Get-ChildItem -Path $SrcDir -Filter "*.css" -File | ForEach-Object {
     }
 }
 foreach ($rel in $FontRefs) {
-    $srcAsset = Join-Path $SrcDir $rel
+    $srcAsset = [System.IO.Path]::GetFullPath((Join-Path $SrcDir $rel))
+    if (-not $srcAsset.StartsWith($SrcDirFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to stage CSS asset outside frontend directory: $rel"
+    }
     if (Test-Path $srcAsset -PathType Leaf) {
         $dstAsset = Join-Path $DstDir $rel
         $parent = Split-Path -Parent $dstAsset
@@ -46,7 +50,7 @@ foreach ($rel in $FontRefs) {
     }
 }
 
-# 3. Required Faces gallery preset metadata JSON (not present in face-studio/assets/)
+# 3. Required Faces gallery preset metadata JSON
 $PresetsRel = "face-studio\presets\default_presets.json"
 $PresetsSrc = Join-Path $SrcDir $PresetsRel
 if (Test-Path $PresetsSrc -PathType Leaf) {

@@ -43,13 +43,18 @@ impl DeckHistory {
         }
     }
 
-    fn push_undo(&mut self, settings: &PcSettings) {
-        self.undo_stack
-            .push(Self::snapshot(settings, &self.active_page_id));
+    fn push_snapshot(&mut self, snapshot: HistoryEntry) {
+        self.undo_stack.push(snapshot);
         if self.undo_stack.len() > 60 {
-            self.undo_stack.remove(0);
+            let excess = self.undo_stack.len() - 60;
+            self.undo_stack.drain(0..excess);
         }
         self.redo_stack.clear();
+    }
+
+    fn push_undo(&mut self, settings: &PcSettings) {
+        let snap = Self::snapshot(settings, &self.active_page_id);
+        self.push_snapshot(snap);
     }
 }
 
@@ -97,7 +102,10 @@ pub fn build_state_response(
     }
 }
 
-/// Prepares a phone-safe copy of `DeckProfile`s with app icons downscaled to 36x36 PNG.
+/// Prepares a privacy-minimized phone-safe copy of `DeckProfile`s:
+/// - downscales app icons to 36x36 PNG
+/// - strips `steps` and sensitive `target` values (webhook URLs, shell commands, full paths/usernames)
+/// - retains only the bare exe stem for `open_app` so the phone's running-window indicator keeps working.
 pub fn profiles_for_phone_sync(profiles: &[DeckProfile]) -> Vec<DeckProfile> {
     profiles
         .iter()
@@ -116,6 +124,22 @@ pub fn profiles_for_phone_sync(profiles: &[DeckProfile]) -> Vec<DeckProfile> {
                         .iter()
                         .map(|b| {
                             let mut cloned = b.clone();
+                            cloned.steps.clear();
+                            if cloned.action == "open_app"
+                                && !cloned
+                                    .target
+                                    .trim()
+                                    .to_ascii_lowercase()
+                                    .starts_with(r"shell:appsfolder\")
+                            {
+                                cloned.target = std::path::Path::new(cloned.target.trim())
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                            } else {
+                                cloned.target.clear();
+                            }
                             if !cloned.icon_data_url.is_empty() {
                                 cloned.icon_data_url =
                                     apps::downscale_icon_for_phone(&cloned.icon_data_url);
@@ -288,8 +312,7 @@ pub fn apply_intent(
             let page = find_page_mut(settings, &page_id)?;
             match grid::place_button(page, button, col, row) {
                 Ok(_) => {
-                    history.undo_stack.push(snapshot);
-                    history.redo_stack.clear();
+                    history.push_snapshot(snapshot);
                     Ok(false)
                 }
                 Err(e) if e == "PAGE_FULL" => Ok(true),
@@ -305,8 +328,7 @@ pub fn apply_intent(
             let snapshot = DeckHistory::snapshot(settings, &history.active_page_id);
             let page = find_page_mut(settings, &page_id)?;
             grid::move_button(page, &button_id, col, row)?;
-            history.undo_stack.push(snapshot);
-            history.redo_stack.clear();
+            history.push_snapshot(snapshot);
             Ok(false)
         }
         DeckIntent::SwapTiles {
@@ -317,8 +339,7 @@ pub fn apply_intent(
             let snapshot = DeckHistory::snapshot(settings, &history.active_page_id);
             let page = find_page_mut(settings, &page_id)?;
             grid::swap_buttons(page, &source_id, &target_id)?;
-            history.undo_stack.push(snapshot);
-            history.redo_stack.clear();
+            history.push_snapshot(snapshot);
             Ok(false)
         }
         DeckIntent::ResizeTile {
@@ -330,8 +351,7 @@ pub fn apply_intent(
             let snapshot = DeckHistory::snapshot(settings, &history.active_page_id);
             let page = find_page_mut(settings, &page_id)?;
             grid::resize_button(page, &button_id, col_span, row_span)?;
-            history.undo_stack.push(snapshot);
-            history.redo_stack.clear();
+            history.push_snapshot(snapshot);
             Ok(false)
         }
         DeckIntent::UpdateTile {
@@ -382,8 +402,7 @@ pub fn apply_intent(
             if let Some(hc) = hold_to_confirm {
                 btn.hold_to_confirm = hc;
             }
-            history.undo_stack.push(snapshot);
-            history.redo_stack.clear();
+            history.push_snapshot(snapshot);
             Ok(false)
         }
         DeckIntent::DuplicateTile { page_id, button_id } => {
@@ -391,8 +410,7 @@ pub fn apply_intent(
             let page = find_page_mut(settings, &page_id)?;
             match grid::duplicate_button(page, &button_id) {
                 Ok(_) => {
-                    history.undo_stack.push(snapshot);
-                    history.redo_stack.clear();
+                    history.push_snapshot(snapshot);
                     Ok(false)
                 }
                 Err(e) if e == "PAGE_FULL" => Ok(true),
@@ -451,16 +469,14 @@ pub fn apply_intent(
             tile.size = grid::format_size(acs, ars);
             prof.pages[dst_idx].buttons.push(tile);
             history.active_page_id = dst_id;
-            history.undo_stack.push(snapshot);
-            history.redo_stack.clear();
+            history.push_snapshot(snapshot);
             Ok(false)
         }
         DeckIntent::RemoveTile { page_id, button_id } => {
             let snapshot = DeckHistory::snapshot(settings, &history.active_page_id);
             let page = find_page_mut(settings, &page_id)?;
             grid::remove_button(page, &button_id)?;
-            history.undo_stack.push(snapshot);
-            history.redo_stack.clear();
+            history.push_snapshot(snapshot);
             Ok(false)
         }
         DeckIntent::SetPowerSafety {

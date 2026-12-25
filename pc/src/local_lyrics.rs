@@ -7,6 +7,27 @@ use std::path::{Path, PathBuf};
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "m4a", "mp4", "ogg", "opus", "wav", "aac", "aiff"];
 const MAX_DEPTH: usize = 6;
 const MAX_INDEXED_FILES: usize = 5000;
+const MAX_LRC_BYTES: u64 = 2 * 1024 * 1024;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+fn is_reparse_or_symlink(entry: &fs::DirEntry) -> bool {
+    let Ok(ft) = entry.file_type() else {
+        return true;
+    };
+    if ft.is_symlink() {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if let Ok(meta) = entry.metadata() {
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 #[derive(Debug, Clone)]
 pub struct LocalLyricsResult {
@@ -65,6 +86,9 @@ impl LocalLyricsIndex {
                 if name.starts_with('.') {
                     continue;
                 }
+            }
+            if is_reparse_or_symlink(&entry) {
+                continue;
             }
             if path.is_dir() {
                 self.walk_dir(&path, depth + 1);
@@ -186,9 +210,13 @@ impl LocalLyricsIndex {
 
         // 1. Prefer sidecar/standalone .lrc if present
         if let Some(ref lrc) = entry.lrc_path {
-            if let Ok(raw) = fs::read_to_string(lrc) {
-                if let Some(res) = classify_lyrics_text(&raw, "Local .lrc", "Local .lrc") {
-                    return Some(res);
+            if let Ok(meta) = fs::metadata(lrc) {
+                if meta.len() <= MAX_LRC_BYTES {
+                    if let Ok(raw) = fs::read_to_string(lrc) {
+                        if let Some(res) = classify_lyrics_text(&raw, "Local .lrc", "Local .lrc") {
+                            return Some(res);
+                        }
+                    }
                 }
             }
         }

@@ -157,6 +157,7 @@ pub async fn deck_test_tile(
         .clone();
     let res = actions::execute_button(
         &button_id,
+        actions::TriggerOrigin::PcLocal,
         confirmed.unwrap_or(false),
         false,
         &cur,

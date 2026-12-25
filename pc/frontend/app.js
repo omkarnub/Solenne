@@ -565,9 +565,111 @@
     }, 210);
   }
 
+  function isSafeImageDataUrl(url) {
+    if (typeof url !== "string" || !url) return false;
+    return /^data:image\/(png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+$/.test(url.trim());
+  }
+
+  function renderPendingApprovals(state) {
+    const pairList = Array.isArray(state?.pending_pair_approvals)
+      ? state.pending_pair_approvals
+      : [];
+    const deckPending = state?.pending_deck_confirm || null;
+    const hasAny = pairList.length > 0 || Boolean(deckPending);
+
+    let host = document.getElementById("solenneApprovalOverlay");
+    if (!hasAny) {
+      host?.remove();
+      return;
+    }
+    if (!host) {
+      host = document.createElement("div");
+      host.id = "solenneApprovalOverlay";
+      host.style.cssText =
+        "position:fixed;right:18px;bottom:18px;z-index:9999;display:flex;flex-direction:column;gap:10px;max-width:360px;";
+      document.body.appendChild(host);
+    }
+    host.textContent = "";
+
+    for (const p of pairList) {
+      const card = document.createElement("div");
+      card.style.cssText =
+        "background:#16161a;border:1px solid rgba(255,255,255,0.16);border-radius:14px;padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#fff;";
+      const title = document.createElement("div");
+      title.style.cssText = "font-size:13px;font-weight:600;margin-bottom:4px;";
+      title.textContent = `Pair Request: ${p.device_name || "Phone"}`;
+      const sub = document.createElement("div");
+      sub.style.cssText = "font-size:11.5px;color:#a0a0aa;margin-bottom:8px;";
+      sub.textContent = `From ${p.peer_ip || "LAN"} · Verify code matches your phone:`;
+      const sas = document.createElement("div");
+      sas.style.cssText =
+        "font-family:ui-monospace,Consolas,monospace;font-size:16px;font-weight:700;letter-spacing:1.2px;background:#0b0b0e;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:8px 10px;text-align:center;margin-bottom:10px;";
+      sas.textContent = p.sas || "";
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;";
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "ghost-btn";
+      rejectBtn.textContent = "Reject";
+      rejectBtn.addEventListener("click", async () => {
+        if (!invoke) return;
+        const next = await invoke("reject_pairing", { pendingId: p.pending_id });
+        renderState(next);
+      });
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "primary-btn";
+      approveBtn.textContent = "Approve";
+      approveBtn.addEventListener("click", async () => {
+        if (!invoke) return;
+        const next = await invoke("approve_pairing", { pendingId: p.pending_id });
+        renderState(next);
+      });
+      row.append(rejectBtn, approveBtn);
+      card.append(title, sub, sas, row);
+      host.appendChild(card);
+    }
+
+    if (deckPending) {
+      const card = document.createElement("div");
+      card.style.cssText =
+        "background:#1d1614;border:1px solid rgba(255,140,80,0.45);border-radius:14px;padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#fff;";
+      const title = document.createElement("div");
+      title.style.cssText = "font-size:13px;font-weight:600;margin-bottom:4px;";
+      title.textContent = `Confirm Remote Action: ${deckPending.button_name || deckPending.button_id}`;
+      const sub = document.createElement("div");
+      sub.style.cssText = "font-size:11.5px;color:#d8b8aa;margin-bottom:10px;";
+      sub.textContent = deckPending.reason || "A paired phone requested a sensitive action.";
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;";
+      const rejectBtn = document.createElement("button");
+      rejectBtn.type = "button";
+      rejectBtn.className = "ghost-btn";
+      rejectBtn.textContent = "Deny";
+      rejectBtn.addEventListener("click", async () => {
+        if (!invoke) return;
+        const next = await invoke("reject_deck_action", { approvalId: deckPending.approval_id });
+        renderState(next);
+      });
+      const approveBtn = document.createElement("button");
+      approveBtn.type = "button";
+      approveBtn.className = "primary-btn";
+      approveBtn.textContent = "Run Action";
+      approveBtn.addEventListener("click", async () => {
+        if (!invoke) return;
+        const next = await invoke("approve_deck_action", { approvalId: deckPending.approval_id });
+        renderState(next);
+      });
+      row.append(rejectBtn, approveBtn);
+      card.append(title, sub, row);
+      host.appendChild(card);
+    }
+  }
+
   function renderState(state) {
     if (!state) return;
     currentState = state;
+    renderPendingApprovals(state);
     if (window.SolenneSetupWizard) window.SolenneSetupWizard.sync(state);
     const s = state.settings || {};
 
@@ -686,7 +788,7 @@
       if (trackSource) trackSource.textContent = formatSourceLabel(tr.source);
       if (trackTitle) trackTitle.textContent = tr.title || "Untitled";
       if (trackArtist) trackArtist.textContent = tr.artist || tr.album || "Unknown artist";
-      if (tr.art_data_url && albumArt && artPlaceholder) {
+      if (tr.art_data_url && isSafeImageDataUrl(tr.art_data_url) && albumArt && artPlaceholder) {
         if (lastArtUrl !== tr.art_data_url) {
           lastArtUrl = tr.art_data_url;
           albumArt.src = tr.art_data_url;
@@ -1298,6 +1400,10 @@
     if (!invoke || !importTextarea) return;
     const rawJson = importTextarea.value.trim();
     if (!rawJson) return;
+    if (rawJson.length > 512 * 1024) {
+      showBackupFeedback("JSON too large (max 512 KB)");
+      return;
+    }
     try {
       const next = await invoke("import_settings_json", { rawJson });
       renderState(next);

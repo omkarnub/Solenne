@@ -480,7 +480,7 @@ fn read_wmi_brightness() -> Option<u8> {
     if let Some(v) = read_lcd_ioctl_brightness() {
         return Some(v);
     }
-    let out = Command::new("powershell")
+    let out = Command::new(crate::pc_settings::resolve_powershell_binary())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -495,16 +495,14 @@ fn read_wmi_brightness() -> Option<u8> {
 }
 
 fn write_wmi_brightness(pct: u8) -> bool {
-    // Fast path: <1ms kernel IOCTL on \\.\LCD
     if write_lcd_ioctl_brightness(pct) {
         return true;
     }
-    // Fallback only if \\.\LCD is unavailable
     let cmd = format!(
         "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1) | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=0;Brightness={}}}",
         pct.min(100)
     );
-    Command::new("powershell")
+    Command::new(crate::pc_settings::resolve_powershell_binary())
         .args(["-NoProfile", "-NonInteractive", "-Command", &cmd])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
@@ -601,7 +599,8 @@ fn read_ddc_brightness(hmonitor: isize) -> Option<u8> {
         let ok = GetMonitorBrightness(mons[0].handle, &mut min_b, &mut cur_b, &mut max_b).as_bool();
         let _ = DestroyPhysicalMonitors(count, mons.as_mut_ptr());
         if ok && max_b > min_b {
-            let pct = ((cur_b.saturating_sub(min_b) * 100) / (max_b - min_b)).min(100) as u8;
+            let range = (max_b - min_b) as u64;
+            let pct = ((cur_b.saturating_sub(min_b) as u64 * 100) / range).min(100) as u8;
             Some(pct)
         } else {
             None
@@ -620,20 +619,19 @@ fn write_ddc_brightness_cached(
     };
     let v = pct.min(100) as u32;
 
-    // 1. Try existing persistent handle directly (zero open/query/destroy overhead!)
     if let Some(entry) = cache.get(&hmonitor) {
-        let target = entry.min_b + (v * (entry.max_b - entry.min_b) + 50) / 100;
+        let range = (entry.max_b.saturating_sub(entry.min_b)) as u64;
+        let target = entry.min_b.saturating_add(((v as u64 * range + 50) / 100) as u32);
         let ok = unsafe { SetMonitorBrightness(entry.mons[0].handle, target).as_bool() };
         if ok {
             return true;
         }
-        // Stale handle (e.g. monitor woke from sleep) -> drop and reopen once
         cache.remove(&hmonitor);
     }
 
-    // 2. Open once, cache, and write
     if let Some(entry) = open_ddc_handle(hmonitor) {
-        let target = entry.min_b + (v * (entry.max_b - entry.min_b) + 50) / 100;
+        let range = (entry.max_b.saturating_sub(entry.min_b)) as u64;
+        let target = entry.min_b.saturating_add(((v as u64 * range + 50) / 100) as u32);
         let ok = unsafe { SetMonitorBrightness(entry.mons[0].handle, target).as_bool() };
         cache.insert(hmonitor, entry);
         return ok;
@@ -1079,26 +1077,53 @@ fn send_win_shift_s() -> bool {
     }
 }
 
-/// Cycles Windows 11 Power Overlay (Better Battery -> Balanced -> Best Performance) via dynamic powrprof.dll
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+
+unsafe fn load_system32_dll(name: &str) -> *mut c_void {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryExW(lp_lib_file_name: *const u16, h_file: *mut c_void, dw_flags: u32) -> *mut c_void;
+    }
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+}
+
+type GetOverlaySchemeFn = unsafe extern "system" fn(*mut GUID) -> u32;
+type SetOverlaySchemeFn = unsafe extern "system" fn(*const GUID) -> u32;
+
+struct PowrProfFns {
+    get: Option<GetOverlaySchemeFn>,
+    set: Option<SetOverlaySchemeFn>,
+}
+
+static POWRPROF_FNS: OnceLock<PowrProfFns> = OnceLock::new();
+
+fn powrprof_fns() -> &'static PowrProfFns {
+    POWRPROF_FNS.get_or_init(|| unsafe {
+        let hmod = load_system32_dll("powrprof.dll");
+        if hmod.is_null() {
+            return PowrProfFns { get: None, set: None };
+        }
+        let get_ptr = GetProcAddress(hmod, c"PowerGetEffectiveOverlayScheme".as_ptr().cast());
+        let set_ptr = GetProcAddress(hmod, c"PowerSetEffectiveOverlayScheme".as_ptr().cast());
+        PowrProfFns {
+            get: if get_ptr.is_null() { None } else { Some(std::mem::transmute(get_ptr)) },
+            set: if set_ptr.is_null() { None } else { Some(std::mem::transmute(set_ptr)) },
+        }
+    })
+}
+
+/// Cycles Windows 11 Power Overlay (Better Battery -> Balanced -> Best Performance) via System32 powrprof.dll
 fn cycle_power_mode() -> bool {
     let better_battery = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
     let balanced = GUID::from_u128(0x00000000_0000_0000_0000_000000000000);
     let best_perf = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
 
-    type GetOverlayFn = unsafe extern "system" fn(*mut GUID) -> u32;
-    type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
+    let fns = powrprof_fns();
+    let (Some(get_fn), Some(set_fn)) = (fns.get, fns.set) else {
+        return false;
+    };
     unsafe {
-        let hmod = LoadLibraryA(c"powrprof.dll".as_ptr().cast());
-        if hmod.is_null() {
-            return false;
-        }
-        let get_ptr = GetProcAddress(hmod, c"PowerGetEffectiveOverlayScheme".as_ptr().cast());
-        let set_ptr = GetProcAddress(hmod, c"PowerSetEffectiveOverlayScheme".as_ptr().cast());
-        if get_ptr.is_null() || set_ptr.is_null() {
-            return false;
-        }
-        let get_fn: GetOverlayFn = std::mem::transmute(get_ptr);
-        let set_fn: SetOverlayFn = std::mem::transmute(set_ptr);
         let mut cur = GUID::zeroed();
         let _ = get_fn(&mut cur);
         let next = if cur == better_battery {
@@ -1112,8 +1137,8 @@ fn cycle_power_mode() -> bool {
     }
 }
 
-/// Sets Windows 11 Power Overlay (saver / balanced / performance) via powrprof.dll,
-/// with legacy `powercfg /setactive` fallback for non-Modern-Standby desktops.
+/// Sets Windows 11 Power Overlay (saver / balanced / performance) via System32 powrprof.dll,
+/// with legacy `powercfg.exe /setactive` fallback.
 pub fn set_power_mode(mode: &str) {
     let (overlay_guid, legacy_guid) = match mode.trim().to_lowercase().as_str() {
         "saver" | "power_saver" | "battery" => (
@@ -1130,31 +1155,20 @@ pub fn set_power_mode(mode: &str) {
         ),
     };
 
-    type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
-    let overlay_ok = unsafe {
-        let hmod = LoadLibraryA(c"powrprof.dll".as_ptr().cast());
-        if !hmod.is_null() {
-            let set_ptr = GetProcAddress(hmod, c"PowerSetEffectiveOverlayScheme".as_ptr().cast());
-            if !set_ptr.is_null() {
-                let set_fn: SetOverlayFn = std::mem::transmute(set_ptr);
-                set_fn(&overlay_guid) == 0
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    };
+    let overlay_ok = powrprof_fns()
+        .set
+        .map(|set_fn| unsafe { set_fn(&overlay_guid) == 0 })
+        .unwrap_or(false);
 
     if !overlay_ok {
-        let _ = Command::new("powercfg")
+        let _ = Command::new(crate::pc_settings::resolve_system_binary("powercfg.exe"))
             .args(["/setactive", legacy_guid])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }
 }
 
-/// Toggles Windows Night Light via CloudStore binary registry state (same key as mac_dock (3).cpp)
+/// Toggles Windows Night Light via CloudStore binary registry state
 fn toggle_night_light() -> bool {
     let ps = r#"
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate'
@@ -1174,7 +1188,7 @@ if ($data[18] -eq 0x15) {
 }
 Set-ItemProperty -Path $key -Name Data -Value $newData -Type Binary
 "#;
-    Command::new("powershell")
+    Command::new(crate::pc_settings::resolve_powershell_binary())
         .args(["-NoProfile", "-NonInteractive", "-Command", ps])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
@@ -1189,7 +1203,7 @@ $cur = (Get-ItemProperty -Path $k -Name NOC_GLOBAL_SETTING_TOASTS_ENABLED -Error
 $next = if ($cur -eq 0) { 1 } else { 0 }
 Set-ItemProperty -Path $k -Name NOC_GLOBAL_SETTING_TOASTS_ENABLED -Value $next -Type DWord -Force
 "#;
-    Command::new("powershell")
+    Command::new(crate::pc_settings::resolve_powershell_binary())
         .args(["-NoProfile", "-NonInteractive", "-Command", ps])
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
@@ -1212,7 +1226,17 @@ struct IPolicyConfigRaw {
 
 fn cycle_audio_output() -> bool {
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+        let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard(com_hr.is_ok());
+
         let res = (|| -> Option<bool> {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
@@ -1220,7 +1244,11 @@ fn cycle_audio_output() -> bool {
                 .GetDefaultAudioEndpoint(eRender, eMultimedia)
                 .ok()
                 .and_then(|d| d.GetId().ok())
-                .and_then(|p| p.to_string().ok())
+                .and_then(|p| {
+                    let s = p.to_string().ok();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                })
                 .unwrap_or_default();
 
             let col = enumerator
@@ -1238,6 +1266,7 @@ fn cycle_audio_output() -> bool {
                         if let Ok(s) = pw.to_string() {
                             ids.push(s);
                         }
+                        windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const _));
                     }
                 }
             }
@@ -1279,7 +1308,6 @@ fn cycle_audio_output() -> bool {
             }
             Some(false)
         })();
-        CoUninitialize();
         res.unwrap_or(false)
     }
 }
@@ -1386,7 +1414,7 @@ static PDH_PERF: OnceLock<Mutex<Option<PdhState>>> = OnceLock::new();
 
 fn init_pdh_state() -> Option<PdhState> {
     unsafe {
-        let hmod = LoadLibraryA(c"pdh.dll".as_ptr().cast());
+        let hmod = load_system32_dll("pdh.dll");
         if hmod.is_null() {
             return None;
         }
@@ -1479,8 +1507,11 @@ unsafe fn read_pdh_array_sum(state: &PdhState, counter: *mut c_void) -> f64 {
     if st != PDH_MORE_DATA || buf_size == 0 {
         return 0.0;
     }
-    let mut raw = vec![0u8; buf_size as usize];
-    let items_ptr = raw.as_mut_ptr() as *mut PdhFmtCounterValueItemW;
+    // Align backing buffer to 8 bytes for PdhFmtCounterValueItemW (contains f64 / pointer).
+    let words = (buf_size as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut raw = vec![0u64; words];
+    let raw_byte_cap = raw.len() * std::mem::size_of::<u64>();
+    let items_ptr = raw.as_mut_ptr().cast::<PdhFmtCounterValueItemW>();
     let st2 = (state.get_arr_fn)(
         counter,
         PDH_FMT_DOUBLE,
@@ -1489,6 +1520,12 @@ unsafe fn read_pdh_array_sum(state: &PdhState, counter: *mut c_void) -> f64 {
         items_ptr,
     );
     if st2 != 0 {
+        return 0.0;
+    }
+    let Some(needed_bytes) = (item_count as usize).checked_mul(std::mem::size_of::<PdhFmtCounterValueItemW>()) else {
+        return 0.0;
+    };
+    if needed_bytes > raw_byte_cap {
         return 0.0;
     }
     let mut sum = 0.0f64;
@@ -1818,32 +1855,35 @@ pub fn send_hotkey_combo(combo: &str) -> Result<(), String> {
             Ok(())
         };
 
-        // 1. Press modifiers down and give target window message queue time to register modifier state
-        if !modifiers.is_empty() {
-            let mod_down: Vec<INPUT> = modifiers.iter().map(|&vk| mk(vk, false)).collect();
-            send_batch(&mod_down)?;
-            std::thread::sleep(Duration::from_millis(18));
-        }
+        // 1. Press modifiers down; always release them on any error path so keys never stick down.
+        let mut mods_pressed = false;
+        let run_res = (|| -> Result<(), String> {
+            if !modifiers.is_empty() {
+                let mod_down: Vec<INPUT> = modifiers.iter().map(|&vk| mk(vk, false)).collect();
+                send_batch(&mod_down)?;
+                mods_pressed = true;
+                std::thread::sleep(Duration::from_millis(18));
+            }
 
-        // 2. Press and release main keys with a brief hold so Chrome/Electron/VS Code/Office never drop chords
-        if !keys.is_empty() {
-            let keys_down: Vec<INPUT> = keys.iter().map(|&vk| mk(vk, false)).collect();
-            send_batch(&keys_down)?;
-            std::thread::sleep(Duration::from_millis(24));
+            if !keys.is_empty() {
+                let keys_down: Vec<INPUT> = keys.iter().map(|&vk| mk(vk, false)).collect();
+                let key_res = send_batch(&keys_down);
+                std::thread::sleep(Duration::from_millis(24));
+                let keys_up: Vec<INPUT> = keys.iter().rev().map(|&vk| mk(vk, true)).collect();
+                let _ = SendInput(&keys_up, std::mem::size_of::<INPUT>() as i32);
+                std::thread::sleep(Duration::from_millis(14));
+                key_res?;
+            } else {
+                std::thread::sleep(Duration::from_millis(24));
+            }
+            Ok(())
+        })();
 
-            let keys_up: Vec<INPUT> = keys.iter().rev().map(|&vk| mk(vk, true)).collect();
-            send_batch(&keys_up)?;
-            std::thread::sleep(Duration::from_millis(14));
-        } else {
-            // Modifier-only tap
-            std::thread::sleep(Duration::from_millis(24));
-        }
-
-        // 3. Release modifiers in reverse order
-        if !modifiers.is_empty() {
+        if mods_pressed {
             let mod_up: Vec<INPUT> = modifiers.iter().rev().map(|&vk| mk(vk, true)).collect();
-            send_batch(&mod_up)?;
+            let _ = SendInput(&mod_up, std::mem::size_of::<INPUT>() as i32);
         }
+        run_res?;
     }
     Ok(())
 }

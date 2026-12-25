@@ -1,8 +1,40 @@
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+const MAX_WEATHER_JSON_BYTES: usize = 1024 * 1024; // 1 MiB
 static CACHED_IP_COORDS: OnceLock<Mutex<Option<(String, f64, f64)>>> = OnceLock::new();
+
+pub fn clear_cached_ip_coords() {
+    if let Ok(mut g) = CACHED_IP_COORDS.get_or_init(|| Mutex::new(None)).lock() {
+        *g = None;
+    }
+}
+
+fn weather_agent(timeout_secs: u64) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .https_only(true)
+        .timeout_connect(Duration::from_secs(timeout_secs))
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+}
+
+fn fetch_json_bounded(url: &str, timeout_secs: u64) -> Result<serde_json::Value, String> {
+    let resp = weather_agent(timeout_secs)
+        .get(url)
+        .call()
+        .map_err(|e| format!("Request failed: {e}"))?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take((MAX_WEATHER_JSON_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Read failed: {e}"))?;
+    if buf.len() > MAX_WEATHER_JSON_BYTES {
+        return Err("Weather response exceeded size limit".into());
+    }
+    serde_json::from_slice(&buf).map_err(|e| format!("Invalid JSON: {e}"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct HourlyForecastItem {
@@ -76,7 +108,6 @@ fn url_encode_simple(s: &str) -> String {
 }
 
 fn strip_iso_time(iso: &str) -> String {
-    // "2026-12-13T06:54" -> "06:54"
     iso.split('T')
         .nth(1)
         .map(|t| t.chars().take(5).collect())
@@ -91,19 +122,14 @@ fn parse_iso_hour(iso: &str) -> u8 {
         .unwrap_or(0)
 }
 
-fn resolve_coords(city_query: &str) -> Result<(String, f64, f64), String> {
+fn resolve_coords(city_query: &str, allow_ip_geo: bool) -> Result<(String, f64, f64), String> {
     let clean = city_query.trim();
     if !clean.is_empty() {
         let url = format!(
             "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=en&format=json",
             url_encode_simple(clean)
         );
-        let resp: serde_json::Value = ureq::get(&url)
-            .timeout(Duration::from_secs(7))
-            .call()
-            .map_err(|e| format!("City lookup failed: {e}"))?
-            .into_json()
-            .map_err(|e| format!("Invalid geocode JSON: {e}"))?;
+        let resp = fetch_json_bounded(&url, 7).map_err(|e| format!("City lookup failed: {e}"))?;
 
         let first = resp
             .get("results")
@@ -123,45 +149,19 @@ fn resolve_coords(city_query: &str) -> Result<(String, f64, f64), String> {
         return Ok((label, lat, lon));
     }
 
+    if !allow_ip_geo {
+        return Err("Set a city name or enable auto-location to fetch weather".into());
+    }
+
     if let Ok(guard) = CACHED_IP_COORDS.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(cached) = guard.as_ref() {
             return Ok(cached.clone());
         }
     }
 
-    // Auto-detect city via ipwho.is
-    if let Ok(r) = ureq::get("https://ipwho.is/")
-        .timeout(Duration::from_secs(6))
-        .call()
-    {
-        if let Ok(v) = r.into_json::<serde_json::Value>() {
-            if v.get("success").and_then(|b| b.as_bool()).unwrap_or(false) {
-                if let (Some(lat), Some(lon)) = (
-                    v.get("latitude").and_then(|x| x.as_f64()),
-                    v.get("longitude").and_then(|x| x.as_f64()),
-                ) {
-                    let city = v.get("city").and_then(|s| s.as_str()).unwrap_or("Local");
-                    let region = v.get("region").and_then(|s| s.as_str()).unwrap_or("");
-                    let label = if region.is_empty() {
-                        city.to_string()
-                    } else {
-                        format!("{city}, {region}")
-                    };
-                    if let Ok(mut g) = CACHED_IP_COORDS.get_or_init(|| Mutex::new(None)).lock() {
-                        *g = Some((label.clone(), lat, lon));
-                    }
-                    return Ok((label, lat, lon));
-                }
-            }
-        }
-    }
-
-    // Secondary IP auto-detect fallback via ipapi.co
-    if let Ok(r) = ureq::get("https://ipapi.co/json/")
-        .timeout(Duration::from_secs(6))
-        .call()
-    {
-        if let Ok(v) = r.into_json::<serde_json::Value>() {
+    // Auto-detect city via ipwho.is (only when user opted into weather_auto_location)
+    if let Ok(v) = fetch_json_bounded("https://ipwho.is/", 6) {
+        if v.get("success").and_then(|b| b.as_bool()).unwrap_or(false) {
             if let (Some(lat), Some(lon)) = (
                 v.get("latitude").and_then(|x| x.as_f64()),
                 v.get("longitude").and_then(|x| x.as_f64()),
@@ -181,11 +181,31 @@ fn resolve_coords(city_query: &str) -> Result<(String, f64, f64), String> {
         }
     }
 
+    // Secondary IP auto-detect fallback via ipapi.co
+    if let Ok(v) = fetch_json_bounded("https://ipapi.co/json/", 6) {
+        if let (Some(lat), Some(lon)) = (
+            v.get("latitude").and_then(|x| x.as_f64()),
+            v.get("longitude").and_then(|x| x.as_f64()),
+        ) {
+            let city = v.get("city").and_then(|s| s.as_str()).unwrap_or("Local");
+            let region = v.get("region").and_then(|s| s.as_str()).unwrap_or("");
+            let label = if region.is_empty() {
+                city.to_string()
+            } else {
+                format!("{city}, {region}")
+            };
+            if let Ok(mut g) = CACHED_IP_COORDS.get_or_init(|| Mutex::new(None)).lock() {
+                *g = Some((label.clone(), lat, lon));
+            }
+            return Ok((label, lat, lon));
+        }
+    }
+
     Err("Set a city name to fetch weather".into())
 }
 
-pub fn fetch_weather(city_query: &str) -> WeatherData {
-    let (city, lat, lon) = match resolve_coords(city_query) {
+pub fn fetch_weather(city_query: &str, allow_ip_geo: bool) -> WeatherData {
+    let (city, lat, lon) = match resolve_coords(city_query, allow_ip_geo) {
         Ok(res) => res,
         Err(err) => {
             return WeatherData {
@@ -200,23 +220,12 @@ pub fn fetch_weather(city_query: &str) -> WeatherData {
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code,precipitation_probability,is_day&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max&timezone=auto&forecast_days=2"
     );
 
-    let resp = match ureq::get(&url).timeout(Duration::from_secs(8)).call() {
-        Ok(r) => r,
-        Err(e) => {
-            return WeatherData {
-                city,
-                error: Some(format!("Weather fetch failed: {e}")),
-                ..Default::default()
-            };
-        }
-    };
-
-    let json: serde_json::Value = match resp.into_json() {
+    let json = match fetch_json_bounded(&url, 8) {
         Ok(v) => v,
         Err(e) => {
             return WeatherData {
                 city,
-                error: Some(format!("Invalid weather JSON: {e}")),
+                error: Some(format!("Weather fetch failed: {e}")),
                 ..Default::default()
             };
         }
@@ -298,7 +307,6 @@ pub fn fetch_weather(city_query: &str) -> WeatherData {
         .unwrap_or(0)
         .min(100) as u8;
 
-    // Extract next 6 hours starting strictly after current time
     let mut hourly = Vec::new();
     let mut cur_precip = daily_precip;
     if let Some(h) = hourly_obj {
@@ -314,8 +322,8 @@ pub fn fetch_weather(city_query: &str) -> WeatherData {
                     .iter()
                     .position(|t| {
                         t.as_str()
-                            .map(|s| s.len() >= 13 && &s[0..13] > cur_hour_prefix.as_str())
-                            .unwrap_or(false)
+                            .and_then(|s| s.get(0..13))
+                            .is_some_and(|p| p > cur_hour_prefix.as_str())
                     })
                     .unwrap_or(0)
             } else {
