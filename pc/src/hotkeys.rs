@@ -1,10 +1,13 @@
 use std::sync::mpsc as std_mpsc;
-use std::time::Duration;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
 };
-use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyConfig {
@@ -20,9 +23,30 @@ pub enum HotkeyAction {
     TogglePause,
 }
 
+pub struct HotkeyController {
+    tx: std_mpsc::Sender<HotkeyConfig>,
+    thread_id: u32,
+}
+
+impl HotkeyController {
+    pub fn update(&self, cfg: HotkeyConfig) {
+        if self.tx.send(cfg).is_ok() && self.thread_id != 0 {
+            unsafe {
+                let _ = PostThreadMessageW(
+                    self.thread_id,
+                    WM_RELOAD_HOTKEYS,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+}
+
 const ID_OPEN: i32 = 1;
 const ID_PAIR: i32 = 2;
 const ID_PAUSE: i32 = 3;
+const WM_RELOAD_HOTKEYS: u32 = WM_APP + 1;
 
 fn parse_vk(key: &str) -> Option<u32> {
     let k = key.trim().to_uppercase();
@@ -107,38 +131,43 @@ unsafe fn apply_registrations(cfg: &HotkeyConfig) {
     }
 }
 
-pub fn spawn_hotkey_thread<F>(
-    initial: HotkeyConfig,
-    on_trigger: F,
-) -> std_mpsc::Sender<HotkeyConfig>
+pub fn spawn_hotkey_thread<F>(initial: HotkeyConfig, on_trigger: F) -> HotkeyController
 where
     F: Fn(HotkeyAction) + Send + 'static,
 {
     let (tx, rx) = std_mpsc::channel::<HotkeyConfig>();
+    let (tid_tx, tid_rx) = std_mpsc::sync_channel::<u32>(1);
 
-    std::thread::spawn(move || unsafe {
-        apply_registrations(&initial);
-        let mut msg = MSG::default();
+    std::thread::Builder::new()
+        .name("solenne-hotkeys".into())
+        .spawn(move || unsafe {
+            let mut msg = MSG::default();
+            // Force message queue creation before exposing our thread ID to PostThreadMessageW.
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let _ = tid_tx.send(GetCurrentThreadId());
 
-        loop {
-            while let Ok(next_cfg) = rx.try_recv() {
-                apply_registrations(&next_cfg);
-            }
+            apply_registrations(&initial);
 
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == WM_HOTKEY {
-                    match msg.wParam.0 as i32 {
+            // Event-driven GetMessageW loop: 0 wakeups/sec and 0% CPU when idle.
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                match msg.message {
+                    WM_RELOAD_HOTKEYS => {
+                        while let Ok(next_cfg) = rx.try_recv() {
+                            apply_registrations(&next_cfg);
+                        }
+                    }
+                    WM_HOTKEY => match msg.wParam.0 as i32 {
                         ID_OPEN => on_trigger(HotkeyAction::OpenWindow),
                         ID_PAIR => on_trigger(HotkeyAction::PairDevice),
                         ID_PAUSE => on_trigger(HotkeyAction::TogglePause),
                         _ => {}
-                    }
+                    },
+                    _ => {}
                 }
             }
+        })
+        .ok();
 
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    });
-
-    tx
+    let thread_id = tid_rx.recv().unwrap_or(0);
+    HotkeyController { tx, thread_id }
 }

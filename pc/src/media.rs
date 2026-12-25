@@ -39,7 +39,7 @@ pub enum MediaCommand {
     RefreshFilter,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DetectedSession {
     pub app_id: String,
     pub label: String,
@@ -841,7 +841,9 @@ pub async fn run_media_loop(
                 a.session.SourceAppUserModelId().ok().map(|s| s.to_string_lossy().to_string())
             });
             let detected = collect_detected_sessions(&manager, followed_id.as_deref(), &cur_filter);
-            shared_state.write().await.detected_sessions = detected;
+            if shared_state.read().await.detected_sessions != detected {
+                shared_state.write().await.detected_sessions = detected;
+            }
         }
         // Lightweight watchdog: runs ONLY while actively playing OR confirming a tab close.
         // Zero wakeups (0% CPU) when paused or stopped.

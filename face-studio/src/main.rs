@@ -109,6 +109,8 @@ fn safe_join(root: &Path, raw_path: &str) -> Option<PathBuf> {
 }
 
 fn handle_client(mut stream: TcpStream, root: &Path) {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
     let mut buf = [0u8; 4096];
     let n = match stream.read(&mut buf) {
         Ok(n) if n > 0 => n,

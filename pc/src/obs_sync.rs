@@ -6,9 +6,10 @@
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[derive(Debug, Clone, Default)]
@@ -84,7 +85,7 @@ pub fn send_command(cmd: ObsCommand) -> bool {
     }
 }
 
-pub fn spawn_obs_sync_task() {
+pub fn spawn_obs_sync_task(has_client: Arc<AtomicBool>, wake_notify: Arc<Notify>) {
     let (tx, mut rx) = mpsc::unbounded_channel::<ObsCommand>();
     if OBS_CMD_TX.set(tx).is_err() {
         return; // already spawned
@@ -95,6 +96,13 @@ pub fn spawn_obs_sync_task() {
         loop {
             // Drain stale commands while disconnected
             while rx.try_recv().is_ok() {}
+
+            // Zero-CPU idle: wait passively until a phone client is connected before probing OBS.
+            if !has_client.load(Ordering::Relaxed) {
+                reset_disconnected();
+                wake_notify.notified().await;
+                continue;
+            }
 
             let connect_res = tokio::time::timeout(
                 Duration::from_secs(2),
@@ -226,6 +234,9 @@ pub fn spawn_obs_sync_task() {
                         }
                     }
                     _ = poll_interval.tick() => {
+                        if !has_client.load(Ordering::Relaxed) {
+                            break;
+                        }
                         if identified {
                             let is_rec = state_lock().read().map(|g| g.recording).unwrap_or(false);
                             if is_rec {

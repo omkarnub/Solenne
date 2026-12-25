@@ -19,7 +19,7 @@ mod server;
 use audio::{spawn_audio_thread, AudioCommand};
 use local_lyrics::LocalLyricsIndex;
 use media::{run_media_loop, DetectedSession, MediaCommand, MediaFilterConfig, MediaSnapshot};
-use hotkeys::{spawn_hotkey_thread, HotkeyAction, HotkeyConfig};
+use hotkeys::{spawn_hotkey_thread, HotkeyAction, HotkeyConfig, HotkeyController};
 use metrics::{ProcessMetricsSampler, ResourceUsage};
 use weather::{fetch_weather, WeatherData};
 use pc_settings::{
@@ -39,7 +39,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, Notify, RwLock};
 use window_vibrancy::{apply_acrylic, apply_mica, clear_acrylic, clear_mica};
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +113,7 @@ pub(crate) struct AppState {
     sharing_paused: Arc<AtomicBool>,
     mic_muted: Arc<AtomicBool>,
     sleep_timer_end_epoch: Arc<AtomicU64>,
+    sleep_timer_notify: Arc<Notify>,
     settings: Arc<StdRwLock<PcSettings>>,
     media_filter: Arc<StdRwLock<MediaFilterConfig>>,
     usb_status: Arc<StdRwLock<String>>,
@@ -125,7 +126,7 @@ pub(crate) struct AppState {
     broadcast_tx: broadcast::Sender<ServerMessage>,
     media_cmd_tx: mpsc::UnboundedSender<MediaCommand>,
     audio_cmd_tx: std_mpsc::Sender<AudioCommand>,
-    hotkey_tx: std_mpsc::Sender<HotkeyConfig>,
+    hotkey_ctrl: HotkeyController,
     _mdns: Option<mdns_sd::ServiceDaemon>,
 }
 
@@ -537,7 +538,6 @@ fn emit_state_async(
     logs: Arc<StdRwLock<Vec<LogEntry>>>,
     tray: Arc<TrayHandles>,
 ) {
-    obs_sync::spawn_obs_sync_task();
     tauri::async_runtime::spawn(async move {
         if app.get_webview_window("main").is_none() {
             // Ultra-lightweight tray mode: update tray labels only, skip GuiState/QR serialization
@@ -822,6 +822,7 @@ async fn set_sleep_timer(
     } else {
         let target = now_unix_secs() + minutes * 60;
         state.sleep_timer_end_epoch.store(target, Ordering::Relaxed);
+        state.sleep_timer_notify.notify_one();
         push_log(&state.logs, "info", format!("Sleep timer set for {minutes} min"));
     }
     let gui = current_gui_from_state(&state).await;
@@ -1200,7 +1201,7 @@ async fn update_pc_settings(
     }
 
     if hotkeys_changed {
-        let _ = state.hotkey_tx.send(HotkeyConfig {
+        state.hotkey_ctrl.update(HotkeyConfig {
             open: next.hotkey_open.clone(),
             pair: next.hotkey_pair.clone(),
             pause: next.hotkey_pause.clone(),
@@ -1885,33 +1886,39 @@ fn spawn_face_studio_bridge(
                 let mut header_end: Option<usize> = None;
                 let mut content_len: usize = 0;
 
-                loop {
-                    let n = match stream.read(&mut tmp).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == *b"\r\n\r\n") {
-                            header_end = Some(pos + 4);
-                            let hdr_str = String::from_utf8_lossy(&buf[..pos]);
-                            for line in hdr_str.lines() {
-                                if let Some((k, v)) = line.split_once(':') {
-                                    if k.trim().eq_ignore_ascii_case("content-length") {
-                                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                let read_result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                    loop {
+                        let n = match stream.read(&mut tmp).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == *b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                                for line in hdr_str.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    if let Some(he) = header_end {
-                        if buf.len() >= he + content_len {
+                        if let Some(he) = header_end {
+                            if buf.len() >= he + content_len {
+                                break;
+                            }
+                        }
+                        if buf.len() > 24 * 1024 * 1024 {
                             break;
                         }
                     }
-                    if buf.len() > 24 * 1024 * 1024 {
-                        break;
-                    }
+                })
+                .await;
+                if read_result.is_err() {
+                    return;
                 }
 
                 let Some(he) = header_end else { return; };
@@ -2009,40 +2016,7 @@ fn spawn_face_studio_bridge(
 
 #[tauri::command]
 async fn push_faces_to_phone(app: AppHandle, state: State<'_, AppState>, faces_json: String) -> Result<usize, String> {
-    let dir = SecurityState::data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("faces_deck.json"), &faces_json);
-    let count = serde_json::from_str::<Vec<serde_json::Value>>(&faces_json)
-        .map(|v| v.len())
-        .unwrap_or(0);
-    let msgs = crate::protocol::build_faces_deck_messages(&faces_json);
-    let total = msgs.len().max(1);
-    let mut receivers = 0usize;
-    for (idx, msg) in msgs.into_iter().enumerate() {
-        receivers = receivers.max(state.broadcast_tx.send(msg).unwrap_or(0));
-        let current = idx + 1;
-        let pct = ((current * 100) / total).min(100);
-        let stage = if current == total {
-            format!("Finalizing {count} face(s)…")
-        } else {
-            format!("Sending chunk {current} / {total}…")
-        };
-        let _ = app.emit(
-            "faces-push-progress",
-            serde_json::json!({
-                "current": current,
-                "total": total,
-                "pct": pct,
-                "stage": stage
-            }),
-        );
-    }
-    push_log(
-        &state.logs,
-        "info",
-        format!("Pushed {count} face preset(s) to {receivers} connected phone(s)"),
-    );
-    Ok(receivers)
+    Ok(broadcast_faces_payload(&app, &state.broadcast_tx, &state.logs, &faces_json))
 }
 
 fn main() {
@@ -2062,6 +2036,9 @@ fn main() {
     let sharing_paused = Arc::new(AtomicBool::new(false));
     let mic_muted = Arc::new(AtomicBool::new(false));
     let sleep_timer_end_epoch = Arc::new(AtomicU64::new(0));
+    let sleep_timer_notify = Arc::new(Notify::new());
+    let has_client = Arc::new(AtomicBool::new(false));
+    let client_wake = Arc::new(Notify::new());
     let loaded_settings = PcSettings::load();
     let media_filter = Arc::new(StdRwLock::new(MediaFilterConfig {
         pinned_source: loaded_settings.media_source_mode.clone(),
@@ -2148,11 +2125,20 @@ fn main() {
                 })
             };
 
+            let audio_is_active: Arc<dyn Fn() -> bool + Send + Sync> = {
+                let app_a = app_handle.clone();
+                let client_a = has_client.clone();
+                Arc::new(move || {
+                    client_a.load(Ordering::Relaxed) || app_a.get_webview_window("main").is_some()
+                })
+            };
             let audio_cmd_tx = spawn_audio_thread(
                 event_tx.clone(),
                 mic_muted.clone(),
                 notify_ui.clone(),
+                audio_is_active,
             );
+            obs_sync::spawn_obs_sync_task(has_client.clone(), client_wake.clone());
 
             let sec_tray = security.clone();
             let set_tray = settings.clone();
@@ -2249,22 +2235,23 @@ fn main() {
                 });
             }
 
-            // Sleep timer watchdog (checks once per second when active)
+            // Sleep timer watchdog (0 wakeups/sec when inactive; wakes immediately on arming)
             {
                 let sleep_watch = sleep_timer_end_epoch.clone();
+                let sleep_notify = sleep_timer_notify.clone();
                 let snap_watch = snapshot.clone();
                 let media_watch = media_cmd_tx.clone();
                 let logs_watch = logs.clone();
                 let notify_watch = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(1));
                     loop {
-                        interval.tick().await;
                         let end_ts = sleep_watch.load(Ordering::Relaxed);
                         if end_ts == 0 {
+                            sleep_notify.notified().await;
                             continue;
                         }
-                        if now_unix_secs() >= end_ts {
+                        let now = now_unix_secs();
+                        if now >= end_ts {
                             sleep_watch.store(0, Ordering::Relaxed);
                             let playing = matches!(
                                 &snap_watch.read().await.playback,
@@ -2275,33 +2262,49 @@ fn main() {
                             }
                             push_log(&logs_watch, "info", "Sleep timer finished — paused playback");
                             notify_watch();
+                            continue;
+                        }
+                        let sleep_dur = std::time::Duration::from_secs((end_ts - now).min(60));
+                        tokio::select! {
+                            _ = tokio::time::sleep(sleep_dur) => {}
+                            _ = sleep_notify.notified() => {}
                         }
                     }
                 });
             }
 
-            // 2s Live PC System Telemetry Sampler (CPU, GPU, RAM, Thermals, Network, Drives, Monitors)
+            // 2.5s Live PC System Telemetry Sampler (lazy init + 0 wakeups/sec when no phone is connected)
             {
                 let snap_tel = snapshot.clone();
                 let bcast_tel = broadcast_tx.clone();
                 let logs_tel = logs.clone();
                 let conn_tel = connected.clone();
+                let wake_tel = client_wake.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut collector = tokio::task::spawn_blocking(system_telemetry::FullTelemetryCollector::new)
-                        .await
-                        .ok();
+                    let mut collector: Option<system_telemetry::FullTelemetryCollector> = None;
                     let mut last_windows: Vec<protocol::WindowItem> = Vec::new();
                     let mut clip_history: Vec<ClipboardEntry> = Vec::new();
                     let mut last_notif_len: usize = 0;
                     let mut tick: u64 = 0;
                     let mut interval = tokio::time::interval(std::time::Duration::from_millis(2500));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     loop {
+                        if conn_tel.read().await.is_empty() {
+                            // Zero-CPU idle: park completely until a phone connects (no eager PowerShell spawns on tray boot).
+                            wake_tel.notified().await;
+                            continue;
+                        }
                         interval.tick().await;
                         if conn_tel.read().await.is_empty() {
-                            // Zero-CPU idle: skip telemetry/window/clipboard polling when no phone is connected
                             continue;
                         }
                         tick = tick.wrapping_add(1);
+
+                        if collector.is_none() {
+                            collector = tokio::task::spawn_blocking(system_telemetry::FullTelemetryCollector::new)
+                                .await
+                                .ok();
+                        }
 
                         // Sample CPU/GPU/RAM/Net/Drives/Monitors on blocking pool
                         if let Some(mut col) = collector.take() {
@@ -2495,21 +2498,26 @@ fn main() {
                 });
             }
 
-            // Auto-Context Engine (200ms zero-jitter native Win32 foreground app watcher)
+            // Auto-Context Engine (250ms native Win32 foreground app watcher; 0 wakeups/sec when disconnected)
             {
                 let set_ac = settings.clone();
                 let snap_ac = snapshot.clone();
                 let conn_ac = connected.clone();
+                let wake_ac = client_wake.clone();
                 let bcast_ac = broadcast_tx.clone();
                 let logs_ac = logs.clone();
                 let notify_ac = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
                     let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     let mut engine = Some(auto_context::AutoContextEngine::new());
                     loop {
+                        if conn_ac.read().await.is_empty() {
+                            wake_ac.notified().await;
+                            continue;
+                        }
                         interval.tick().await;
                         if conn_ac.read().await.is_empty() {
-                            tokio::time::sleep(std::time::Duration::from_millis(1250)).await;
                             continue;
                         }
                         let (cur_prof, profiles) = set_ac
@@ -2571,11 +2579,13 @@ fn main() {
                 let ustat_usb = usb_status.clone();
                 let notify_usb = notify_ui.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(8));
+                    let mut adb_missing_backoff = false;
                     loop {
-                        interval.tick().await;
+                        let wait_secs = if adb_missing_backoff { 60 } else { 10 };
+                        tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
                         // Skip spawning adb.exe if a phone is already connected via USB
                         if conn_usb.read().await.iter().any(|d| d.connection_type.eq_ignore_ascii_case("usb")) {
+                            adb_missing_backoff = false;
                             continue;
                         }
                         let (enabled, adb_bin) = set_usb
@@ -2588,24 +2598,31 @@ fn main() {
                         let res = tokio::task::spawn_blocking(move || run_adb_reverse(&adb_bin, WS_PORT))
                             .await
                             .ok();
-                        if let Some(Ok(msg)) = res {
-                            let mut changed = false;
-                            if let Ok(mut g) = ustat_usb.write() {
-                                if *g != msg {
-                                    *g = msg;
-                                    changed = true;
+                        match res {
+                            Some(Ok(msg)) => {
+                                adb_missing_backoff = false;
+                                let mut changed = false;
+                                if let Ok(mut g) = ustat_usb.write() {
+                                    if *g != msg {
+                                        *g = msg;
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
+                                    notify_usb();
                                 }
                             }
-                            if changed {
-                                notify_usb();
+                            Some(Err(err)) => {
+                                adb_missing_backoff = err.starts_with("ADB not found");
                             }
+                            None => {}
                         }
                     }
                 });
             }
 
             // Native Windows Global Hotkeys (Open Window, Pair Device, Pause Sharing)
-            let hotkey_tx = {
+            let hotkey_ctrl = {
                 let app_hk = app_handle.clone();
                 let set_hk = settings.clone();
                 let sec_hk = security.clone();
@@ -2657,6 +2674,7 @@ fn main() {
                 sharing_paused: sharing_paused.clone(),
                 mic_muted: mic_muted.clone(),
                 sleep_timer_end_epoch: sleep_timer_end_epoch.clone(),
+                sleep_timer_notify: sleep_timer_notify.clone(),
                 settings: settings.clone(),
                 media_filter: media_filter.clone(),
                 usb_status: usb_status.clone(),
@@ -2669,7 +2687,7 @@ fn main() {
                 broadcast_tx: broadcast_tx.clone(),
                 media_cmd_tx: media_cmd_tx.clone(),
                 audio_cmd_tx: audio_cmd_tx.clone(),
-                hotkey_tx,
+                hotkey_ctrl,
                 _mdns: mdns_daemon,
             });
 
@@ -2770,9 +2788,15 @@ fn main() {
                 let app_dock = app_handle.clone();
                 let notify_c = notify_ui.clone();
 
+                let has_client_evt = has_client.clone();
+                let wake_evt = client_wake.clone();
                 let on_clients_changed: Arc<dyn Fn(Option<bool>) + Send + Sync> =
                     Arc::new(move |dock_evt| {
                         if let Some(is_connect) = dock_evt {
+                            has_client_evt.store(is_connect, Ordering::Relaxed);
+                            if is_connect {
+                                wake_evt.notify_waiters();
+                            }
                             let cur = set_dock.read().map(|g| g.clone()).unwrap_or_default();
                             if is_connect {
                                 pause_dock.store(false, Ordering::Relaxed);
