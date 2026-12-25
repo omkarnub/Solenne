@@ -1,4 +1,4 @@
-# Solenne PC v1.0.0 — All-in-One NSIS Installer Builder
+﻿# Solenne PC v1.0.0 — All-in-One NSIS Installer Builder
 # Bundles Solenne PC + standalone Face Studio + minimal ADB into a single Windows installer.
 $ErrorActionPreference = "Stop"
 
@@ -12,7 +12,11 @@ $AdbOutDir = Join-Path $BundleDir "adb"
 Write-Host "[1/3] Building standalone Face Studio (--release)..." -ForegroundColor Cyan
 Push-Location $FaceStudioDir
 cargo build --release
+$FsExit = $LASTEXITCODE
 Pop-Location
+if ($FsExit -ne 0) {
+    throw "Face Studio release build failed with exit code $FsExit"
+}
 
 New-Item -ItemType Directory -Force -Path $FsOutDir | Out-Null
 Copy-Item -Force (Join-Path $FaceStudioDir "target\release\solenne-face-studio.exe") (Join-Path $FsOutDir "solenne-face-studio.exe")
@@ -45,10 +49,24 @@ if ($AdbExe) {
     Write-Warning "adb.exe not found on this PC — Wired USB will still work if Android Platform Tools are installed."
 }
 
-Write-Host "[3/3] Building Solenne PC NSIS Installer (cargo tauri build)..." -ForegroundColor Cyan
+Write-Host "[3/3] Building Solenne PC NSIS Installer..." -ForegroundColor Cyan
 Push-Location $PcDir
-cargo tauri build
+$HasCargoTauri = $false
+try {
+    cargo tauri --version 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { $HasCargoTauri = $true }
+} catch {}
+if ($HasCargoTauri) {
+    cargo tauri build
+} else {
+    Write-Host "      cargo-tauri not found; using npx @tauri-apps/cli@2 build..." -ForegroundColor Yellow
+    npx --yes @tauri-apps/cli@2 build
+}
+$BuildExit = $LASTEXITCODE
 Pop-Location
+if ($BuildExit -ne 0) {
+    throw "Tauri NSIS build failed with exit code $BuildExit"
+}
 
 Write-Host "`nDone! Installer output:" -ForegroundColor Green
 Get-ChildItem (Join-Path $PcDir "target\release\bundle\nsis\*.exe") -ErrorAction SilentlyContinue | ForEach-Object {
