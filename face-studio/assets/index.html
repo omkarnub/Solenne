@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:*; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'" />
   <title>Solenne Face Studio</title>
   <link rel="stylesheet" href="css/studio.css" />
   <link rel="stylesheet" href="studio-wizard.css" />
@@ -232,7 +233,7 @@
 
           <div id="wzStatus" class="wz-status"></div>
 
-          <div class="wz-label" style="margin-top:16px">Saved Faces</div>
+          <div class="wz-label">Saved Faces</div>
           <div id="wzSavedList" class="wz-saved-list"></div>
         </div>
       </div>
@@ -245,6 +246,7 @@
     </aside>
   </main>
 
+  <script src="/solenne-boot.js"></script>
   <script src="js/constants.js"></script>
   <script src="js/glass.js"></script>
   <script src="js/effects.js"></script>

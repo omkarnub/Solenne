@@ -12,7 +12,42 @@
   ];
   const SWATCHES = ["#ffffff", "#f5f0e6", "#93c5fd", "#fde68a", "#fca5a5", "#1a1a1a"];
   const STORAGE_KEY = "solenne_wz_library_v1";
-  const PC_BRIDGE = "http://127.0.0.1:9444";
+  const BRIDGE_PORT = (Number.isInteger(window.__SOLENNE_BRIDGE_PORT__) && window.__SOLENNE_BRIDGE_PORT__ >= 1 && window.__SOLENNE_BRIDGE_PORT__ <= 65535)
+    ? window.__SOLENNE_BRIDGE_PORT__
+    : 9444;
+  const PC_BRIDGE = `http://127.0.0.1:${BRIDGE_PORT}`;
+  const MAX_IMAGE_OR_HTML_BYTES = 10 * 1024 * 1024;
+  const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+  const MAX_FONT_BYTES = 5 * 1024 * 1024; // Reserved for custom font upload validation
+
+  function isSafeImageDataUrl(url) {
+    return typeof url === "string" && /^data:image\/(?:png|jpe?g|webp|gif|bmp|avif);base64,[A-Za-z0-9+/=\s]+$/i.test(url);
+  }
+
+  function isSafeVideoDataUrl(url) {
+    return typeof url === "string" && /^data:video\/(?:mp4|webm|ogg|quicktime);base64,[A-Za-z0-9+/=\s]+$/i.test(url);
+  }
+
+  function isSafeCustomFontUrl(url) {
+    return typeof url === "string" && /^\/custom-fonts\/[A-Za-z0-9._%\- ]+\.(?:ttf|otf)$/i.test(url);
+  }
+
+  function bytesToBase64(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function fsHeaders(extra = {}) {
+    const h = Object.assign({}, extra);
+    if (window.__SOLENNE_FS_TOKEN__) {
+      h["X-Solenne-Token"] = window.__SOLENNE_FS_TOKEN__;
+    }
+    return h;
+  }
 
   function bridgeHeaders(extra = {}) {
     const h = Object.assign({}, extra);
@@ -213,6 +248,7 @@
 
   function compressImageDataUrl(rawDataUrl, maxEdge = 1600, quality = 0.88) {
     return new Promise((resolve) => {
+      if (!isSafeImageDataUrl(rawDataUrl)) return resolve(null);
       const img = new Image();
       img.onload = () => {
         try {
@@ -338,7 +374,7 @@
           }
         };
 
-        if (state.bg.sourceType === "media" && state.bg.dataUrl && state.bg.mediaKind !== "video") {
+        if (state.bg.sourceType === "media" && state.bg.dataUrl && state.bg.mediaKind !== "video" && isSafeImageDataUrl(state.bg.dataUrl)) {
           const img = new Image();
           img.onload = () => {
             try {
@@ -490,7 +526,7 @@
     try {
       const res = await fetchWithTimeout(`${PC_BRIDGE}/api/custom-faces`, {
         method: "POST",
-        headers: bridgeHeaders({ "Content-Type": "text/plain;charset=UTF-8" }),
+        headers: bridgeHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify(obj)
       }, 8000);
       if (res.ok) return true;
@@ -537,12 +573,15 @@
       if (item.background) {
         const b = item.background;
         const adj = b.adjust || b.adjustments || {};
+        const safeDataUrl = b.mediaKind === "video"
+          ? (isSafeVideoDataUrl(b.dataUrl) ? b.dataUrl : null)
+          : (isSafeImageDataUrl(b.dataUrl) ? b.dataUrl : null);
         state.bg = Object.assign({}, state.bg, {
           sourceType: b.sourceType || "sample",
           mediaKind: b.mediaKind || "image",
           entryPath: b.entryPath || "",
           displayName: b.displayName || "",
-          dataUrl: b.dataUrl || null,
+          dataUrl: b.sourceType === "media" ? safeDataUrl : null,
           files: b.files || null,
           dim: typeof adj.dim === "number" ? adj.dim : (typeof b.dim === "number" ? b.dim : 15),
           blur: typeof adj.blur === "number" ? adj.blur : (typeof b.blur === "number" ? b.blur : 0)
@@ -568,7 +607,7 @@
         state.date = Object.assign({}, state.date, {
           enabled: true,
           format: dt.dateFormat || "EEE_MMM_d",
-          fontId: dt.fontId || "google_sans",
+          fontId: dt.fontId || "outfit",
           fontSize: Number(dt.fontSize) || 3.6,
           x: Number(dt.x) || 50,
           y: Number(dt.y) || 15,
@@ -656,7 +695,7 @@
       } else {
         const res = await fetchWithTimeout(`${PC_BRIDGE}/api/push-face`, {
           method: "POST",
-          headers: bridgeHeaders({ "Content-Type": "text/plain;charset=UTF-8" }),
+          headers: bridgeHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify(obj)
         }, 10000);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -682,10 +721,10 @@
   // Bind UI
   populateFonts($("wzClockFont"));
   populateFonts($("wzDateFont"));
-  fetch("/api/custom-fonts").then((r) => (r.ok ? r.json() : [])).then(async (list) => {
+  fetch("/api/custom-fonts", { headers: fsHeaders() }).then((r) => (r.ok ? r.json() : [])).then(async (list) => {
     if (!Array.isArray(list) || !list.length) return;
     for (const cf of list) {
-      if (!cf || !cf.url || !cf.name) continue;
+      if (!cf || !isSafeCustomFontUrl(cf.url) || !cf.name) continue;
       try {
         const ff = new FontFace(cf.name, `url("${cf.url}")`);
         await ff.load();
@@ -740,23 +779,54 @@
   $("wzBgUpload").onchange = (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
+    const isHtml = /\.html?$/i.test(file.name);
+    const isVideo = file.type.startsWith("video/") || /\.(?:mp4|webm|ogg|mov)$/i.test(file.name);
+    const maxBytes = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_OR_HTML_BYTES;
+    if (file.size > maxBytes) {
+      const limitMb = Math.round(maxBytes / (1024 * 1024));
+      const msg = `File too large (max ${limitMb} MiB).`;
+      $("wzStageHint").textContent = msg;
+      $("wzStatus").textContent = msg;
+      e.target.value = "";
+      return;
+    }
     const uploadLabel = e.target.parentElement;
     const reader = new FileReader();
     reader.onload = async () => {
-      if (/\.html?$/i.test(file.name)) {
+      if (isHtml) {
+        const text = typeof reader.result === "string" ? reader.result : "";
+        const b64 = bytesToBase64(new TextEncoder().encode(text));
         state.bg = Object.assign({}, state.bg, {
           sourceType: "uploaded",
           entryPath: file.name,
           displayName: file.name,
           dataUrl: null,
-          files: { [file.name]: reader.result }
+          files: { [file.name]: { mime: "text/html", base64: b64 } }
         });
       } else {
-        const isVideo = file.type.startsWith("video/");
+        const rawUrl = reader.result;
+        const safe = isVideo ? isSafeVideoDataUrl(rawUrl) : isSafeImageDataUrl(rawUrl);
+        if (!safe) {
+          const msg = "Unsupported or unsafe media file format.";
+          $("wzStageHint").textContent = msg;
+          $("wzStatus").textContent = msg;
+          e.target.value = "";
+          return;
+        }
         const isGif = file.type === "image/gif" || /\.gif$/i.test(file.name);
-        const finalUrl = (!isVideo && !isGif)
-          ? await compressImageDataUrl(reader.result, 1600, 0.88)
-          : reader.result;
+        const compressed = (!isVideo && !isGif)
+          ? await compressImageDataUrl(rawUrl, 1600, 0.88)
+          : rawUrl;
+        const finalUrl = isVideo
+          ? (isSafeVideoDataUrl(compressed) ? compressed : null)
+          : (isSafeImageDataUrl(compressed) ? compressed : null);
+        if (!finalUrl) {
+          const msg = "Could not process uploaded media.";
+          $("wzStageHint").textContent = msg;
+          $("wzStatus").textContent = msg;
+          e.target.value = "";
+          return;
+        }
         state.bg = Object.assign({}, state.bg, {
           sourceType: "media",
           mediaKind: isVideo ? "video" : "image",
@@ -776,7 +846,7 @@
       lastBgKey = "";
       renderPreview();
     };
-    if (/\.html?$/i.test(file.name)) reader.readAsText(file);
+    if (isHtml) reader.readAsText(file);
     else reader.readAsDataURL(file);
   };
 

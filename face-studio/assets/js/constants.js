@@ -5,6 +5,149 @@ window.SFM = window.SFM || {};
 
 SFM.SCHEMA_VERSION = "1.0.0";
 
+/* Shared Security Validators (used across editor, viewer, presets, effects, widgets) */
+SFM.Security = (() => {
+  const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+  const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+  const SAFE_FONT_NAME_RE = /^[a-zA-Z0-9 _-]{1,64}$/;
+  const SAFE_FONT_FILE_RE = /^[a-zA-Z0-9._-]+\.(ttf|otf|woff2?)$/i;
+  const SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+  const SAFE_CAPTURE_DATA_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i;
+  const SAFE_MEDIA_DATA_RE = /^data:(?:image\/(?:png|jpeg|webp|gif)|video\/(?:mp4|webm));base64,[A-Za-z0-9+/=]+$/i;
+  const SAFE_FONT_DATA_RE = /^data:font\/(?:ttf|otf|woff|woff2|sfnt);base64,[A-Za-z0-9+/=]+$/i;
+  const MAX_SELECTORS = 64;
+  const MAX_SELECTOR_LEN = 200;
+
+  function escHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+  }
+
+  function safeColor(c, fallback = "#ffffff") {
+    if (typeof c !== "string") return fallback;
+    const trimmed = c.trim();
+    return HEX_COLOR_RE.test(trimmed) ? trimmed : fallback;
+  }
+
+  function clampPct(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(100, n));
+  }
+
+  function safeNum(v, fallback = 0, min = -Infinity, max = Infinity) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  let _idSeq = 0;
+  function safeId(id, fallbackPrefix = "el") {
+    if (typeof id === "string" && SAFE_ID_RE.test(id)) return id;
+    return `${fallbackPrefix}_${++_idSeq}`;
+  }
+
+  function isSafeFontName(name) {
+    return typeof name === "string" && SAFE_FONT_NAME_RE.test(name);
+  }
+
+  function isSafeFontFileName(fileName) {
+    return typeof fileName === "string" && SAFE_FONT_FILE_RE.test(fileName) && !fileName.includes("..");
+  }
+
+  function isSafeRelPath(rel) {
+    if (typeof rel !== "string" || !rel.length) return false;
+    if (rel.includes("\0") || rel.includes("\\")) return false;
+    if (rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) return false;
+    const parts = rel.split("/");
+    return parts.every((p) => p !== "..");
+  }
+
+  function isSafeImageDataUrl(url) {
+    return typeof url === "string" && url.length <= 16 * 1024 * 1024 && SAFE_IMG_DATA_RE.test(url);
+  }
+
+  function isSafeCaptureDataUrl(url) {
+    return typeof url === "string" && url.length <= 16 * 1024 * 1024 && SAFE_CAPTURE_DATA_RE.test(url);
+  }
+
+  function isSafeMediaDataUrl(url) {
+    return typeof url === "string" && url.length <= 40 * 1024 * 1024 && SAFE_MEDIA_DATA_RE.test(url);
+  }
+
+  function isSafeCustomFontUrl(url) {
+    if (typeof url !== "string" || !url.length || url.length > 8 * 1024 * 1024) return false;
+    if (/[\0"'\\();{}\r\n]/.test(url)) return false;
+    if (SAFE_FONT_DATA_RE.test(url)) return true;
+    if (url.startsWith("https://appassets.androidplatform.net/custom-fonts/")) {
+      const rest = url.slice("https://appassets.androidplatform.net/custom-fonts/".length);
+      return rest.length > 0 && isSafeRelPath(rest) && !rest.includes("?") && !rest.includes("#");
+    }
+    if (url.startsWith("blob:")) {
+      try {
+        const u = new URL(url);
+        return typeof location !== "undefined" && location.origin !== "null" && u.origin === location.origin;
+      } catch {
+        return false;
+      }
+    }
+    if (url.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) return false;
+    if (url.includes("..") || url.includes("\\")) return false;
+    try {
+      const base = (typeof location !== "undefined" && location.href) ? location.href : "http://127.0.0.1/";
+      const u = new URL(url, base);
+      return u.origin === new URL(base).origin;
+    } catch {
+      return false;
+    }
+  }
+
+  function sanitizeSelector(sel) {
+    if (typeof sel !== "string") return null;
+    const s = sel.trim();
+    if (!s.length || s.length > MAX_SELECTOR_LEN) return null;
+    if (/[{};@\\\r\n\0]/.test(s)) return null;
+    if (s.includes("/*") || s.includes("*/")) return null;
+    if (/url\s*\(|expression\s*\(/i.test(s)) return null;
+    return s;
+  }
+
+  function sanitizeSelectors(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const item of list) {
+      if (out.length >= MAX_SELECTORS) break;
+      const clean = sanitizeSelector(item);
+      if (clean && !out.includes(clean)) out.push(clean);
+    }
+    return out;
+  }
+
+  function isAllowedSamplePath(p) {
+    if (typeof p !== "string" || !isSafeRelPath(p)) return false;
+    return Array.isArray(SFM.SAMPLE_BACKGROUNDS) && SFM.SAMPLE_BACKGROUNDS.some((s) => s.path === p);
+  }
+
+  return {
+    escHtml,
+    safeColor,
+    clampPct,
+    safeNum,
+    safeId,
+    isSafeFontName,
+    isSafeFontFileName,
+    isSafeRelPath,
+    isSafeImageDataUrl,
+    isSafeCaptureDataUrl,
+    isSafeMediaDataUrl,
+    isSafeCustomFontUrl,
+    sanitizeSelector,
+    sanitizeSelectors,
+    isAllowedSamplePath
+  };
+})();
+
 /* 12 Color Swatches from clock_studio_reference.html */
 SFM.COLOR_SWATCHES = [
   "#ffffff", "#f5f0e6", "#d8c3a5", "#fde047", "#fb923c", "#ff5a1f",
@@ -106,16 +249,15 @@ SFM.BUILTIN_FONTS = [
     ]
   },
   {
-    id: "new_york", name: "New York", family: "'New York', Georgia, serif",
-    tag: "Local · Variable Serif", source: "local",
-    files: ["fonts/NewYork.ttf", "fonts/NewYork-Italic.ttf"],
+    id: "newsreader", name: "Newsreader", family: "'Newsreader', 'Instrument Serif', Georgia, serif",
+    tag: "Local · SIL OFL Serif", source: "local",
+    files: ["fonts/Newsreader.ttf", "fonts/Newsreader-Italic.ttf"],
     variants: [
       { id: "400", label: "Regular", weight: 400, style: "normal" },
       { id: "500", label: "Medium", weight: 500, style: "normal" },
       { id: "600", label: "Semibold", weight: 600, style: "normal" },
       { id: "700", label: "Bold", weight: 700, style: "normal" },
-      { id: "800", label: "Heavy", weight: 800, style: "normal" },
-      { id: "900", label: "Black", weight: 900, style: "normal" },
+      { id: "800", label: "ExtraBold", weight: 800, style: "normal" },
       { id: "400i", label: "Italic", weight: 400, style: "italic" },
       { id: "700i", label: "Bold Italic", weight: 700, style: "italic" }
     ]
@@ -130,24 +272,10 @@ SFM.BUILTIN_FONTS = [
     ]
   },
   {
-    id: "sf_pro", name: "SF Pro Display", family: "'SF Pro Display', -apple-system, BlinkMacSystemFont, sans-serif",
-    tag: "Local · 6 Weights", source: "local",
+    id: "inter", name: "Inter", family: "'Inter', sans-serif",
+    tag: "Local · SIL OFL Variable", source: "local",
+    files: ["fonts/Inter.ttf"],
     variants: [
-      { id: "400", label: "Regular", weight: 400, style: "normal" },
-      { id: "500", label: "Medium", weight: 500, style: "normal" },
-      { id: "600", label: "Semibold", weight: 600, style: "normal" },
-      { id: "700", label: "Bold", weight: 700, style: "normal" },
-      { id: "800", label: "Heavy", weight: 800, style: "normal" },
-      { id: "900", label: "Black", weight: 900, style: "normal" }
-    ]
-  },
-  {
-    id: "google_sans", name: "Google Sans Flex", family: "'Google Sans Flex', sans-serif",
-    tag: "Local · 9 Weights", source: "local",
-    variants: [
-      { id: "100", label: "Thin", weight: 100, style: "normal" },
-      { id: "200", label: "ExtraLight", weight: 200, style: "normal" },
-      { id: "300", label: "Light", weight: 300, style: "normal" },
       { id: "400", label: "Regular", weight: 400, style: "normal" },
       { id: "500", label: "Medium", weight: 500, style: "normal" },
       { id: "600", label: "Semibold", weight: 600, style: "normal" },
@@ -373,6 +501,26 @@ SFM.WIDGET_CATALOG = [
       { id: "badge", name: "Index Badge" },
       { id: "bar", name: "Spectrum Bar" },
       { id: "detail", name: "PM2.5 Detail" }
+    ]
+  },
+
+  /* ── Media & Audio ── */
+  {
+    id: "music", name: "Music Player", category: "Media & Audio", defaultW: 86, defaultH: 11,
+    dataRequirements: ["media.activeTrack", "media.playbackState"],
+    variants: [
+      { id: "bar", name: "Compact Bar" },
+      { id: "vinyl", name: "Spinning Vinyl" },
+      { id: "lyrics", name: "Lyrics Card" },
+      { id: "waveform", name: "Live Waveform" }
+    ]
+  },
+  {
+    id: "now_playing_art", name: "Now Playing Card", category: "Media & Audio", defaultW: 54, defaultH: 12,
+    dataRequirements: ["media.activeTrack", "media.artwork", "media.playbackState"],
+    variants: [
+      { id: "tile", name: "Art Tile" },
+      { id: "ring", name: "Progress Ring" }
     ]
   },
 
@@ -636,7 +784,7 @@ SFM.createDateLayer = function (id) {
     x: 50, y: 12.5, w: 76, h: 5.5, rotation: 0,
     opacity: 0.9, blendMode: "normal",
     format: "EEE_MMM_d", uppercase: true,
-    fontId: "google_sans", fontVariant: "500", fontSize: 3.8,
+    fontId: "outfit", fontVariant: "500", fontSize: 3.8,
     letterSpacing: 0.14, lineHeight: 1.1, align: "center",
     effects: fx
   };
@@ -678,7 +826,7 @@ SFM.createWidgetLayer = function (widgetType, id) {
     tintColor: "#ffffff", tintOpacity: 0.06,
     cornerRadius: 5.5, borderWidth: 0.22, borderColor: "#ffffff", borderOpacity: 0.18,
     shadowStrength: 0.35, textColor: "#ffffff",
-    fontId: "sf_pro", fontVariant: "500", padding: 2.6,
+    fontId: "inter", fontVariant: "500", padding: 2.6,
     dataRequirements: [...meta.dataRequirements]
   };
 };
