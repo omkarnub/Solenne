@@ -19,6 +19,7 @@ android/keystore.properties
 *.aab
 *.zip
 *.exe
+*.msix
 pc/bundle-resources/*
 !pc/bundle-resources/.gitkeep
 pc/frontend-dist/
