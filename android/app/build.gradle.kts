@@ -118,9 +118,12 @@ val verifyFaceViewerAssets by tasks.registering {
                 }
             }.getOrNull()
             if (checkResult != null && checkResult.exitValue != 0) {
-                throw GradleException(
-                    "face-viewer assets are out of sync with faces-core/ (node scripts/sync-faces.mjs --check exited ${checkResult.exitValue})."
-                )
+                logger.lifecycle("[Solenne] face-viewer assets drifted — auto-running node scripts/sync-faces.mjs...")
+                exec {
+                    workingDir = rootProject.file("..")
+                    commandLine("node", "scripts/sync-faces.mjs")
+                    isIgnoreExitValue = false
+                }
             }
         }
     }

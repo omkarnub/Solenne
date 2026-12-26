@@ -196,12 +196,7 @@ fun SolenneFacesPage(
                     )
                 }
 
-                MinimalSettingsIcon(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 14.dp, end = 14.dp),
-                )
+
             }
         } else {
             var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -276,6 +271,10 @@ fun SolenneFacesPage(
                                 sanitizeLayers(this)
                                 optJSONObject("landscape")?.let { sanitizeLayers(it) }
                                 optJSONObject("portrait")?.let { sanitizeLayers(it) }
+                                optJSONObject("layouts")?.let { layoutsObj ->
+                                    layoutsObj.optJSONObject("landscape")?.let { sanitizeLayers(it) }
+                                    layoutsObj.optJSONObject("portrait")?.let { sanitizeLayers(it) }
+                                }
                             }.toString()
                         }.getOrDefault(hydrated)
                         JSONObject.quote(slimJson)
@@ -306,21 +305,24 @@ fun SolenneFacesPage(
                 }
             }
 
-            // Push real live telemetry/weather/battery data ONLY when Faces is active AND the face has widgets
+            // Push real live telemetry/weather/battery/sun/moon data whenever Faces viewer is ready
             LaunchedEffect(
                 viewerReady,
                 isActivePage,
                 faceHasWidgets,
+                lastPushedPresetKey,
                 ui.syncedWeather,
                 ui.systemStats,
                 ui.notifications,
+                ui.track?.id,
+                ui.playback.state,
             ) {
                 val wv = webViewRef ?: return@LaunchedEffect
-                if (!viewerReady || !isActivePage || !faceHasWidgets) return@LaunchedEffect
+                if (!viewerReady || !faceHasWidgets) return@LaunchedEffect
                 val payload = withContext(Dispatchers.Default) {
                     buildSolenneLiveDataJson(context, ui)
                 }
-                if (payload == lastPushedLiveData) return@LaunchedEffect
+                if (payload == lastPushedLiveData && !isActivePage) return@LaunchedEffect
                 lastPushedLiveData = payload
                 if (kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.isActive != true || webViewRef !== wv) return@LaunchedEffect
                 val quoted = JSONObject.quote(payload)
@@ -413,6 +415,10 @@ fun SolenneFacesPage(
                                 request: WebResourceRequest?,
                             ): Boolean {
                                 val target = request?.url?.toString() ?: return true
+                                // Allow sandboxed srcdoc / blank subframes used by face backgrounds.
+                                if (request.isForMainFrame == false && (target == "about:srcdoc" || target == "about:blank")) {
+                                    return false
+                                }
                                 return target != FACE_VIEWER_URL
                             }
 
@@ -421,6 +427,12 @@ fun SolenneFacesPage(
                                 request: WebResourceRequest?,
                             ): WebResourceResponse? {
                                 val uri = request?.url
+                                val scheme = uri?.scheme?.lowercase(java.util.Locale.US)
+                                // Let WebView natively serve in-memory/local schemes (iframe srcdoc, blob, data)
+                                // without intercepting them into 403 — these never perform network I/O.
+                                if (scheme == "about" || scheme == "data" || scheme == "blob") {
+                                    return null
+                                }
                                 val intercepted = uri?.let { assetLoader.shouldInterceptRequest(it) }
                                 if (intercepted != null) return intercepted
                                 // Block all outbound/external network fetches from the faces WebView.
@@ -673,17 +685,7 @@ fun SolenneFacesPage(
                 }
             }
 
-            // Minimal bare vector settings gear (no card, circle, or button chrome)
-            AnimatedVisibility(
-                visible = showHud,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(260)),
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 14.dp, end = 14.dp),
-            ) {
-                MinimalSettingsIcon(onClick = onOpenSettings)
-            }
+
         }
     }
 }
@@ -791,6 +793,47 @@ private fun buildSolenneLiveDataJson(context: Context, ui: SolenneUiState): Stri
                     .put("progress", sunProg),
             )
         }
+    } else {
+        // Local time-based daylight fallback so Sun arc widget never renders blank before weather syncs
+        val calNow = java.util.Calendar.getInstance()
+        val hr = calNow.get(java.util.Calendar.HOUR_OF_DAY)
+        val isDayLocal = hr in 6..18
+        val sunProg = computeSunProgress("06:30", "18:30", isDayLocal)
+        root.put(
+            "sun",
+            JSONObject()
+                .put("nextType", if (isDayLocal) "Sunset" else "Sunrise")
+                .put("nextTime", if (isDayLocal) "06:30 PM" else "06:30 AM")
+                .put("rise", "06:30 AM")
+                .put("set", "06:30 PM")
+                .put("progress", sunProg),
+        )
+    }
+
+    // Real astronomical lunar phase (synodic month = 29.53058867 days from J2000 new moon)
+    run {
+        val synodic = 29.53058867
+        val knownNewMoonMs = 947182440000L // 2000-01-06 18:14 UTC
+        val ageDays = (((now - knownNewMoonMs) / 86_400_000.0) % synodic + synodic) % synodic
+        val frac = ageDays / synodic
+        val illum = Math.round((1.0 - kotlin.math.cos(frac * 2.0 * Math.PI)) * 50.0).toInt().coerceIn(0, 100)
+        val phaseName = when {
+            frac < 0.03 || frac >= 0.97 -> "New Moon"
+            frac < 0.22 -> "Waxing Crescent"
+            frac < 0.28 -> "First Quarter"
+            frac < 0.47 -> "Waxing Gibbous"
+            frac < 0.53 -> "Full Moon"
+            frac < 0.72 -> "Waning Gibbous"
+            frac < 0.78 -> "Last Quarter"
+            else -> "Waning Crescent"
+        }
+        root.put(
+            "moon",
+            JSONObject()
+                .put("name", phaseName)
+                .put("illum", "$illum%")
+                .put("age", String.format(java.util.Locale.US, "%.1fd", ageDays)),
+        )
     }
 
     // Real PC telemetry & network
@@ -868,66 +911,4 @@ private fun computeSunProgress(sunrise: String, sunset: String, isDay: Boolean):
     if (nowMin <= riseMin) return 0.0
     if (nowMin >= setMin) return 1.0
     return ((nowMin - riseMin).toDouble() / (setMin - riseMin).toDouble()).coerceIn(0.0, 1.0)
-}
-
-@Composable
-private fun MinimalSettingsIcon(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .size(40.dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.size(19.dp)) {
-            val cx = size.width * 0.5f
-            val cy = size.height * 0.5f
-            val sw = 1.6.dp.toPx()
-            val stroke = Stroke(width = sw, cap = StrokeCap.Round)
-            val tint = Color.White.copy(alpha = 0.78f)
-            val ringR = size.minDimension * 0.30f
-            val innerR = size.minDimension * 0.13f
-            val toothStart = size.minDimension * 0.36f
-            val toothEnd = size.minDimension * 0.48f
-
-            // Subtle dark shadow pass for legibility on bright wallpapers
-            val shadowTint = Color.Black.copy(alpha = 0.35f)
-            val shadowStroke = Stroke(width = sw * 1.9f, cap = StrokeCap.Round)
-            drawCircle(color = shadowTint, radius = ringR, center = Offset(cx, cy), style = shadowStroke)
-            for (i in 0 until 8) {
-                val a = (i * 45.0) * PI / 180.0
-                val ca = cos(a).toFloat()
-                val sa = sin(a).toFloat()
-                drawLine(
-                    color = shadowTint,
-                    start = Offset(cx + ca * toothStart, cy + sa * toothStart),
-                    end = Offset(cx + ca * toothEnd, cy + sa * toothEnd),
-                    strokeWidth = sw * 1.9f,
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            // Crisp monochrome gear stroke
-            drawCircle(color = tint, radius = ringR, center = Offset(cx, cy), style = stroke)
-            drawCircle(color = tint, radius = innerR, center = Offset(cx, cy), style = stroke)
-            for (i in 0 until 8) {
-                val a = (i * 45.0) * PI / 180.0
-                val ca = cos(a).toFloat()
-                val sa = sin(a).toFloat()
-                drawLine(
-                    color = tint,
-                    start = Offset(cx + ca * toothStart, cy + sa * toothStart),
-                    end = Offset(cx + ca * toothEnd, cy + sa * toothEnd),
-                    strokeWidth = sw,
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
-    }
 }

@@ -1,4 +1,4 @@
-use crate::pc_settings::DeckProfile;
+use crate::pc_settings::{DeckProfile, PhoneDockSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -291,6 +291,9 @@ pub enum ServerMessage {
     },
     FacesDeckSync {
         faces_json: String,
+    },
+    PhoneSettingsSync {
+        settings: PhoneDockSettings,
     },
     /// Lightweight broadcast notifying connected clients to stream the updated deck from disk.
     #[serde(skip_serializing)]

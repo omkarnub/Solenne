@@ -2120,6 +2120,7 @@ private fun DetailsInfoRow(
 // SCREEN 3: PAIR YOUR PC (Step-by-step Claude Monochrome + Quarto OTP)
 // =========================================================================
 private const val SOLENNE_PC_DOWNLOAD_URL = "https://github.com/omkarnub/Solenne/releases/latest"
+private const val SOLENNE_MS_STORE_URL = "https://apps.microsoft.com/detail/9NN7L4MWN5ZV"
 
 private enum class PairStep {
     WELCOME,
@@ -2137,6 +2138,9 @@ fun SolennePairScreen(
     ui: SolenneUiState,
     onPair: (String, String) -> Unit,
     onRescan: () -> Unit,
+    onPairUri: ((String) -> Unit)? = null,
+    onConfirmSas: (() -> Unit)? = null,
+    onRejectSas: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onPairingComplete: (() -> Unit)? = null,
     onGoHome: (() -> Unit)? = null,
@@ -2233,6 +2237,18 @@ fun SolennePairScreen(
             showQrScanner = true
         } else {
             cameraPermissionLauncher.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+
+    fun openMicrosoftStore() {
+        runCatching {
+            val intent = android.content.Intent(
+                android.content.Intent.ACTION_VIEW,
+                android.net.Uri.parse(SOLENNE_MS_STORE_URL),
+            ).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
         }
     }
 
@@ -2644,6 +2660,42 @@ fun SolennePairScreen(
                                             fontFamily = SolenneTokens.Font,
                                             fontSize = 12.5.sp,
                                             lineHeight = 17.sp,
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(SolenneTokens.PillRadius))
+                                        .background(palette.primaryCtaBg)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { openMicrosoftStore() },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Canvas(modifier = Modifier.size(13.dp)) {
+                                            val gap = 1.6.dp.toPx()
+                                            val cell = (size.width - gap) / 2f
+                                            val c = palette.primaryCtaText
+                                            drawRect(c, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Size(cell, cell))
+                                            drawRect(c, androidx.compose.ui.geometry.Offset(cell + gap, 0f), androidx.compose.ui.geometry.Size(cell, cell))
+                                            drawRect(c, androidx.compose.ui.geometry.Offset(0f, cell + gap), androidx.compose.ui.geometry.Size(cell, cell))
+                                            drawRect(c, androidx.compose.ui.geometry.Offset(cell + gap, cell + gap), androidx.compose.ui.geometry.Size(cell, cell))
+                                        }
+                                        Text(
+                                            text = "Get on Microsoft Store",
+                                            color = palette.primaryCtaText,
+                                            fontFamily = SolenneTokens.Font,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                         )
                                     }
                                 }
@@ -3133,6 +3185,15 @@ fun SolennePairScreen(
 
                                 Spacer(Modifier.height(20.dp))
 
+                                // Auto-clear wrong OTP code after brief shake feedback so user can re-type immediately
+                                LaunchedEffect(ui.errorText) {
+                                    if (!ui.errorText.isNullOrBlank() && code.isNotEmpty()) {
+                                        delay(750L)
+                                        code = ""
+                                        submittedCode = false
+                                    }
+                                }
+
                                 // Monochrome Quarto 6-digit animated OTP field
                                 SolenneQuartoOtpField(
                                     code = code,
@@ -3157,6 +3218,43 @@ fun SolennePairScreen(
                                     onSuccessAnimationComplete = fireCompletion,
                                     reducedMotion = reducedMotion,
                                 )
+
+                                // Single-step PC approval indicator (phone completes automatically once PC approves)
+                                val pendingSas = ui.pairPendingSas
+                                AnimatedVisibility(
+                                    visible = !pendingSas.isNullOrBlank() && otpPhase != QuartoOtpPhase.OK,
+                                    enter = expandVertically(tween(240, easing = appleEase)) + fadeIn(tween(200)),
+                                    exit = shrinkVertically(tween(180, easing = appleEase)) + fadeOut(tween(140)),
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 14.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(palette.card)
+                                            .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = "Approve on your PC to connect",
+                                            color = palette.textPrimary,
+                                            fontFamily = SolenneTokens.Font,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Security code: ${pendingSas.orEmpty()}",
+                                            color = palette.textMuted,
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            letterSpacing = 0.8.sp,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
 
                                 if (otpPhase != QuartoOtpPhase.OK) {
                                     if (!selectedWired && hasTargetHost) {
@@ -3605,7 +3703,12 @@ fun SolennePairScreen(
                         code = payload.code
                         submittedCode = true
                         step = PairStep.CODE_ENTRY
-                        onPair(payload.host, payload.code)
+                        val rawUri = payload.rawUri
+                        if (!rawUri.isNullOrBlank() && onPairUri != null) {
+                            onPairUri(rawUri)
+                        } else {
+                            onPair(payload.host, payload.code)
+                        }
                     },
                     onManualEntry = {
                         showQrScanner = false

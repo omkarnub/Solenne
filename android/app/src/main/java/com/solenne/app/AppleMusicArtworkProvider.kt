@@ -2,6 +2,7 @@ package com.solenne.app
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -72,12 +73,20 @@ class AppleMusicArtworkProvider(context: Context) {
             return@withContext AppleMusicArtResult(mp4File = null, staticArtworkUrl = cachedStatic)
         }
 
-        val (hlsUrl, staticUrl) = runCatching { findMotionAndStaticUrls(track) }.getOrDefault(Pair(null, null))
+        val lookup = runCatching { findMotionAndStaticUrls(track) }
+            .onFailure { Log.w(TAG, "Motion lookup failed for '${track.title}': ${it.message}") }
+            .getOrDefault(MotionLookupResult())
+        val hlsUrl = lookup.hlsUrl
+        val staticUrl = lookup.staticUrl
         if (!staticUrl.isNullOrBlank()) {
             synchronized(staticUrlCache) { staticUrlCache[key] = staticUrl }
         }
         if (hlsUrl.isNullOrBlank()) {
-            synchronized(missCache) { missCache[key] = true }
+            // Only cache a motion miss when Apple Music catalog actually responded cleanly;
+            // never poison missCache on token fetch failure, 401, or transient network errors.
+            if (lookup.definitiveMiss) {
+                synchronized(missCache) { missCache[key] = true }
+            }
             return@withContext AppleMusicArtResult(mp4File = null, staticArtworkUrl = staticUrl ?: cachedStatic)
         }
 
@@ -90,8 +99,18 @@ class AppleMusicArtworkProvider(context: Context) {
         AppleMusicArtResult(mp4File = null, staticArtworkUrl = staticUrl ?: cachedStatic)
     }
 
-    private fun findMotionAndStaticUrls(track: TrackInfo): Pair<String?, String?> {
-        val token = getDeveloperToken() ?: return Pair(null, null)
+    private data class MotionLookupResult(
+        val hlsUrl: String? = null,
+        val staticUrl: String? = null,
+        val definitiveMiss: Boolean = false,
+    )
+
+    private fun findMotionAndStaticUrls(track: TrackInfo): MotionLookupResult {
+        val token = getDeveloperToken()
+        if (token == null) {
+            Log.w(TAG, "Apple Music developer token unavailable")
+            return MotionLookupResult()
+        }
         val title = cleanTitle(track.title)
         val artist = cleanArtist(track.artist)
         val album = track.album.trim()
@@ -100,13 +119,17 @@ class AppleMusicArtworkProvider(context: Context) {
         val storefronts = linkedSetOf(deviceCountry, "in", "us")
         val checkedAlbums = HashSet<String>()
         var bestStatic: String? = null
+        var anyStorefrontResponded = false
 
         for (sf in storefronts) {
-            val (motionUrl, staticUrl) = searchStorefront(token, sf, title, artist, album, checkedAlbums)
-            if (bestStatic == null && !staticUrl.isNullOrBlank()) bestStatic = staticUrl
-            if (!motionUrl.isNullOrBlank()) return Pair(motionUrl, staticUrl ?: bestStatic)
+            val res = searchStorefront(token, sf, title, artist, album, checkedAlbums)
+            if (res.definitiveMiss) anyStorefrontResponded = true
+            if (bestStatic == null && !res.staticUrl.isNullOrBlank()) bestStatic = res.staticUrl
+            if (!res.hlsUrl.isNullOrBlank()) {
+                return MotionLookupResult(hlsUrl = res.hlsUrl, staticUrl = res.staticUrl ?: bestStatic, definitiveMiss = false)
+            }
         }
-        return Pair(null, bestStatic)
+        return MotionLookupResult(hlsUrl = null, staticUrl = bestStatic, definitiveMiss = anyStorefrontResponded)
     }
 
     private fun searchStorefront(
@@ -116,14 +139,15 @@ class AppleMusicArtworkProvider(context: Context) {
         artist: String,
         album: String,
         checkedAlbums: MutableSet<String>,
-    ): Pair<String?, String?> {
+    ): MotionLookupResult {
         val query = listOf(title, artist).filter { it.isNotEmpty() }.joinToString(" ")
-        if (query.isEmpty()) return Pair(null, null)
+        if (query.isEmpty()) return MotionLookupResult()
 
         val searchUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/search" +
             "?term=${enc(query)}&types=songs&limit=10&extend=editorialVideo&include=albums"
-        val root = fetchCatalogJson(token, searchUrl) ?: return Pair(null, null)
-        val songs = root.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data") ?: return Pair(null, null)
+        val root = fetchCatalogJson(token, searchUrl) ?: return MotionLookupResult()
+        val songs = root.optJSONObject("results")?.optJSONObject("songs")?.optJSONArray("data")
+            ?: return MotionLookupResult(definitiveMiss = true)
 
         val targetTitle = norm(title)
         val targetArtist = norm(artist)
@@ -177,7 +201,9 @@ class AppleMusicArtworkProvider(context: Context) {
                 ?.replace("{h}", "1200")
                 ?.takeIf { SolenneSecurityUtils.isSafeHttpsUrl(it, ALLOWED_APPLE_HOSTS) }
                 ?: topStaticUrl
-            extractMotionUrl(c.attr.optJSONObject("editorialVideo"))?.let { return Pair(it, candStatic) }
+            extractMotionUrl(c.attr.optJSONObject("editorialVideo"))?.let {
+                return MotionLookupResult(hlsUrl = it, staticUrl = candStatic)
+            }
             val albId = c.albumId ?: continue
             if (checkedAlbums.add("$storefront/$albId")) {
                 val albumUrl = "https://amp-api.music.apple.com/v1/catalog/$storefront/albums/$albId?extend=editorialVideo"
@@ -188,15 +214,17 @@ class AppleMusicArtworkProvider(context: Context) {
                     ?.replace("{h}", "1200")
                     ?.takeIf { SolenneSecurityUtils.isSafeHttpsUrl(it, ALLOWED_APPLE_HOSTS) }
                     ?: candStatic
-                extractMotionUrl(albAttr?.optJSONObject("editorialVideo"))?.let { return Pair(it, albStatic) }
+                extractMotionUrl(albAttr?.optJSONObject("editorialVideo"))?.let {
+                    return MotionLookupResult(hlsUrl = it, staticUrl = albStatic)
+                }
             }
         }
-        return Pair(null, topStaticUrl)
+        return MotionLookupResult(hlsUrl = null, staticUrl = topStaticUrl, definitiveMiss = true)
     }
 
     private fun extractMotionUrl(editorialVideo: JSONObject?): String? {
         if (editorialVideo == null) return null
-        val keys = listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailRaw", "motionDetailTall")
+        val keys = listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailRaw", "motionDetailTall", "motionTallVideo3x4")
         val urlKeys = listOf("video", "videoUrl", "hlsUrl", "url")
         for (k in keys) {
             val obj = editorialVideo.optJSONObject(k) ?: continue
@@ -222,16 +250,69 @@ class AppleMusicArtworkProvider(context: Context) {
             val again = cachedToken
             if (again != null && now + 60_000L < tokenExpiresAtMs) return again
 
-            val html = httpGetText("https://music.apple.com/us/browse") ?: return null
-            val jsMatch = Regex("""/assets/index(?:-legacy)?[~-][a-zA-Z0-9_-]+\.js""").find(html) ?: return null
-            val jsUrl = "https://music.apple.com${jsMatch.value}"
-            val js = httpGetText(jsUrl) ?: return null
-            val jwtMatch = Regex("""ey[a-zA-Z0-9_-]+\.ey[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+""").find(js) ?: return null
-            val jwt = jwtMatch.value
+            val seedUrls = listOf(
+                "https://music.apple.com/us/browse",
+                "https://music.apple.com/us/new",
+                "https://music.apple.com/us/album/positions-deluxe-edition/1553944254",
+            )
+            var html: String? = null
+            for (seed in seedUrls) {
+                html = httpGetText(seed, maxBytes = MAX_BUNDLE_BYTES)
+                if (!html.isNullOrBlank()) break
+            }
+            if (html.isNullOrBlank()) return null
+
+            val jsMatches = LinkedHashSet<String>()
+            Regex("""/assets/index(?:-legacy)?[~.-][a-zA-Z0-9_.-]+\.js""").findAll(html).forEach { jsMatches.add(it.value) }
+            Regex("""<script[^>]+src=["'](/assets/[^"']+\.js)["']""").findAll(html).forEach {
+                it.groupValues.getOrNull(1)?.let { path -> jsMatches.add(path) }
+            }
+            Regex("""<link[^>]+href=["'](/assets/index[^"']+\.js)["']""").findAll(html).forEach {
+                it.groupValues.getOrNull(1)?.let { path -> jsMatches.add(path) }
+            }
+
+            var jwtFound: String? = findValidWebPlayJwt(html, now)
+            if (jwtFound == null) {
+                for (jsPath in jsMatches.take(10)) {
+                    val jsUrl = "https://music.apple.com$jsPath"
+                    val js = httpGetText(jsUrl, maxBytes = MAX_BUNDLE_BYTES) ?: continue
+                    jwtFound = findValidWebPlayJwt(js, now)
+                    if (jwtFound != null) break
+                }
+            }
+            val jwt = jwtFound ?: return null
             cachedToken = jwt
             tokenExpiresAtMs = parseJwtExpiryMs(jwt) ?: (now + 3_600_000L)
             return jwt
         }
+    }
+
+    /**
+     * Scans text for all JWTs (any JSON header key order: {"alg":...} or {"kid":...})
+     * and returns the Apple Music WebPlay developer token (header kid == "WebPlayKid",
+     * or fallback ES256 non-expired token). Prevents picking unrelated JWTs from the JS bundle.
+     */
+    private fun findValidWebPlayJwt(text: String, nowMs: Long): String? {
+        val jwtRegex = Regex("""eyJ[a-zA-Z0-9_-]{6,}\.eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{20,}""")
+        var fallbackEs256: String? = null
+        for (m in jwtRegex.findAll(text)) {
+            val candidate = m.value
+            val parts = candidate.split(".")
+            if (parts.size != 3) continue
+            val header = runCatching {
+                JSONObject(String(Base64.decode(parts[0], Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)))
+            }.getOrNull() ?: continue
+            val expMs = parseJwtExpiryMs(candidate)
+            if (expMs != null && expMs <= nowMs + 60_000L) continue
+            val kid = header.optString("kid")
+            if (kid == "WebPlayKid") {
+                return candidate
+            }
+            if (fallbackEs256 == null && header.optString("alg") == "ES256" && expMs != null) {
+                fallbackEs256 = candidate
+            }
+        }
+        return fallbackEs256
     }
 
     private fun parseJwtExpiryMs(jwt: String): Long? {
@@ -244,7 +325,7 @@ class AppleMusicArtworkProvider(context: Context) {
         }.getOrNull()
     }
 
-    private fun fetchCatalogJson(token: String, url: String): JSONObject? {
+    private fun fetchCatalogJson(token: String, url: String, allowRetry: Boolean = true): JSONObject? {
         if (!SolenneSecurityUtils.isSafeHttpsUrl(url, ALLOWED_APPLE_HOSTS)) return null
         val req = Request.Builder()
             .url(url)
@@ -253,10 +334,13 @@ class AppleMusicArtworkProvider(context: Context) {
             .header("Referer", "https://music.apple.com/")
             .header("Authorization", "Bearer $token")
             .build()
-        return runCatching {
+        var needsTokenRefresh = false
+        val result = runCatching {
             SolenneSecurityUtils.executeWithSafeRedirects(http, req, ALLOWED_APPLE_HOSTS, maxRedirects = 3)?.use { resp ->
                 if (resp.code == 401) {
                     cachedToken = null
+                    tokenExpiresAtMs = 0L
+                    needsTokenRefresh = true
                     return@use null
                 }
                 if (!resp.isSuccessful) return@use null
@@ -264,6 +348,11 @@ class AppleMusicArtworkProvider(context: Context) {
                 JSONObject(body)
             }
         }.getOrNull()
+        if (result == null && needsTokenRefresh && allowRetry) {
+            val fresh = getDeveloperToken() ?: return null
+            return fetchCatalogJson(fresh, url, allowRetry = false)
+        }
+        return result
     }
 
     private fun downloadHlsToMp4(masterUrl: String, outFile: File): Boolean {
@@ -364,9 +453,18 @@ class AppleMusicArtworkProvider(context: Context) {
             val height = Regex("""RESOLUTION=\d+x(\d+)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
             val codecs = Regex("CODECS=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1).orEmpty().lowercase(Locale.US)
             val isH264 = codecs.contains("avc1")
-            // Strongly prefer crisp H.264 <= 1080p for hardware decoder
+            val isHdr = line.contains("VIDEO-RANGE=PQ", ignoreCase = true) ||
+                line.contains("VIDEO-RANGE=HLG", ignoreCase = true) ||
+                codecs.contains("dvh1") || codecs.contains("dvhe")
+            // Strongly prefer SDR H.264 <= 1080p for universal Android hardware MediaPlayer playback
             val cappedHeight = if (height in 1..1080) height else if (height > 1080) 720 else 480
-            val rank = (if (isH264) 2000 else 0) + cappedHeight
+            val codecBonus = when {
+                isH264 && !isHdr -> 3000
+                isH264 -> 2000
+                !isHdr -> 1000
+                else -> 0
+            }
+            val rank = codecBonus + cappedHeight
             if (rank > bestRank) {
                 val resolved = resolveUrl(masterUrl, nextUrlLine)
                 if (resolved != null) {
@@ -397,7 +495,7 @@ class AppleMusicArtworkProvider(context: Context) {
         return resolved.takeIf { SolenneSecurityUtils.isSafeHttpsUrl(it, ALLOWED_APPLE_HOSTS) }
     }
 
-    private fun httpGetText(url: String): String? {
+    private fun httpGetText(url: String, maxBytes: Int = SolenneSecurityUtils.MAX_JSON_BYTES): String? {
         if (!SolenneSecurityUtils.isSafeHttpsUrl(url, ALLOWED_APPLE_HOSTS)) return null
         val req = Request.Builder()
             .url(url)
@@ -406,7 +504,7 @@ class AppleMusicArtworkProvider(context: Context) {
         return runCatching {
             SolenneSecurityUtils.executeWithSafeRedirects(http, req, ALLOWED_APPLE_HOSTS, maxRedirects = 3)?.use { resp ->
                 if (resp.isSuccessful) {
-                    SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
+                    SolenneSecurityUtils.readBoundedString(resp, maxBytes)
                 } else null
             }
         }.getOrNull()
@@ -449,9 +547,14 @@ class AppleMusicArtworkProvider(context: Context) {
 
     companion object {
         private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+        private const val MAX_BUNDLE_BYTES = 16 * 1024 * 1024
         private const val MAX_FILE_BYTES = 24L * 1024 * 1024
         private const val MAX_CACHE_BYTES = 48L * 1024 * 1024
         private const val MAX_HLS_SEGMENTS = 128
-        private val ALLOWED_APPLE_HOSTS = setOf("apple.com", "mzstatic.com")
+        private const val TAG = "SolenneAnimArt"
+        private val ALLOWED_APPLE_HOSTS = setOf(
+            "apple.com", "mzstatic.com", "aaplimg.com", "cdn-apple.com",
+            "akamaihd.net", "akamaized.net", "apple-cloudkit.com",
+        )
     }
 }

@@ -103,6 +103,7 @@ struct GuiState {
     pending_deck_confirm: Option<PendingDeckConfirmInfo>,
     pairing_code: Option<String>,
     pairing_qr_svg: Option<String>,
+    apk_download_qr_svg: Option<String>,
     pairing_ttl_secs: u64,
     sharing_paused: bool,
     settings: PcSettings,
@@ -130,6 +131,8 @@ struct RuntimeStatus {
 const STORE_PDP_URI: &str = "ms-windows-store://pdp/?productid=9NN7L4MWN5ZV";
 const RELEASE_DOWNLOAD_PREFIX: &str =
     "https://github.com/omkarnub/Solenne/releases/download/";
+const APK_DOWNLOAD_URL: &str = "https://github.com/omkarnub/Solenne/releases/latest";
+static APK_DOWNLOAD_QR_SVG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 const MAX_UPDATE_BYTES: u64 = 300 * 1024 * 1024;
 const MAX_UPDATE_REDIRECTS: usize = 5;
 const MAX_CUSTOM_FACES: usize = 64;
@@ -222,6 +225,16 @@ pub(crate) fn build_deck_sync_msg(s: &PcSettings) -> ServerMessage {
         power_actions_enabled: s.deck_power_actions_enabled,
         confirm_power: s.deck_confirm_power,
     }
+}
+
+
+fn build_phone_settings_msg(s: &PcSettings) -> Option<ServerMessage> {
+    if !s.phone_dock.synced_from_pc {
+        return None;
+    }
+    Some(ServerMessage::PhoneSettingsSync {
+        settings: s.phone_dock.clone(),
+    })
 }
 
 fn build_clock_weather_msg(s: &PcSettings, w: &WeatherData) -> ServerMessage {
@@ -579,6 +592,24 @@ fn render_pair_qr_svg(host: &str, port: u16, qr_secret: &str, cert_fp: &str) -> 
     )
 }
 
+fn render_url_qr_svg(url: &str) -> Option<String> {
+    let qr = QrCode::new(url.as_bytes()).ok()?;
+    Some(
+        qr.render::<svg::Color>()
+            .min_dimensions(200, 200)
+            .quiet_zone(true)
+            .dark_color(svg::Color("#000000"))
+            .light_color(svg::Color("#FFFFFF"))
+            .build(),
+    )
+}
+
+fn get_apk_download_qr_svg() -> Option<String> {
+    APK_DOWNLOAD_QR_SVG
+        .get_or_init(|| render_url_qr_svg(APK_DOWNLOAD_URL))
+        .clone()
+}
+
 fn apply_window_theme(window: &WebviewWindow, theme_mode: &str, glass_tint: u8) {
     match theme_mode {
         "blurred_glass" | "glass" => {
@@ -864,6 +895,7 @@ async fn build_gui_state(
         pending_deck_confirm: pending_deck,
         pairing_code,
         pairing_qr_svg,
+        apk_download_qr_svg: get_apk_download_qr_svg(),
         pairing_ttl_secs,
         sharing_paused: paused,
         settings: cur_settings,
@@ -1429,6 +1461,277 @@ fn open_data_folder() {
     open_solenne_folder();
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct UninstallTargetInfo {
+    label: String,
+    path: String,
+    exists: bool,
+    size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UninstallPreview {
+    targets: Vec<UninstallTargetInfo>,
+    total_bytes: u64,
+    has_nsis_uninstaller: bool,
+    nsis_uninstaller_path: Option<String>,
+    is_dev_build: bool,
+    is_store_msix: bool,
+}
+
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total: u64 = 0;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            total = total.saturating_add(dir_size_bytes(&entry.path()));
+        }
+    }
+    total
+}
+
+fn collect_uninstall_data_dirs() -> Vec<(String, std::path::PathBuf)> {
+    let mut out = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
+        out.push(("Local AppData (Settings, Keys, Custom Faces & Fonts)".into(), local.join("Solenne")));
+        out.push(("WebView2 Cache & Local Storage".into(), local.join("com.solenne.pc")));
+    }
+    if let Some(roaming) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+        out.push(("Roaming AppData (Solenne)".into(), roaming.join("Solenne")));
+        out.push(("Roaming AppData (Tauri Config)".into(), roaming.join("com.solenne.pc")));
+    }
+    out
+}
+
+fn detect_nsis_uninstaller() -> (Option<std::path::PathBuf>, bool) {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return (None, false),
+    };
+    let lower = exe.to_string_lossy().to_ascii_lowercase();
+    let is_dev = lower.contains(r"\target\debug\") || lower.contains(r"\target\release\");
+    if is_dev {
+        return (None, true);
+    }
+    if let Some(dir) = exe.parent() {
+        let candidate = dir.join("uninstall.exe");
+        if candidate.is_file() {
+            return (Some(candidate), false);
+        }
+    }
+    (None, false)
+}
+
+#[tauri::command]
+async fn get_uninstall_preview(state: State<'_, AppState>) -> Result<UninstallPreview, String> {
+    let is_store_msix = state.runtime_status.is_store_msix;
+    tokio::task::spawn_blocking(move || {
+        let mut targets = Vec::new();
+        let mut total_bytes: u64 = 0;
+        for (label, path) in collect_uninstall_data_dirs() {
+            let exists = path.exists();
+            let size = if exists { dir_size_bytes(&path) } else { 0 };
+            total_bytes = total_bytes.saturating_add(size);
+            targets.push(UninstallTargetInfo {
+                label,
+                path: path.to_string_lossy().to_string(),
+                exists,
+                size_bytes: size,
+            });
+        }
+        let (nsis_path, is_dev_build) = detect_nsis_uninstaller();
+        UninstallPreview {
+            targets,
+            total_bytes,
+            has_nsis_uninstaller: nsis_path.is_some(),
+            nsis_uninstaller_path: nsis_path.map(|p| p.to_string_lossy().to_string()),
+            is_dev_build,
+            is_store_msix,
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed to inspect uninstall targets: {e}"))
+}
+
+fn ps_single_quote_escape(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+#[tauri::command]
+async fn run_uninstall_wizard(
+    remove_all_data: bool,
+    remove_firewall_rule: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let is_store_msix = state.runtime_status.is_store_msix;
+
+    // 1. Always remove Windows startup entry
+    let _ = set_windows_autostart(false);
+
+    let pid = std::process::id();
+    let (nsis_path, _is_dev) = detect_nsis_uninstaller();
+    let data_dirs = collect_uninstall_data_dirs();
+
+    // 2. Synchronously wipe all unlocked Solenne AppData & shortcuts right now in Rust
+    //    so settings, paired keys, custom faces, and fonts are guaranteed gone before exit.
+    if remove_all_data {
+        for (_, dir_path) in &data_dirs {
+            if dir_path.exists() {
+                let _ = std::fs::remove_dir_all(dir_path);
+            }
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+            let sm_lnk = roaming
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Solenne.lnk");
+            let sm_dir = roaming
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Solenne");
+            let _ = std::fs::remove_file(&sm_lnk);
+            let _ = std::fs::remove_dir_all(&sm_dir);
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) {
+            let _ = std::fs::remove_file(profile.join("Desktop").join("Solenne.lnk"));
+        }
+    }
+
+    // 3. Build detached self-deleting PowerShell cleanup script so locked WebView2/AppData files,
+    //    optional firewall removal, and the NSIS uninstaller execute cleanly right after Solenne exits.
+
+    let mut script = String::new();
+    script.push_str("$ErrorActionPreference = 'SilentlyContinue'\n");
+    script.push_str(&format!(
+        "try {{ Wait-Process -Id {pid} -Timeout 10 -ErrorAction SilentlyContinue }} catch {{}}\n"
+    ));
+    script.push_str("Start-Sleep -Milliseconds 350\n");
+
+    if remove_firewall_rule {
+        let netsh = ps_single_quote_escape(&resolve_system_binary("netsh.exe").to_string_lossy());
+        script.push_str(&format!(
+            r#"try {{ Start-Process -FilePath '{netsh}' -ArgumentList 'advfirewall','firewall','delete','rule','name="Solenne PC Companion"' -Verb RunAs -WindowStyle Hidden -ErrorAction SilentlyContinue }} catch {{}}"#
+        ));
+        script.push('\n');
+    }
+
+    // Stop any lingering WebView2 helper processes holding handles inside com.solenne.pc
+    script.push_str(
+        r#"try { Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*com.solenne.pc*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}"#,
+    );
+    script.push('\n');
+    script.push_str("Start-Sleep -Milliseconds 300\n");
+
+    // Run NSIS uninstaller silently if present (non-dev, non-MSIX install)
+    if !is_store_msix {
+        if let Some(uninst) = nsis_path {
+            let esc = ps_single_quote_escape(&uninst.to_string_lossy());
+            script.push_str(&format!(
+                "if (Test-Path -LiteralPath '{esc}') {{ Start-Process -FilePath '{esc}' -ArgumentList '/S' -Wait -ErrorAction SilentlyContinue }}\n"
+            ));
+        }
+    }
+
+    // Re-ensure HKCU Run key is removed
+    script.push_str(
+        "Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'Solenne' -ErrorAction SilentlyContinue\n",
+    );
+
+    if remove_all_data {
+        let mut path_literals: Vec<String> = Vec::new();
+        for (_, p) in &data_dirs {
+            path_literals.push(format!("  '{}'", ps_single_quote_escape(&p.to_string_lossy())));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+            let sm_lnk = roaming
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Solenne.lnk");
+            let sm_dir = roaming
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Solenne");
+            path_literals.push(format!("  '{}'", ps_single_quote_escape(&sm_lnk.to_string_lossy())));
+            path_literals.push(format!("  '{}'", ps_single_quote_escape(&sm_dir.to_string_lossy())));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) {
+            let desk_lnk = profile.join("Desktop").join("Solenne.lnk");
+            path_literals.push(format!("  '{}'", ps_single_quote_escape(&desk_lnk.to_string_lossy())));
+        }
+
+        script.push_str("$paths = @(\n");
+        script.push_str(&path_literals.join(",\n"));
+        script.push_str("\n)\n");
+        script.push_str("foreach ($attempt in 1..10) {\n");
+        script.push_str("  $remaining = $false\n");
+        script.push_str("  foreach ($p in $paths) {\n");
+        script.push_str("    if ($p -and (Test-Path -LiteralPath $p)) {\n");
+        script.push_str("      Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue\n");
+        script.push_str("      if (Test-Path -LiteralPath $p) { $remaining = $true }\n");
+        script.push_str("    }\n");
+        script.push_str("  }\n");
+        script.push_str("  if (-not $remaining) { break }\n");
+        script.push_str("  Start-Sleep -Milliseconds 450\n");
+        script.push_str("}\n");
+    }
+
+    script.push_str("Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\n\n");
+    let script_path = std::env::temp_dir().join(format!("solenne_uninstall_{pid}.ps1"));
+    std::fs::write(&script_path, script)
+        .map_err(|e| format!("Failed to prepare uninstall script: {e}"))?;
+
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        std::process::Command::new(pc_settings::resolve_powershell_binary())
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                &script_path.to_string_lossy(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+            .map_err(|e| format!("Failed to launch uninstall cleanup worker: {e}"))?;
+    }
+
+    EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+    let app_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if let Some(w) = app_exit.get_webview_window("main") {
+            let _ = w.destroy();
+        }
+        app_exit.exit(0);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        std::process::exit(0);
+    });
+
+    Ok(())
+}
+
+
 #[tauri::command]
 async fn export_settings_json(state: State<'_, AppState>) -> Result<String, String> {
     let cur = state.settings.read().map(|g| g.clone()).unwrap_or_default();
@@ -1704,13 +2007,18 @@ async fn update_pc_settings(
         let deck_msg = build_deck_sync_msg(&next);
         let cur_w = state.weather.read().map(|g| g.clone()).unwrap_or_default();
         let cw_msg = build_clock_weather_msg(&next, &cur_w);
+        let ps_msg = build_phone_settings_msg(&next);
         {
             let mut snap = state.snapshot.write().await;
             snap.deck_sync = Some(deck_msg.clone());
             snap.clock_weather = Some(cw_msg.clone());
+            snap.phone_settings = ps_msg.clone();
         }
         let _ = state.broadcast_tx.send(deck_msg);
         let _ = state.broadcast_tx.send(cw_msg);
+        if let Some(ps) = ps_msg {
+            let _ = state.broadcast_tx.send(ps);
+        }
     }
 
     if theme_changed {
@@ -3927,6 +4235,24 @@ fn main() {
                                 }
                                 notify_deck();
                             }
+                            PhoneDeckCommand::UpdatePhoneSettings(mut next_phone) => {
+                                next_phone.synced_from_pc = true;
+                                let updated_msg = if let Ok(mut g) = set_deck.write() {
+                                    if g.phone_dock != next_phone {
+                                        g.phone_dock = next_phone;
+                                        g.save();
+                                        Some(build_phone_settings_msg(&g))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if let Some(ps_msg) = updated_msg {
+                                    snap_deck.write().await.phone_settings = ps_msg;
+                                    notify_deck();
+                                }
+                            }
                         }
                     }
                 });
@@ -4302,6 +4628,7 @@ fn main() {
                             let cur = set_inner.read().map(|g| g.clone()).unwrap_or_default();
                             if has_now {
                                 pause_inner.store(false, Ordering::Relaxed);
+                                let _ = media_inner.try_send(MediaCommand::RefreshFilter);
                                 push_log(&logs_inner, "info", "Phone connected");
                                 if cur.notify_connected {
                                     let _ = app_inner.emit("solenne://toast", "Phone connected");
@@ -4397,6 +4724,8 @@ fn main() {
             complete_setup_wizard,
             reset_setup_wizard,
             open_data_folder,
+            get_uninstall_preview,
+            run_uninstall_wizard,
             export_settings_json,
             import_settings_json,
             reset_settings_defaults,

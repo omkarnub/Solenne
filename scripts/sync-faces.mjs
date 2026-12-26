@@ -18,8 +18,32 @@ const PC_FILES = ["index.html"];
 const ANDROID_FILES = ["viewer.html"];
 const ANDROID_SKIP_JS = new Set(["app.js", "presets.js"]);
 
+function sha256Buf(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
 function sha256(filePath) {
-  return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+  return sha256Buf(fs.readFileSync(filePath));
+}
+
+function getSourceBytes(target, rel, srcPath) {
+  const raw = fs.readFileSync(srcPath);
+  if (target === "android" && rel === "presets/default_presets.json") {
+    try {
+      const parsed = JSON.parse(raw.toString("utf8"));
+      if (Array.isArray(parsed)) {
+        const slim = parsed.map((item) => {
+          if (!item || typeof item !== "object") return item;
+          const copy = { ...item };
+          delete copy.thumbnailDataUrl;
+          delete copy.thumbnailLandscapeDataUrl;
+          return copy;
+        });
+        return Buffer.from(JSON.stringify(slim), "utf8");
+      }
+    } catch (_) {}
+  }
+  return raw;
 }
 
 function listFiles(dir, base = dir) {
@@ -46,7 +70,7 @@ function listFiles(dir, base = dir) {
 function buildManifest(target) {
   const entries = [];
   for (const dir of SHARED_DIRS) {
-    if (target === "android" && dir === "presets") continue;
+    // Include presets for Android too (syncOrCheck strips heavy thumbnails to keep APK slim)
     const srcDir = path.join(CORE, dir);
     for (const rel of listFiles(srcDir)) {
       if (target === "android" && dir === "js" && ANDROID_SKIP_JS.has(rel)) continue;
@@ -75,11 +99,12 @@ function syncOrCheck(target, outRoot) {
       console.warn(`[sync-faces] Skipping symlink source: ${src}`);
       continue;
     }
+    const srcBytes = getSourceBytes(target, rel, src);
     if (fs.existsSync(dst) && fs.lstatSync(dst).isSymbolicLink()) {
       diffs.push({ kind: "symlink", rel });
       if (!checkOnly) {
         fs.unlinkSync(dst);
-        fs.copyFileSync(src, dst);
+        fs.writeFileSync(dst, srcBytes);
       }
       continue;
     }
@@ -87,21 +112,20 @@ function syncOrCheck(target, outRoot) {
       diffs.push({ kind: "missing", rel });
       if (!checkOnly) {
         fs.mkdirSync(path.dirname(dst), { recursive: true });
-        fs.copyFileSync(src, dst);
+        fs.writeFileSync(dst, srcBytes);
       }
       continue;
     }
-    if (sha256(src) !== sha256(dst)) {
+    if (sha256Buf(srcBytes) !== sha256(dst)) {
       diffs.push({ kind: "modified", rel });
       if (!checkOnly) {
-        fs.copyFileSync(src, dst);
+        fs.writeFileSync(dst, srcBytes);
       }
     }
   }
 
   // Remove stale extra files in managed dirs
   for (const dir of [...SHARED_DIRS]) {
-    if (target === "android" && dir === "presets") continue;
     const dstDir = path.join(outRoot, dir);
     for (const rel of listFiles(dstDir)) {
       const fullRel = `${dir}/${rel}`;

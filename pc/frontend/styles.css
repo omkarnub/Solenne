@@ -3286,3 +3286,257 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* =========================================================
+   MINIMAL MONOCHROME PAIRING & ACTION APPROVAL OVERLAY
+   ========================================================= */
+.solenne-approval-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+[data-theme="creamy_white"] .solenne-approval-backdrop {
+  background: rgba(28, 25, 20, 0.28);
+}
+
+.solenne-approval-stack {
+  width: 100%;
+  max-width: 316px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.solenne-approval-card {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 24px 22px 20px;
+  color: var(--text-primary);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.34);
+  animation: solennePopIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.solenne-approval-eyebrow {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.solenne-approval-title {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-size: 26px;
+  font-weight: 400;
+  letter-spacing: 0.025em;
+  line-height: 1.12;
+  color: var(--text-primary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.solenne-approval-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.solenne-approval-sas {
+  width: 100%;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  text-align: center;
+  color: var(--text-primary);
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 13px 12px;
+  margin: 4px 0 12px;
+  user-select: all;
+  font-variant-numeric: tabular-nums;
+}
+
+.solenne-approval-actions {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.solenne-approval-actions .primary-btn,
+.solenne-approval-actions .secondary-btn {
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+}
+
+/* =========================================================
+   REMOTE PHONE DOCK SETTINGS — Claude Editorial Monochrome
+   ========================================================= */
+.pd-card .card-head {
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.pd-head-left {
+  min-width: 0;
+  flex: 1;
+}
+
+.pd-seg-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--surface-recessed, #222222);
+  border: 1px solid var(--border-subtle, #333333);
+  margin-bottom: 14px;
+}
+
+.pd-seg-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary, #a8a5a0);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.pd-seg-tab:hover {
+  color: var(--text-primary, #f2f0ec);
+}
+
+.pd-seg-tab.active {
+  background: var(--surface, #2e2e2e);
+  color: var(--text-primary, #f2f0ec);
+  border-color: var(--border, #3c3c3c);
+}
+
+.pd-panel {
+  display: none;
+  border: 1px solid var(--border-subtle, #333333);
+  border-radius: 10px;
+  background: var(--surface-recessed, #222222);
+  overflow: hidden;
+}
+
+.pd-panel.active {
+  display: block;
+}
+
+.pd-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 12px 14px;
+  transition: background 140ms ease;
+}
+
+.pd-row:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.035));
+}
+
+.pd-row + .pd-row {
+  border-top: 1px solid var(--border-subtle, #333333);
+}
+
+.pd-row-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle, #333333);
+  background: var(--surface, #2e2e2e);
+  color: var(--text-secondary, #a8a5a0);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color 140ms ease, border-color 140ms ease;
+}
+
+.pd-row:hover .pd-row-icon {
+  color: var(--text-primary, #f2f0ec);
+  border-color: var(--border, #3c3c3c);
+}
+
+.pd-row-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.pd-row .glass-select {
+  flex-shrink: 0;
+  min-width: 158px;
+}
+
+.pd-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+  min-width: 196px;
+}
+
+.pd-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 132px;
+  height: 4px;
+  border-radius: 3px;
+  background: var(--border, #3c3c3c);
+  outline: none;
+  cursor: pointer;
+}
+
+.pd-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--text-primary, #f2f0ec);
+  border: 1px solid var(--surface, #262626);
+  cursor: pointer;
+  transition: transform 110ms ease;
+}
+
+.pd-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.pd-slider-val {
+  min-width: 54px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-secondary, #a8a5a0);
+  font-variant-numeric: tabular-nums;
+}

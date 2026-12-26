@@ -111,47 +111,71 @@ fn mk_btn(
 }
 
 pub fn default_deck_profiles() -> Vec<DeckProfile> {
+    let mut empty_trash_btn = mk_btn("btn-g2-trash", "Empty Trash", "trash", "2x1", "empty_trash", "", (6, 1));
+    empty_trash_btn.hold_to_confirm = true;
+
     vec![
         DeckProfile {
             id: "prof-general".into(),
             name: "General".into(),
-            pages: vec![DeckPage {
-                id: "page-general-1".into(),
-                name: "Page 1".into(),
-                grid_cols: 8,
-                buttons: vec![
-                    mk_btn("w-bright", "Brightness", "sun", "4x1", "widget_brightness", "", (0, 0)),
-                    mk_btn("w-vol", "Master Volume", "vol", "4x1", "widget_volume", "", (4, 0)),
-                    mk_btn("btn-g1", "Displays", "monitor", "2x1", "display_mode", "", (0, 1)),
-                    mk_btn("btn-g2", "Windows", "windows", "2x1", "open_windows", "", (2, 1)),
-                    mk_btn("btn-g3", "Clipboard", "clipboard", "2x1", "open_clipboard", "", (4, 1)),
-                    mk_btn("btn-g4", "Mic", "mic", "1x1", "mic_mute", "", (6, 1)),
-                    mk_btn("btn-g9", "Mute", "vol_mute", "1x1", "mute_audio", "", (7, 1)),
-                    mk_btn("btn-g5", "Desktop", "desktop", "2x1", "show_desktop", "", (0, 2)),
-                    mk_btn("btn-g6", "Snip", "camera", "2x1", "screen_snip", "", (2, 2)),
-                    mk_btn("btn-g7", "Night Light", "moon", "2x1", "night_light", "", (4, 2)),
-                    mk_btn("btn-g8", "Lock PC", "lock", "2x1", "lock", "", (6, 2)),
-                ],
-            }],
+            pages: vec![
+                DeckPage {
+                    id: "page-general-1".into(),
+                    name: "Essentials".into(),
+                    grid_cols: 8,
+                    buttons: vec![
+                        mk_btn("w-bright", "Brightness", "sun", "4x1", "widget_brightness", "", (0, 0)),
+                        mk_btn("w-vol", "Master Volume", "vol", "4x1", "widget_volume", "", (4, 0)),
+                        mk_btn("btn-g-prev", "Prev", "skip_prev", "1x1", "media_prev", "", (0, 1)),
+                        mk_btn("btn-g-play", "Play", "play", "2x1", "media_play_pause", "", (1, 1)),
+                        mk_btn("btn-g-next", "Next", "skip_next", "1x1", "media_next", "", (3, 1)),
+                        mk_btn("btn-g-audio", "Audio Out", "headphones", "2x1", "audio_cycle", "", (4, 1)),
+                        mk_btn("btn-g-mic", "Mic", "mic", "1x1", "mic_mute", "", (6, 1)),
+                        mk_btn("btn-g-mute", "Mute", "vol_mute", "1x1", "mute_audio", "", (7, 1)),
+                        mk_btn("btn-g-win", "Windows", "windows", "2x1", "open_windows", "", (0, 2)),
+                        mk_btn("btn-g-clip", "Clipboard", "clipboard", "2x1", "open_clipboard", "", (2, 2)),
+                        mk_btn("btn-g-snip", "Snip", "camera", "2x1", "screen_snip", "", (4, 2)),
+                        mk_btn("btn-g-lock", "Lock PC", "lock", "2x1", "lock", "", (6, 2)),
+                    ],
+                },
+                DeckPage {
+                    id: "page-general-2".into(),
+                    name: "System".into(),
+                    grid_cols: 8,
+                    buttons: vec![
+                        mk_btn("btn-g2-disp", "Displays", "monitor", "2x1", "display_mode", "", (0, 0)),
+                        mk_btn("btn-g2-night", "Night Light", "moon", "2x1", "night_light", "", (2, 0)),
+                        mk_btn("btn-g2-dnd", "DND", "bell_off", "2x1", "dnd_toggle", "", (4, 0)),
+                        mk_btn("btn-g2-desk", "Desktop", "desktop", "2x1", "show_desktop", "", (6, 0)),
+                        mk_btn("btn-g2-exp", "Explorer", "folder", "2x1", "file_explorer", "", (0, 1)),
+                        mk_btn("btn-g2-term", "Terminal", "terminal", "2x1", "terminal", "", (2, 1)),
+                        mk_btn("btn-g2-task", "Task Mgr", "activity", "2x1", "task_manager", "", (4, 1)),
+                        empty_trash_btn,
+                        mk_btn("btn-g2-saver", "Battery Saver", "battery_saver", "4x1", "power_saver", "", (0, 2)),
+                        mk_btn("btn-g2-perf", "High Perf", "battery_perf", "4x1", "power_performance", "", (4, 2)),
+                    ],
+                },
+            ],
         },
         DeckProfile {
             id: "prof-study".into(),
             name: "Study".into(),
             pages: vec![DeckPage {
                 id: "page-study-1".into(),
-                name: "Page 1".into(),
+                name: "Focus".into(),
                 grid_cols: 8,
                 buttons: vec![
                     mk_btn("w-s-bright", "Brightness", "sun", "4x1", "widget_brightness", "", (0, 0)),
                     mk_btn("w-s-vol", "Master Volume", "vol", "4x1", "widget_volume", "", (4, 0)),
-                    mk_btn("btn-s1", "Mic", "mic", "1x1", "mic_mute", "", (0, 1)),
-                    mk_btn("btn-s2", "DND", "bell_off", "1x1", "dnd_toggle", "", (1, 1)),
-                    mk_btn("btn-s8", "Play", "play", "2x1", "media_play_pause", "", (2, 1)),
-                    mk_btn("btn-s3", "GitHub", "globe", "4x1", "open_website", "https://github.com", (4, 1)),
-                    mk_btn("btn-s4", "Terminal", "terminal", "2x1", "terminal", "", (0, 2)),
-                    mk_btn("btn-s5", "Explorer", "folder", "2x1", "file_explorer", "", (2, 2)),
-                    mk_btn("btn-s6", "Snip", "camera", "2x1", "screen_snip", "", (4, 2)),
-                    mk_btn("btn-s7", "Battery", "battery_saver", "2x1", "power_saver", "", (6, 2)),
+                    mk_btn("btn-s-dnd", "DND", "bell_off", "2x1", "dnd_toggle", "", (0, 1)),
+                    mk_btn("btn-s-night", "Night Light", "moon", "2x1", "night_light", "", (2, 1)),
+                    mk_btn("btn-s-play", "Play", "play", "2x1", "media_play_pause", "", (4, 1)),
+                    mk_btn("btn-s-mic", "Mic", "mic", "1x1", "mic_mute", "", (6, 1)),
+                    mk_btn("btn-s-mute", "Mute", "vol_mute", "1x1", "mute_audio", "", (7, 1)),
+                    mk_btn("btn-s-term", "Terminal", "terminal", "2x1", "terminal", "", (0, 2)),
+                    mk_btn("btn-s-exp", "Explorer", "folder", "2x1", "file_explorer", "", (2, 2)),
+                    mk_btn("btn-s-clip", "Clipboard", "clipboard", "2x1", "open_clipboard", "", (4, 2)),
+                    mk_btn("btn-s-snip", "Snip", "camera", "2x1", "screen_snip", "", (6, 2)),
                 ],
             }],
         },
@@ -160,24 +184,270 @@ pub fn default_deck_profiles() -> Vec<DeckProfile> {
             name: "Gaming".into(),
             pages: vec![DeckPage {
                 id: "page-gaming-1".into(),
-                name: "Page 1".into(),
+                name: "Controls".into(),
                 grid_cols: 8,
                 buttons: vec![
                     mk_btn("w-gm-vol", "Volume", "vol", "2x3", "widget_volume", "", (6, 0)),
-                    mk_btn("btn-gm1", "Mic Mute", "mic", "2x1", "mic_mute", "", (0, 0)),
-                    mk_btn("btn-gm2", "High Perf", "battery_perf", "2x1", "power_performance", "", (2, 0)),
-                    mk_btn("btn-gm3", "Audio Out", "headphones", "2x1", "audio_cycle", "", (4, 0)),
-                    mk_btn("btn-gm9", "Prev", "skip_prev", "1x1", "media_prev", "", (0, 1)),
-                    mk_btn("btn-gm4", "Play", "play", "2x1", "media_play_pause", "", (1, 1)),
-                    mk_btn("btn-gm5", "Next", "skip_next", "1x1", "media_next", "", (3, 1)),
-                    mk_btn("btn-gm10", "Mute", "vol_mute", "2x1", "mute_audio", "", (4, 1)),
-                    mk_btn("btn-gm6", "DND", "bell_off", "2x1", "dnd_toggle", "", (0, 2)),
-                    mk_btn("btn-gm7", "Snip", "camera", "2x1", "screen_snip", "", (2, 2)),
-                    mk_btn("btn-gm8", "Task Mgr", "activity", "2x1", "task_manager", "", (4, 2)),
+                    mk_btn("btn-gm-perf", "High Perf", "battery_perf", "2x1", "power_performance", "", (0, 0)),
+                    mk_btn("btn-gm-audio", "Audio Out", "headphones", "2x1", "audio_cycle", "", (2, 0)),
+                    mk_btn("btn-gm-mic", "Mic Mute", "mic", "2x1", "mic_mute", "", (4, 0)),
+                    mk_btn("btn-gm-prev", "Prev", "skip_prev", "1x1", "media_prev", "", (0, 1)),
+                    mk_btn("btn-gm-play", "Play", "play", "2x1", "media_play_pause", "", (1, 1)),
+                    mk_btn("btn-gm-next", "Next", "skip_next", "1x1", "media_next", "", (3, 1)),
+                    mk_btn("btn-gm-mute", "Mute", "vol_mute", "2x1", "mute_audio", "", (4, 1)),
+                    mk_btn("btn-gm-dnd", "DND", "bell_off", "2x1", "dnd_toggle", "", (0, 2)),
+                    mk_btn("btn-gm-snip", "Snip", "camera", "2x1", "screen_snip", "", (2, 2)),
+                    mk_btn("btn-gm-task", "Task Mgr", "activity", "2x1", "task_manager", "", (4, 2)),
                 ],
             }],
         },
     ]
+}
+
+
+fn default_layout_mode() -> u8 { 1 }
+fn default_cinema_anim_mode() -> String { "studio".to_string() }
+fn default_mv_anim_mode() -> String { "flow".to_string() }
+fn default_cover_style() -> String { "canvas".to_string() }
+fn default_art_size_scale() -> f32 { 1.0 }
+fn default_art_corner_dp() -> u16 { 22 }
+fn default_bg_dim_alpha() -> f32 { 0.72 }
+fn default_standby_clock_size_sp() -> u16 { 24 }
+fn default_lyrics_size_sp() -> u16 { 22 }
+fn default_lyrics_spacing_dp() -> u16 { 16 }
+fn default_standard_lyrics_weight() -> u16 { 700 }
+fn default_lyrics_alignment() -> String { "center".to_string() }
+fn default_lyrics_anim_mode() -> String { "smooth".to_string() }
+fn default_lyrics_romanized() -> String { "off".to_string() }
+fn default_standard_lyrics_font() -> String { "inter".to_string() }
+fn default_lyrics_font_mode() -> String { "random".to_string() }
+fn default_lyrics_color_mode() -> String { "dynamic".to_string() }
+fn default_dock_bg_dim_pct() -> u16 { 30 }
+fn default_night_clock_delay_sec() -> u16 { 12 }
+fn default_dock_idle_timeout_sec() -> u16 { 60 }
+fn default_home_theme_mode() -> String { "dark".to_string() }
+fn default_keep_screen_on() -> String { "always".to_string() }
+fn default_dock_screen() -> String { "last".to_string() }
+fn default_double_tap_seek_sec() -> u16 { 10 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PhoneDockSettings {
+    #[serde(default)]
+    pub synced_from_pc: bool,
+
+    // Now Playing Display (Music Tab)
+    #[serde(default = "default_layout_mode")]
+    pub layout_mode: u8,
+    #[serde(default = "default_cover_style")]
+    pub cover_style: String,
+    #[serde(default = "default_cinema_anim_mode")]
+    pub cinema_anim_mode: String,
+    #[serde(default = "default_mv_anim_mode")]
+    pub mv_anim_mode: String,
+    #[serde(default = "default_art_size_scale")]
+    pub art_size_scale: f32,
+    #[serde(default = "default_art_corner_dp")]
+    pub art_corner_dp: u16,
+    #[serde(default = "default_bg_dim_alpha")]
+    pub bg_dim_alpha: f32,
+    #[serde(default = "default_standby_clock_size_sp")]
+    pub standby_clock_size_sp: u16,
+    #[serde(default)]
+    pub auto_poster_delay_sec: u16,
+    #[serde(default = "default_true")]
+    pub animated_art_enabled: bool,
+    #[serde(default = "default_true")]
+    pub high_res_art_enabled: bool,
+    #[serde(default = "default_true")]
+    pub use_blurred_bg: bool,
+    #[serde(default = "default_true")]
+    pub dynamic_accent_enabled: bool,
+    #[serde(default = "default_true")]
+    pub audio_visualizer_enabled: bool,
+    #[serde(default = "default_true")]
+    pub show_source_label: bool,
+    #[serde(default = "default_true")]
+    pub show_shuffle_repeat: bool,
+    #[serde(default)]
+    pub show_remaining_time: bool,
+    #[serde(default)]
+    pub lite_visuals_enabled: bool,
+    #[serde(default)]
+    pub dock_show_clock: bool,
+    #[serde(default = "default_true")]
+    pub standby_clock_enabled: bool,
+    #[serde(default = "default_true")]
+    pub poster_mode_enabled: bool,
+    #[serde(default)]
+    pub pause_when_muted_enabled: bool,
+    #[serde(default = "default_true")]
+    pub soft_volume_fade_enabled: bool,
+
+    // Lyrics Display (Music Tab)
+    #[serde(default = "default_lyrics_size_sp")]
+    pub lyrics_size_sp: u16,
+    #[serde(default = "default_lyrics_spacing_dp")]
+    pub lyrics_spacing_dp: u16,
+    #[serde(default)]
+    pub lyrics_offset_ms: i32,
+    #[serde(default = "default_standard_lyrics_weight")]
+    pub standard_lyrics_weight: u16,
+    #[serde(default = "default_lyrics_alignment")]
+    pub lyrics_alignment: String,
+    #[serde(default = "default_lyrics_anim_mode")]
+    pub lyrics_anim_mode: String,
+    #[serde(default = "default_lyrics_romanized")]
+    pub lyrics_romanized_mode: String,
+    #[serde(default = "default_standard_lyrics_font")]
+    pub standard_lyrics_font: String,
+    #[serde(default = "default_lyrics_font_mode")]
+    pub lyrics_font_mode: String,
+    #[serde(default = "default_lyrics_color_mode")]
+    pub lyrics_color_mode: String,
+    #[serde(default = "default_true")]
+    pub lyrics_word_sync: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_focus_spotlight: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_blur_inactive: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_line_scale: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_beat_jump_enabled: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_gap_dots: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_tap_to_seek: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_canvas_bg_enabled: bool,
+    #[serde(default)]
+    pub lyrics_hide_played: bool,
+    #[serde(default)]
+    pub lyrics_hide_unplayed: bool,
+
+    // Clock & StandBy (Faces Tab)
+    #[serde(default = "default_dock_bg_dim_pct")]
+    pub dock_bg_dim_pct: u16,
+    #[serde(default)]
+    pub face_auto_cycle_min: u16,
+    #[serde(default = "default_night_clock_delay_sec")]
+    pub night_clock_delay_sec: u16,
+    #[serde(default = "default_dock_idle_timeout_sec")]
+    pub dock_idle_timeout_sec: u16,
+    #[serde(default)]
+    pub clock_24h: bool,
+    #[serde(default = "default_true")]
+    pub face_now_playing_line_enabled: bool,
+    #[serde(default = "default_true")]
+    pub dock_mode_enabled: bool,
+    #[serde(default = "default_true")]
+    pub dock_dim_on_pc_lock: bool,
+    #[serde(default = "default_true")]
+    pub night_clock_mode_enabled: bool,
+    #[serde(default = "default_true")]
+    pub oled_burn_in_protection: bool,
+    #[serde(default = "default_true")]
+    pub auto_switch_to_music_on_play: bool,
+
+    // Dock Behavior & Controls (Devices Tab)
+    #[serde(default = "default_home_theme_mode")]
+    pub home_theme_mode: String,
+    #[serde(default = "default_dock_screen")]
+    pub default_dock_screen: String,
+    #[serde(default = "default_keep_screen_on")]
+    pub keep_screen_on_mode: String,
+    #[serde(default = "default_double_tap_seek_sec")]
+    pub double_tap_seek_sec: u16,
+    #[serde(default = "default_true")]
+    pub auto_start_on_pc_connect: bool,
+    #[serde(default)]
+    pub auto_start_on_charge: bool,
+    #[serde(default = "default_true")]
+    pub haptics_enabled: bool,
+    #[serde(default = "default_true")]
+    pub artwork_gestures_enabled: bool,
+    #[serde(default = "default_true")]
+    pub edge_volume_gesture_enabled: bool,
+    #[serde(default = "default_true")]
+    pub edge_brightness_gesture_enabled: bool,
+    #[serde(default = "default_true")]
+    pub double_tap_seek_enabled: bool,
+    #[serde(default = "default_true")]
+    pub hw_volume_keys_enabled: bool,
+}
+
+impl Default for PhoneDockSettings {
+    fn default() -> Self {
+        Self {
+            synced_from_pc: false,
+            layout_mode: default_layout_mode(),
+            cover_style: default_cover_style(),
+            cinema_anim_mode: default_cinema_anim_mode(),
+            mv_anim_mode: default_mv_anim_mode(),
+            art_size_scale: default_art_size_scale(),
+            art_corner_dp: default_art_corner_dp(),
+            bg_dim_alpha: default_bg_dim_alpha(),
+            standby_clock_size_sp: default_standby_clock_size_sp(),
+            auto_poster_delay_sec: 0,
+            animated_art_enabled: true,
+            high_res_art_enabled: true,
+            use_blurred_bg: true,
+            dynamic_accent_enabled: true,
+            audio_visualizer_enabled: true,
+            show_source_label: true,
+            show_shuffle_repeat: true,
+            show_remaining_time: false,
+            lite_visuals_enabled: false,
+            dock_show_clock: false,
+            standby_clock_enabled: true,
+            poster_mode_enabled: true,
+            pause_when_muted_enabled: false,
+            soft_volume_fade_enabled: true,
+            lyrics_size_sp: default_lyrics_size_sp(),
+            lyrics_spacing_dp: default_lyrics_spacing_dp(),
+            lyrics_offset_ms: 0,
+            standard_lyrics_weight: default_standard_lyrics_weight(),
+            lyrics_alignment: default_lyrics_alignment(),
+            lyrics_anim_mode: default_lyrics_anim_mode(),
+            lyrics_romanized_mode: default_lyrics_romanized(),
+            standard_lyrics_font: default_standard_lyrics_font(),
+            lyrics_font_mode: default_lyrics_font_mode(),
+            lyrics_color_mode: default_lyrics_color_mode(),
+            lyrics_word_sync: true,
+            lyrics_focus_spotlight: true,
+            lyrics_blur_inactive: true,
+            lyrics_line_scale: true,
+            lyrics_beat_jump_enabled: true,
+            lyrics_gap_dots: true,
+            lyrics_tap_to_seek: true,
+            lyrics_canvas_bg_enabled: true,
+            lyrics_hide_played: false,
+            lyrics_hide_unplayed: false,
+            dock_bg_dim_pct: default_dock_bg_dim_pct(),
+            face_auto_cycle_min: 0,
+            night_clock_delay_sec: default_night_clock_delay_sec(),
+            dock_idle_timeout_sec: default_dock_idle_timeout_sec(),
+            clock_24h: false,
+            face_now_playing_line_enabled: true,
+            dock_mode_enabled: true,
+            dock_dim_on_pc_lock: true,
+            night_clock_mode_enabled: true,
+            oled_burn_in_protection: true,
+            auto_switch_to_music_on_play: true,
+            home_theme_mode: default_home_theme_mode(),
+            default_dock_screen: default_dock_screen(),
+            keep_screen_on_mode: default_keep_screen_on(),
+            double_tap_seek_sec: default_double_tap_seek_sec(),
+            auto_start_on_pc_connect: true,
+            auto_start_on_charge: false,
+            haptics_enabled: true,
+            artwork_gestures_enabled: true,
+            edge_volume_gesture_enabled: true,
+            edge_brightness_gesture_enabled: true,
+            double_tap_seek_enabled: true,
+            hw_volume_keys_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,6 +558,8 @@ pub struct PcSettings {
     pub clock_depth_threshold: u8,
     #[serde(default)]
     pub setup_completed: bool,
+    #[serde(default)]
+    pub phone_dock: PhoneDockSettings,
 }
 
 fn default_clock_opacity() -> u8 { 100 }
@@ -382,6 +654,7 @@ impl Default for PcSettings {
             clock_depth_effect: false,
             clock_depth_threshold: default_depth_threshold(),
             setup_completed: false,
+            phone_dock: PhoneDockSettings::default(),
         }
     }
 }
@@ -1190,8 +1463,9 @@ pub fn lock_windows_workstation() {
         extern "system" {
             fn LockWorkStation() -> i32;
         }
-        unsafe {
-            let _ = LockWorkStation();
+        let ok = unsafe { LockWorkStation() };
+        if ok == 0 {
+            let _ = crate::deck_controls::send_hotkey_combo("win+l");
         }
     }
 }

@@ -49,6 +49,7 @@ pub enum PhoneDeckCommand {
     SetProfile(String),
     SetAutoContextEnabled(bool),
     ResumeAutoContext,
+    UpdatePhoneSettings(crate::pc_settings::PhoneDockSettings),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -951,6 +952,15 @@ async fn handle_client(
                                     "auto_context_resume" => deck_cmd_tx
                                         .try_send(PhoneDeckCommand::ResumeAutoContext)
                                         .is_ok(),
+                                    "phone_settings_update" => value
+                                        .as_ref()
+                                        .and_then(|v| serde_json::from_value::<crate::pc_settings::PhoneDockSettings>(v.clone()).ok())
+                                        .map(|ps| {
+                                            deck_cmd_tx
+                                                .try_send(PhoneDeckCommand::UpdatePhoneSettings(ps))
+                                                .is_ok()
+                                        })
+                                        .unwrap_or(false),
                                     "display_mode" => {
                                         if !rate_limiter.allow_display_mode() {
                                             false
@@ -1017,20 +1027,11 @@ async fn handle_client(
                                         .unwrap_or(false)
                                     }
                                     "lock_pc" => {
-                                        let allowed = tokio::task::spawn_blocking(|| {
-                                            crate::pc_settings::PcSettings::load().deck_power_actions_enabled
+                                        tokio::task::spawn_blocking(|| {
+                                            crate::deck_controls::handle_deck_system_command("lock_pc")
                                         })
                                         .await
-                                        .unwrap_or(false);
-                                        if allowed {
-                                            tokio::task::spawn_blocking(|| {
-                                                crate::deck_controls::handle_deck_system_command("lock_pc")
-                                            })
-                                            .await
-                                            .unwrap_or(false)
-                                        } else {
-                                            false
-                                        }
+                                        .unwrap_or(false)
                                     }
                                     "window_focus" => match value.as_ref().and_then(|v| v.as_i64()) {
                                         Some(h) if system_telemetry::is_allowed_window_hwnd(h as isize) => {
@@ -1301,6 +1302,9 @@ where
     }
     if let Some(cw) = snap.clock_weather {
         send_ws_json(ws, &cw).await?;
+    }
+    if let Some(ps) = snap.phone_settings {
+        send_ws_json(ws, &ps).await?;
     }
     if let Some(st) = snap.system_stats {
         send_ws_json(ws, &st).await?;

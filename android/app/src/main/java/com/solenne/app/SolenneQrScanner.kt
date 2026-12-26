@@ -63,6 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 data class SolenneQrPayload(
     val host: String,
     val code: String,
+    val rawUri: String? = null,
 )
 
 /**
@@ -79,8 +80,13 @@ fun parseSolenneQrPayload(raw: String): SolenneQrPayload? {
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
         val host = (uri.getQueryParameter("host") ?: uri.getQueryParameter("ip")).orEmpty().trim()
         val code = uri.getQueryParameter("code").orEmpty().filter { it.isDigit() }
+        val fp = uri.getQueryParameter("fp").orEmpty().trim()
+        val secret = uri.getQueryParameter("secret").orEmpty().trim()
+        if (host.isNotBlank() && fp.length == 64 && secret.length >= 16) {
+            return SolenneQrPayload(host = host, code = code, rawUri = trimmed)
+        }
         if (host.isNotBlank() && code.length == 6) {
-            return SolenneQrPayload(host = host, code = code)
+            return SolenneQrPayload(host = host, code = code, rawUri = null)
         }
         return null
     }

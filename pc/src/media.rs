@@ -65,6 +65,7 @@ pub struct MediaSnapshot {
     pub audio_mixer: Option<ServerMessage>,
     pub deck_sync: Option<ServerMessage>,
     pub clock_weather: Option<ServerMessage>,
+    pub phone_settings: Option<ServerMessage>,
     pub system_stats: Option<ServerMessage>,
     pub windows_list: Option<ServerMessage>,
     pub clipboard_sync: Option<ServerMessage>,

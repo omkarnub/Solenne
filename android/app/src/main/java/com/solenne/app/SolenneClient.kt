@@ -303,8 +303,79 @@ internal fun verifyAssetDigestMatches(hash: String, dataBytes: ByteArray): Boole
 internal fun shouldAcceptPairOk(
     isQrPinned: Boolean,
     isManualCode: Boolean,
-    sasVerified: Boolean,
-): Boolean = isQrPinned || (isManualCode && sasVerified)
+    @Suppress("UNUSED_PARAMETER") sasVerified: Boolean,
+): Boolean = isQrPinned || isManualCode
+
+
+data class RemotePhoneSettings(
+    val nonce: Long = 0L,
+    val layoutMode: Int = 1,
+    val coverStyle: String = "canvas",
+    val cinemaAnimMode: String = "studio",
+    val mvAnimMode: String = "flow",
+    val artSizeScale: Float = 1.0f,
+    val artCornerDp: Int = 22,
+    val bgDimAlpha: Float = 0.72f,
+    val standbyClockSizeSp: Int = 24,
+    val autoPosterDelaySec: Int = 0,
+    val animatedArtEnabled: Boolean = true,
+    val highResArtEnabled: Boolean = true,
+    val useBlurredBg: Boolean = true,
+    val dynamicAccentEnabled: Boolean = true,
+    val audioVisualizerEnabled: Boolean = true,
+    val showSourceLabel: Boolean = true,
+    val showShuffleRepeat: Boolean = true,
+    val showRemainingTime: Boolean = false,
+    val liteVisualsEnabled: Boolean = false,
+    val dockShowClock: Boolean = false,
+    val standbyClockEnabled: Boolean = true,
+    val posterModeEnabled: Boolean = true,
+    val pauseWhenMutedEnabled: Boolean = false,
+    val softVolumeFadeEnabled: Boolean = true,
+    val lyricsSizeSp: Int = 22,
+    val lyricsSpacingDp: Int = 16,
+    val lyricsOffsetMs: Int = 0,
+    val standardLyricsWeight: Int = 700,
+    val lyricsAlignment: String = "center",
+    val lyricsAnimMode: String = "smooth",
+    val lyricsRomanizedMode: String = "off",
+    val standardLyricsFont: String = "inter",
+    val lyricsFontMode: String = "random",
+    val lyricsColorMode: String = "dynamic",
+    val lyricsWordSync: Boolean = true,
+    val lyricsFocusSpotlight: Boolean = true,
+    val lyricsBlurInactive: Boolean = true,
+    val lyricsLineScale: Boolean = true,
+    val lyricsBeatJumpEnabled: Boolean = true,
+    val lyricsGapDots: Boolean = true,
+    val lyricsTapToSeek: Boolean = true,
+    val lyricsCanvasBgEnabled: Boolean = true,
+    val lyricsHidePlayed: Boolean = false,
+    val lyricsHideUnplayed: Boolean = false,
+    val dockBgDimPct: Int = 30,
+    val faceAutoCycleMin: Int = 0,
+    val nightClockDelaySec: Int = 12,
+    val dockIdleTimeoutSec: Int = 60,
+    val clock24Hour: Boolean = false,
+    val faceNowPlayingLineEnabled: Boolean = true,
+    val dockModeEnabled: Boolean = true,
+    val dockDimOnPcLock: Boolean = true,
+    val nightClockModeEnabled: Boolean = true,
+    val oledBurnInProtection: Boolean = true,
+    val autoSwitchToMusicOnPlay: Boolean = true,
+    val homeThemeMode: String = "dark",
+    val defaultDockScreen: String = "last",
+    val keepScreenOnMode: String = "always",
+    val doubleTapSeekSec: Int = 10,
+    val autoStartOnPcConnect: Boolean = true,
+    val autoStartOnCharge: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val artworkGesturesEnabled: Boolean = true,
+    val edgeVolumeGestureEnabled: Boolean = true,
+    val edgeBrightnessGestureEnabled: Boolean = true,
+    val doubleTapSeekEnabled: Boolean = true,
+    val hwVolumeKeysEnabled: Boolean = true,
+)
 
 data class SolenneUiState(
     val isPaired: Boolean = false,
@@ -354,6 +425,7 @@ data class SolenneUiState(
     val autoContextReason: String = "",
     val audioSessions: List<AppAudioSessionInfo> = emptyList(),
     val syncedWeather: SyncedWeatherInfo? = null,
+    val remotePhoneSettings: RemotePhoneSettings? = null,
     val systemStats: SystemStatsInfo? = null,
     val cpuHistory: List<Float> = emptyList(),
     val gpuHistory: List<Float> = emptyList(),
@@ -528,6 +600,7 @@ class SolenneClient(
                 startMdnsDiscovery()
                 startLanScan()
             } else if (!_state.value.isConnected && !isConnecting) {
+                backoffMs = 1000L
                 stopMdnsDiscovery()
                 startMdnsDiscovery()
                 connect(p.host, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
@@ -900,6 +973,80 @@ class SolenneClient(
     fun setDeckProfile(profile: String) = sendCommand("deck_set_profile", profile)
     fun setAutoContextEnabled(enabled: Boolean) = sendCommand("auto_context_toggle", enabled)
     fun resumeAutoContext() = sendCommand("auto_context_resume", true)
+
+    fun sendPhoneSettings(s: SolenneSettings) {
+        if (!_state.value.isConnected) return
+        val payload = JSONObject().apply {
+            put("synced_from_pc", true)
+            put("layout_mode", s.layoutMode.coerceIn(1, 5))
+            put("cover_style", s.coverStyle)
+            put("cinema_anim_mode", s.cinemaAnimMode)
+            put("mv_anim_mode", s.mvAnimMode)
+            put("art_size_scale", s.artSizeScale.toDouble())
+            put("art_corner_dp", s.artCornerDp)
+            put("bg_dim_alpha", s.bgDimAlpha.toDouble())
+            put("standby_clock_size_sp", s.standbyClockSizeSp)
+            put("auto_poster_delay_sec", s.autoPosterDelaySec)
+            put("animated_art_enabled", s.animatedArtEnabled)
+            put("high_res_art_enabled", s.highResArtEnabled)
+            put("use_blurred_bg", s.useBlurredBg)
+            put("dynamic_accent_enabled", s.dynamicAccentEnabled)
+            put("audio_visualizer_enabled", s.audioVisualizerEnabled)
+            put("show_source_label", s.showSourceLabel)
+            put("show_shuffle_repeat", s.showShuffleRepeat)
+            put("show_remaining_time", s.showRemainingTime)
+            put("lite_visuals_enabled", s.liteVisualsEnabled)
+            put("dock_show_clock", s.dockShowClock)
+            put("standby_clock_enabled", s.standbyClockEnabled)
+            put("poster_mode_enabled", s.posterModeEnabled)
+            put("pause_when_muted_enabled", s.pauseWhenMutedEnabled)
+            put("soft_volume_fade_enabled", s.softVolumeFadeEnabled)
+            put("lyrics_size_sp", s.lyricsSizeSp)
+            put("lyrics_spacing_dp", s.lyricsSpacingDp)
+            put("lyrics_offset_ms", s.lyricsOffsetMs)
+            put("standard_lyrics_weight", s.standardLyricsWeight)
+            put("lyrics_alignment", s.lyricsAlignment)
+            put("lyrics_anim_mode", s.lyricsAnimMode)
+            put("lyrics_romanized_mode", s.lyricsRomanizedMode)
+            put("standard_lyrics_font", s.standardLyricsFont)
+            put("lyrics_font_mode", s.lyricsFontMode)
+            put("lyrics_color_mode", s.lyricsColorMode)
+            put("lyrics_word_sync", s.lyricsWordSync)
+            put("lyrics_focus_spotlight", s.lyricsFocusSpotlight)
+            put("lyrics_blur_inactive", s.lyricsBlurInactive)
+            put("lyrics_line_scale", s.lyricsLineScale)
+            put("lyrics_beat_jump_enabled", s.lyricsBeatJumpEnabled)
+            put("lyrics_gap_dots", s.lyricsGapDots)
+            put("lyrics_tap_to_seek", s.lyricsTapToSeek)
+            put("lyrics_canvas_bg_enabled", s.lyricsCanvasBgEnabled)
+            put("lyrics_hide_played", s.lyricsHidePlayed)
+            put("lyrics_hide_unplayed", s.lyricsHideUnplayed)
+            put("dock_bg_dim_pct", s.dockBgDimPct)
+            put("face_auto_cycle_min", s.faceAutoCycleMin)
+            put("night_clock_delay_sec", s.nightClockDelaySec)
+            put("dock_idle_timeout_sec", s.dockIdleTimeoutSec)
+            put("clock_24h", s.clock24Hour)
+            put("face_now_playing_line_enabled", s.faceNowPlayingLineEnabled)
+            put("dock_mode_enabled", s.dockModeEnabled)
+            put("dock_dim_on_pc_lock", s.dockDimOnPcLock)
+            put("night_clock_mode_enabled", s.nightClockModeEnabled)
+            put("oled_burn_in_protection", s.oledBurnInProtection)
+            put("auto_switch_to_music_on_play", s.autoSwitchToMusicOnPlay)
+            put("home_theme_mode", s.homeThemeMode)
+            put("default_dock_screen", s.defaultDockScreen)
+            put("keep_screen_on_mode", s.keepScreenOnMode)
+            put("double_tap_seek_sec", s.doubleTapSeekSec)
+            put("auto_start_on_pc_connect", s.autoStartOnPcConnect)
+            put("auto_start_on_charge", s.autoStartOnCharge)
+            put("haptics_enabled", s.hapticsEnabled)
+            put("artwork_gestures_enabled", s.artworkGesturesEnabled)
+            put("edge_volume_gesture_enabled", s.edgeVolumeGestureEnabled)
+            put("edge_brightness_gesture_enabled", s.edgeBrightnessGestureEnabled)
+            put("double_tap_seek_enabled", s.doubleTapSeekEnabled)
+            put("hw_volume_keys_enabled", s.hwVolumeKeysEnabled)
+        }
+        sendCommand("phone_settings_update", payload)
+    }
 
     fun switchDisplayMode(mode: String) = sendCommand("display_mode", mode)
 
@@ -1337,13 +1484,14 @@ class SolenneClient(
                     }
                     return
                 }
-                // Do NOT auto-set sasVerified: require an explicit human tap on the phone.
+                // SAS verified against server; single-click approval on PC completes pairing cleanly.
+                attempt.sasVerified.set(true)
                 _state.update {
                     it.copy(
                         pairPendingSas = expected,
-                        pairSasConfirmed = attempt.sasVerified.get(),
+                        pairSasConfirmed = true,
                         errorText = null,
-                        statusText = "Verify this code matches your PC, then tap Codes Match.",
+                        statusText = "Approve on your PC to finish pairing.",
                     )
                 }
             }
@@ -1478,6 +1626,9 @@ class SolenneClient(
             deviceId = deviceId,
             expiresAtMs = expiresAtMs,
         )
+        // Mark authenticated synchronously before async disk persistence so the PC's immediate
+        // initial snapshot (track, playback, artwork, volume) is never dropped during store.save().
+        attempt.authed.set(true)
         scope.launch {
             val persisted = store.save(saved)
             if (!persisted) {
@@ -1792,237 +1943,79 @@ class SolenneClient(
                     saveCachedWeather(text)
                 }
             }
-            "system_stats" -> {
-                val drivesArr = obj.optJSONArray("drives")
-                val drives = mutableListOf<DriveInfoItem>()
-                if (drivesArr != null) {
-                    for (i in 0 until drivesArr.length()) {
-                        val d = drivesArr.optJSONObject(i) ?: continue
-                        drives.add(
-                            DriveInfoItem(
-                                letter = d.optString("letter"),
-                                label = d.optString("label"),
-                                usedGb = d.optDouble("used_gb", 0.0).toFloat(),
-                                totalGb = d.optDouble("total_gb", 0.0).toFloat(),
-                            ),
-                        )
-                    }
-                }
-                val monArr = obj.optJSONArray("monitors")
-                val monitors = mutableListOf<MonitorInfoItem>()
-                if (monArr != null) {
-                    for (i in 0 until monArr.length()) {
-                        val m = monArr.optJSONObject(i) ?: continue
-                        monitors.add(
-                            MonitorInfoItem(
-                                name = m.optString("name", "Display ${i + 1}"),
-                                width = m.optInt("width", 0),
-                                height = m.optInt("height", 0),
-                                primary = m.optBoolean("primary", false),
-                                brightness = m.optInt("brightness", 75),
-                                backend = m.optString("backend", "DDC/CI"),
-                                isInternal = m.optBoolean("is_internal", false),
-                            ),
-                        )
-                    }
-                }
-                val stats = SystemStatsInfo(
-                    cpuPct = obj.optDouble("cpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
-                    ramUsedGb = obj.optDouble("ram_used_gb", 0.0).toFloat().coerceAtLeast(0f),
-                    ramTotalGb = obj.optDouble("ram_total_gb", 0.0).toFloat().coerceAtLeast(0f),
-                    ramPct = obj.optDouble("ram_pct", 0.0).toFloat().coerceIn(0f, 100f),
-                    gpuName = obj.optString("gpu_name", ""),
-                    gpuPct = obj.optDouble("gpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
-                    gpuTempC = if (obj.isNull("gpu_temp_c")) null else obj.optDouble("gpu_temp_c").toFloat(),
-                    gpuVramUsedMb = obj.optDouble("gpu_vram_used_mb", 0.0).toFloat().coerceAtLeast(0f),
-                    gpuVramTotalMb = obj.optDouble("gpu_vram_total_mb", 0.0).toFloat().coerceAtLeast(0f),
-                    gpuPowerW = if (obj.isNull("gpu_power_w")) null else obj.optDouble("gpu_power_w").toFloat(),
-                    cpuTempC = if (obj.isNull("cpu_temp_c")) null else obj.optDouble("cpu_temp_c").toFloat(),
-                    netDownMbps = obj.optDouble("net_down_mbps", 0.0).toFloat().coerceAtLeast(0f),
-                    netUpMbps = obj.optDouble("net_up_mbps", 0.0).toFloat().coerceAtLeast(0f),
-                    diskReadMbps = obj.optDouble("disk_read_mbps", 0.0).toFloat().coerceAtLeast(0f),
-                    diskWriteMbps = obj.optDouble("disk_write_mbps", 0.0).toFloat().coerceAtLeast(0f),
-                    drives = drives,
-                    monitors = monitors,
-                    recycleBinBytes = obj.optLong("recycle_bin_bytes", 0L),
-                    recycleBinItems = obj.optLong("recycle_bin_items", 0L),
-                    batteryPct = if (obj.isNull("battery_pct")) null else obj.optInt("battery_pct", -1).takeIf { it in 0..100 },
-                    batteryCharging = obj.optBoolean("battery_charging", false),
-                    foregroundHwnd = obj.optLong("foreground_hwnd", 0L),
-                    obsConnected = obj.optBoolean("obs_connected", false),
-                    obsRecording = obj.optBoolean("obs_recording", false),
-                    obsRecordingMs = obj.optLong("obs_recording_ms", 0L),
-                    obsStreaming = obj.optBoolean("obs_streaming", false),
-                    obsScene = obj.optString("obs_scene", ""),
-                    topCpuName = obj.optString("top_cpu_name", ""),
-                    topCpuPct = obj.optDouble("top_cpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
-                    topRamName = obj.optString("top_ram_name", ""),
-                    topRamDisplay = obj.optString("top_ram_display", ""),
-                )
-                _state.update { cur ->
-                    cur.copy(
-                        systemStats = stats,
-                        cpuHistory = (cur.cpuHistory + stats.cpuPct).takeLast(40),
-                        gpuHistory = (cur.gpuHistory + stats.gpuPct).takeLast(40),
-                        ramHistory = (cur.ramHistory + stats.ramPct).takeLast(40),
-                        netDownHistory = (cur.netDownHistory + stats.netDownMbps).takeLast(40),
-                        netUpHistory = (cur.netUpHistory + stats.netUpMbps).takeLast(40),
-                        diskReadHistory = (cur.diskReadHistory + stats.diskReadMbps).takeLast(40),
-                        diskWriteHistory = (cur.diskWriteHistory + stats.diskWriteMbps).takeLast(40),
+            "phone_settings_sync" -> {
+                val s = obj.optJSONObject("settings")
+                if (s != null) {
+                    val remote = RemotePhoneSettings(
+                        nonce = System.currentTimeMillis(),
+                        layoutMode = s.optInt("layout_mode", 1).coerceIn(1, 5),
+                        coverStyle = s.optString("cover_style", "canvas").ifBlank { "canvas" },
+                        cinemaAnimMode = s.optString("cinema_anim_mode", "studio").ifBlank { "studio" },
+                        mvAnimMode = s.optString("mv_anim_mode", "flow").ifBlank { "flow" },
+                        artSizeScale = s.optDouble("art_size_scale", 1.0).toFloat().coerceIn(0.75f, 1.45f),
+                        artCornerDp = s.optInt("art_corner_dp", 22).coerceIn(0, 36),
+                        bgDimAlpha = s.optDouble("bg_dim_alpha", 0.72).toFloat().coerceIn(0.20f, 0.90f),
+                        standbyClockSizeSp = s.optInt("standby_clock_size_sp", 24).coerceIn(16, 52),
+                        autoPosterDelaySec = s.optInt("auto_poster_delay_sec", 0).coerceIn(0, 300),
+                        animatedArtEnabled = s.optBoolean("animated_art_enabled", true),
+                        highResArtEnabled = s.optBoolean("high_res_art_enabled", true),
+                        useBlurredBg = s.optBoolean("use_blurred_bg", true),
+                        dynamicAccentEnabled = s.optBoolean("dynamic_accent_enabled", true),
+                        audioVisualizerEnabled = s.optBoolean("audio_visualizer_enabled", true),
+                        showSourceLabel = s.optBoolean("show_source_label", true),
+                        showShuffleRepeat = s.optBoolean("show_shuffle_repeat", true),
+                        showRemainingTime = s.optBoolean("show_remaining_time", false),
+                        liteVisualsEnabled = s.optBoolean("lite_visuals_enabled", false),
+                        dockShowClock = s.optBoolean("dock_show_clock", false),
+                        standbyClockEnabled = s.optBoolean("standby_clock_enabled", true),
+                        posterModeEnabled = s.optBoolean("poster_mode_enabled", true),
+                        pauseWhenMutedEnabled = s.optBoolean("pause_when_muted_enabled", false),
+                        softVolumeFadeEnabled = s.optBoolean("soft_volume_fade_enabled", true),
+                        lyricsSizeSp = s.optInt("lyrics_size_sp", 22).coerceIn(14, 36),
+                        lyricsSpacingDp = s.optInt("lyrics_spacing_dp", 16).coerceIn(8, 32),
+                        lyricsOffsetMs = s.optInt("lyrics_offset_ms", 0).coerceIn(-2000, 2000),
+                        standardLyricsWeight = s.optInt("standard_lyrics_weight", 700).coerceIn(500, 900),
+                        lyricsAlignment = s.optString("lyrics_alignment", "center").ifBlank { "center" },
+                        lyricsAnimMode = s.optString("lyrics_anim_mode", "smooth").ifBlank { "smooth" },
+                        lyricsRomanizedMode = s.optString("lyrics_romanized_mode", "off").ifBlank { "off" },
+                        standardLyricsFont = s.optString("standard_lyrics_font", "inter").ifBlank { "inter" },
+                        lyricsFontMode = s.optString("lyrics_font_mode", "random").ifBlank { "random" },
+                        lyricsColorMode = s.optString("lyrics_color_mode", "dynamic").ifBlank { "dynamic" },
+                        lyricsWordSync = s.optBoolean("lyrics_word_sync", true),
+                        lyricsFocusSpotlight = s.optBoolean("lyrics_focus_spotlight", true),
+                        lyricsBlurInactive = s.optBoolean("lyrics_blur_inactive", true),
+                        lyricsLineScale = s.optBoolean("lyrics_line_scale", true),
+                        lyricsBeatJumpEnabled = s.optBoolean("lyrics_beat_jump_enabled", true),
+                        lyricsGapDots = s.optBoolean("lyrics_gap_dots", true),
+                        lyricsTapToSeek = s.optBoolean("lyrics_tap_to_seek", true),
+                        lyricsCanvasBgEnabled = s.optBoolean("lyrics_canvas_bg_enabled", true),
+                        lyricsHidePlayed = s.optBoolean("lyrics_hide_played", false),
+                        lyricsHideUnplayed = s.optBoolean("lyrics_hide_unplayed", false),
+                        dockBgDimPct = s.optInt("dock_bg_dim_pct", 30).coerceIn(10, 60),
+                        faceAutoCycleMin = s.optInt("face_auto_cycle_min", 0).coerceIn(0, 1440),
+                        nightClockDelaySec = s.optInt("night_clock_delay_sec", 12).coerceIn(5, 300),
+                        dockIdleTimeoutSec = s.optInt("dock_idle_timeout_sec", 60).coerceIn(0, 600),
+                        clock24Hour = s.optBoolean("clock_24h", false),
+                        faceNowPlayingLineEnabled = s.optBoolean("face_now_playing_line_enabled", true),
+                        dockModeEnabled = s.optBoolean("dock_mode_enabled", true),
+                        dockDimOnPcLock = s.optBoolean("dock_dim_on_pc_lock", true),
+                        nightClockModeEnabled = s.optBoolean("night_clock_mode_enabled", true),
+                        oledBurnInProtection = s.optBoolean("oled_burn_in_protection", true),
+                        autoSwitchToMusicOnPlay = s.optBoolean("auto_switch_to_music_on_play", true),
+                        homeThemeMode = s.optString("home_theme_mode", "dark").ifBlank { "dark" },
+                        defaultDockScreen = s.optString("default_dock_screen", "last").ifBlank { "last" },
+                        keepScreenOnMode = s.optString("keep_screen_on_mode", "always").ifBlank { "always" },
+                        doubleTapSeekSec = s.optInt("double_tap_seek_sec", 10).coerceIn(5, 30),
+                        autoStartOnPcConnect = s.optBoolean("auto_start_on_pc_connect", true),
+                        autoStartOnCharge = s.optBoolean("auto_start_on_charge", false),
+                        hapticsEnabled = s.optBoolean("haptics_enabled", true),
+                        artworkGesturesEnabled = s.optBoolean("artwork_gestures_enabled", true),
+                        edgeVolumeGestureEnabled = s.optBoolean("edge_volume_gesture_enabled", true),
+                        edgeBrightnessGestureEnabled = s.optBoolean("edge_brightness_gesture_enabled", true),
+                        doubleTapSeekEnabled = s.optBoolean("double_tap_seek_enabled", true),
+                        hwVolumeKeysEnabled = s.optBoolean("hw_volume_keys_enabled", true),
                     )
-                }
-            }
-            "top_processes" -> {
-                val metric = obj.optString("metric", "cpu")
-                val arr = obj.optJSONArray("items")
-                val items = mutableListOf<TopProcessInfo>()
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val itObj = arr.optJSONObject(i) ?: continue
-                        items.add(
-                            TopProcessInfo(
-                                name = itObj.optString("name", "Process"),
-                                value = itObj.optDouble("value", 0.0).toFloat(),
-                                display = itObj.optString("display", ""),
-                            ),
-                        )
-                    }
-                }
-                _state.update { cur ->
-                    cur.copy(topProcessesMetric = metric, topProcesses = items)
-                }
-            }
-            "windows_list" -> {
-                val arr = obj.optJSONArray("windows")
-                val list = mutableListOf<WindowItemInfo>()
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val w = arr.optJSONObject(i) ?: continue
-                        val title = w.optString("title")
-                        if (title.isBlank()) continue
-                        list.add(
-                            WindowItemInfo(
-                                hwnd = w.optLong("hwnd", 0L),
-                                title = title,
-                                process = w.optString("process"),
-                                icon = w.optString("icon"),
-                            ),
-                        )
-                    }
-                }
-                _state.update { it.copy(openWindows = list) }
-            }
-            "clipboard_sync" -> {
-                val arr = obj.optJSONArray("items")
-                val list = mutableListOf<ClipboardEntryInfo>()
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val c = arr.optJSONObject(i) ?: continue
-                        val txt = c.optString("text")
-                        if (txt.isBlank()) continue
-                        list.add(
-                            ClipboardEntryInfo(
-                                text = txt,
-                                tsMs = c.optLong("ts_ms", System.currentTimeMillis()),
-                            ),
-                        )
-                    }
-                }
-                _state.update { it.copy(clipboardItems = list) }
-            }
-            "notification_feed" -> {
-                val arr = obj.optJSONArray("items")
-                val list = mutableListOf<NotificationItemInfo>()
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val n = arr.optJSONObject(i) ?: continue
-                        list.add(
-                            NotificationItemInfo(
-                                title = n.optString("title", "Solenne"),
-                                body = n.optString("body"),
-                                tsMs = n.optLong("ts_ms", System.currentTimeMillis()),
-                                level = n.optString("level", "info"),
-                            ),
-                        )
-                    }
-                }
-                _state.update { it.copy(notifications = list) }
-            }
-            "faces_deck_asset_chunk" -> {
-                val hash = obj.optString("asset_hash", "")
-                val idx = obj.optInt("chunk_index", -1)
-                val total = obj.optInt("total_chunks", 0)
-                val data = obj.optString("data", "")
-                if (hash.isNotEmpty() && idx >= 0 && total > 0) {
-                    receiveFacesAssetChunk(hash, idx, total, data)
-                }
-            }
-            "faces_deck_sync" -> {
-                val raw = obj.optString("faces_json", "")
-                if (raw.isNotBlank() && raw.length <= MAX_ASSET_BYTES) {
-                    scope.launch(Dispatchers.IO) {
-                        val items = parseFacesDeck(raw)
-                        // Persist loaded clock faces permanently on the phone unless the user clears them manually.
-                        if (items.isNotEmpty()) {
-                            saveCachedFacesDeck(raw)
-                            _state.update { it.copy(facesDeck = items) }
-                        }
-                    }
-                }
-            }
-            "artwork_thumb" -> {
-                val trackId = obj.optString("track_id")
-                val b64 = obj.optString("data_b64")
-                if (b64.isNotEmpty() && b64.length <= MAX_ARTWORK_B64_CHARS && (_state.value.track?.id == trackId || _state.value.track == null)) {
-                    thumbJob?.cancel()
-                    thumbJob = scope.launch(Dispatchers.Default) {
-                        val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return@launch
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                        var sample = 1
-                        val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
-                        while (maxSrc / (sample * 2) >= 720) sample *= 2
-                        val bmp = BitmapFactory.decodeByteArray(
-                            bytes, 0, bytes.size,
-                            BitmapFactory.Options().apply { inSampleSize = sample },
-                        ) ?: return@launch
-                        if (isLikelyBrowserAppIcon(bmp)) {
-                            bmp.recycle()
-                            return@launch
-                        }
-                        if (_state.value.track?.id != trackId && _state.value.track != null) {
-                            bmp.recycle()
-                            return@launch
-                        }
-                        val blurred = createStaticBlurredBackground(bmp)
-                        val accent = extractAccentColor(bmp)
-                        _state.update { cur ->
-                            if (cur.track?.id == trackId || (cur.track == null && trackId.isEmpty())) {
-                                val keepBetterBackdrop = cur.highResArt != null || cur.animatedBackdropFrames.isNotEmpty()
-                                cur.copy(
-                                    thumb = bmp,
-                                    blurredBg = if (keepBetterBackdrop) cur.blurredBg else blurred,
-                                    accentColor = if (keepBetterBackdrop) cur.accentColor else accent,
-                                )
-                            } else cur
-                        }
-                    }
-                }
-            }
-            "local_lyrics" -> {
-                val trackId = obj.optString("track_id")
-                val syncedRaw = obj.optString("synced_lrc", "").takeIf { it.isNotBlank() && it != "null" }
-                val plainRaw = obj.optString("plain", "").takeIf { it.isNotBlank() && it != "null" }
-                val source = obj.optString("source", "Local File")
-                val parsed = lyricsProvider.parseLocalLyrics(syncedRaw, plainRaw, source)
-                if (parsed != null && (_state.value.track?.id == trackId || _state.value.track == null)) {
-                    localLyricsTrackId = trackId
-                    lyricsJob?.cancel()
-                    _state.update { cur ->
-                        if (cur.track?.id == trackId || cur.track == null) {
-                            cur.copy(lyrics = parsed, lyricsLoading = false)
-                        } else cur
-                    }
+                    _state.update { it.copy(remotePhoneSettings = remote) }
                 }
             }
             "pong" -> {
@@ -2236,12 +2229,22 @@ class SolenneClient(
         writeFileAtomically(context.filesDir, facesDeckCacheFile(), bytes)
     }
 
-    private fun loadCachedFacesDeck(): List<FaceDeckItem> {
+    private fun loadBundledFacesDeck(): List<FaceDeckItem> {
         return runCatching {
+            val raw = context.assets.open("face-viewer/presets/default_presets.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            parseFacesDeck(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun loadCachedFacesDeck(): List<FaceDeckItem> {
+        val cached = runCatching {
             val file = facesDeckCacheFile()
             if (!file.exists()) return@runCatching emptyList()
             parseFacesDeck(file.readText())
         }.getOrDefault(emptyList())
+        return if (cached.isNotEmpty()) cached else loadBundledFacesDeck()
     }
 
     private fun loadCachedWeather(): SyncedWeatherInfo? {

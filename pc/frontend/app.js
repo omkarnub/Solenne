@@ -583,6 +583,8 @@ function isSafeImageDataUrl(url) {
     }, 210);
   }
 
+  let lastApprovalSignature = "";
+
   function renderPendingApprovals(state) {
     const pairList = Array.isArray(state?.pending_pair_approvals)
       ? state.pending_pair_approvals
@@ -592,91 +594,136 @@ function isSafeImageDataUrl(url) {
 
     let host = document.getElementById("solenneApprovalOverlay");
     if (!hasAny) {
+      lastApprovalSignature = "";
       host?.remove();
       return;
     }
+
+    const sig = JSON.stringify({
+      p: pairList.map((x) => [x.pending_id, x.device_name, x.sas]),
+      d: deckPending ? [deckPending.approval_id, deckPending.button_name] : null,
+    });
+    if (host && sig === lastApprovalSignature) return;
+    lastApprovalSignature = sig;
+
     if (!host) {
       host = document.createElement("div");
       host.id = "solenneApprovalOverlay";
-      host.style.cssText =
-        "position:fixed;right:18px;bottom:18px;z-index:9999;display:flex;flex-direction:column;gap:10px;max-width:360px;";
+      host.className = "solenne-approval-backdrop";
+      host.setAttribute("role", "dialog");
+      host.setAttribute("aria-modal", "true");
       document.body.appendChild(host);
     }
     host.textContent = "";
 
+    const stack = document.createElement("div");
+    stack.className = "solenne-approval-stack";
+
     for (const p of pairList) {
       const card = document.createElement("div");
-      card.style.cssText =
-        "background:#16161a;border:1px solid rgba(255,255,255,0.16);border-radius:14px;padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#fff;";
+      card.className = "solenne-approval-card";
+
+      const eyebrow = document.createElement("div");
+      eyebrow.className = "solenne-approval-eyebrow";
+      eyebrow.textContent = "PAIRING REQUEST";
+
       const title = document.createElement("div");
-      title.style.cssText = "font-size:13px;font-weight:600;margin-bottom:4px;";
-      title.textContent = `Pair Request: ${p.device_name || "Phone"}`;
+      title.className = "solenne-approval-title";
+      title.textContent = p.device_name || "Android Device";
+
       const sub = document.createElement("div");
-      sub.style.cssText = "font-size:11.5px;color:#a0a0aa;margin-bottom:8px;";
-      sub.textContent = `From ${p.peer_ip || "LAN"} · Verify code matches your phone:`;
+      sub.className = "solenne-approval-sub";
+      sub.textContent = "Confirm this code matches your phone";
+
       const sas = document.createElement("div");
-      sas.style.cssText =
-        "font-family:ui-monospace,Consolas,monospace;font-size:16px;font-weight:700;letter-spacing:1.2px;background:#0b0b0e;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:8px 10px;text-align:center;margin-bottom:10px;";
+      sas.className = "solenne-approval-sas";
       sas.textContent = p.sas || "";
+
       const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;";
+      row.className = "solenne-approval-actions";
+
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
-      rejectBtn.className = "ghost-btn";
-      rejectBtn.textContent = "Reject";
-      rejectBtn.addEventListener("click", async () => {
-        if (!invoke) return;
-        const next = await invoke("reject_pairing", { pendingId: p.pending_id });
-        renderState(next);
-      });
+      rejectBtn.className = "secondary-btn";
+      rejectBtn.textContent = "Decline";
+
       const approveBtn = document.createElement("button");
       approveBtn.type = "button";
       approveBtn.className = "primary-btn";
       approveBtn.textContent = "Approve";
+
+      rejectBtn.addEventListener("click", async () => {
+        if (!invoke) return;
+        rejectBtn.disabled = true;
+        approveBtn.disabled = true;
+        const next = await invoke("reject_pairing", { pendingId: p.pending_id });
+        renderState(next);
+      });
+
       approveBtn.addEventListener("click", async () => {
         if (!invoke) return;
+        rejectBtn.disabled = true;
+        approveBtn.disabled = true;
         const next = await invoke("approve_pairing", { pendingId: p.pending_id });
         renderState(next);
       });
+
       row.append(rejectBtn, approveBtn);
-      card.append(title, sub, sas, row);
-      host.appendChild(card);
+      card.append(eyebrow, title, sub, sas, row);
+      stack.appendChild(card);
     }
 
     if (deckPending) {
       const card = document.createElement("div");
-      card.style.cssText =
-        "background:#1d1614;border:1px solid rgba(255,140,80,0.45);border-radius:14px;padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,0.55);color:#fff;";
+      card.className = "solenne-approval-card";
+
+      const eyebrow = document.createElement("div");
+      eyebrow.className = "solenne-approval-eyebrow";
+      eyebrow.textContent = "CONFIRM ACTION";
+
       const title = document.createElement("div");
-      title.style.cssText = "font-size:13px;font-weight:600;margin-bottom:4px;";
-      title.textContent = `Confirm Remote Action: ${deckPending.button_name || deckPending.button_id}`;
+      title.className = "solenne-approval-title";
+      title.textContent = deckPending.button_name || deckPending.button_id || "Deck Action";
+
       const sub = document.createElement("div");
-      sub.style.cssText = "font-size:11.5px;color:#d8b8aa;margin-bottom:10px;";
-      sub.textContent = deckPending.reason || "A paired phone requested a sensitive action.";
+      sub.className = "solenne-approval-sub";
+      sub.textContent = deckPending.reason || "Confirm this action from your phone";
+
       const row = document.createElement("div");
-      row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;";
+      row.className = "solenne-approval-actions";
+
       const rejectBtn = document.createElement("button");
       rejectBtn.type = "button";
-      rejectBtn.className = "ghost-btn";
+      rejectBtn.className = "secondary-btn";
       rejectBtn.textContent = "Deny";
-      rejectBtn.addEventListener("click", async () => {
-        if (!invoke) return;
-        const next = await invoke("reject_deck_action", { approvalId: deckPending.approval_id });
-        renderState(next);
-      });
+
       const approveBtn = document.createElement("button");
       approveBtn.type = "button";
       approveBtn.className = "primary-btn";
-      approveBtn.textContent = "Run Action";
+      approveBtn.textContent = "Run";
+
+      rejectBtn.addEventListener("click", async () => {
+        if (!invoke) return;
+        rejectBtn.disabled = true;
+        approveBtn.disabled = true;
+        const next = await invoke("reject_deck_action", { approvalId: deckPending.approval_id });
+        renderState(next);
+      });
+
       approveBtn.addEventListener("click", async () => {
         if (!invoke) return;
+        rejectBtn.disabled = true;
+        approveBtn.disabled = true;
         const next = await invoke("approve_deck_action", { approvalId: deckPending.approval_id });
         renderState(next);
       });
+
       row.append(rejectBtn, approveBtn);
-      card.append(title, sub, row);
-      host.appendChild(card);
+      card.append(eyebrow, title, sub, row);
+      stack.appendChild(card);
     }
+
+    host.appendChild(stack);
   }
 
   function renderState(state) {
@@ -910,6 +957,98 @@ function isSafeImageDataUrl(url) {
     if (toggleUsbBridge) toggleUsbBridge.checked = Boolean(s.usb_auto_bridge);
     if (selectOnConnect) selectOnConnect.value = s.on_connect_action || "none";
     if (selectOnDisconnect) selectOnDisconnect.value = s.on_disconnect_action || "none";
+    // 7B. Remote Phone Dock Settings (full 2-way sync: PC <-> Android)
+    const pd = s.phone_dock || {};
+    const setVal = (id, val) => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = String(val);
+    };
+    const setChk = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = Boolean(val);
+    };
+    const setSlider = (id, valId, val, fmt) => {
+      const el = document.getElementById(id);
+      const out = document.getElementById(valId);
+      const num = Number(val);
+      if (el && document.activeElement !== el) el.value = String(num);
+      if (out && (!el || document.activeElement !== el)) out.textContent = fmt(num);
+    };
+    // Devices -> Dock Behavior
+    setVal("pdHomeTheme", pd.home_theme_mode || "dark");
+    setVal("pdDefaultScreen", pd.default_dock_screen || "last");
+    setVal("pdKeepAwake", pd.keep_screen_on_mode || "always");
+    setChk("pdAutoStartPc", pd.auto_start_on_pc_connect ?? true);
+    setChk("pdAutoStartCharge", pd.auto_start_on_charge ?? false);
+    setChk("pdAutoSwitchMusic", pd.auto_switch_to_music_on_play ?? true);
+    setChk("pdHaptics", pd.haptics_enabled ?? true);
+    setChk("pdArtworkGestures", pd.artwork_gestures_enabled ?? true);
+    setChk("pdEdgeVolume", pd.edge_volume_gesture_enabled ?? true);
+    setChk("pdEdgeBrightness", pd.edge_brightness_gesture_enabled ?? true);
+    setChk("pdDoubleTapSeek", pd.double_tap_seek_enabled ?? true);
+    setVal("pdDoubleTapSeekSec", pd.double_tap_seek_sec ?? 10);
+    setChk("pdHwVolumeKeys", pd.hw_volume_keys_enabled ?? true);
+    // Music -> Now Playing Display
+    setVal("pdLayoutMode", pd.layout_mode ?? 1);
+    setVal("pdCoverStyle", pd.cover_style || "canvas");
+    setVal("pdCinemaAnim", pd.cinema_anim_mode || "studio");
+    setVal("pdMvAnim", pd.mv_anim_mode || "flow");
+    setSlider("pdArtSizeScale", "pdArtSizeScaleVal", pd.art_size_scale ?? 1.0, (v) => `${Math.round(v * 100)}%`);
+    setSlider("pdArtCornerDp", "pdArtCornerDpVal", pd.art_corner_dp ?? 22, (v) => `${Math.round(v)} dp`);
+    setSlider("pdBgDimAlpha", "pdBgDimAlphaVal", pd.bg_dim_alpha ?? 0.72, (v) => `${Math.round(v * 100)}%`);
+    setSlider("pdStandbyClockSize", "pdStandbyClockSizeVal", pd.standby_clock_size_sp ?? 24, (v) => `${Math.round(v)} sp`);
+    setVal("pdAutoPosterDelay", pd.auto_poster_delay_sec ?? 0);
+    setChk("pdAnimatedArt", pd.animated_art_enabled ?? true);
+    setChk("pdHighResArt", pd.high_res_art_enabled ?? true);
+    setChk("pdBlurredBg", pd.use_blurred_bg ?? true);
+    setChk("pdDynamicAccent", pd.dynamic_accent_enabled ?? true);
+    setChk("pdVisualizer", pd.audio_visualizer_enabled ?? true);
+    setChk("pdShowSourceLabel", pd.show_source_label ?? true);
+    setChk("pdShuffleRepeat", pd.show_shuffle_repeat ?? true);
+    setChk("pdShowRemainingTime", pd.show_remaining_time ?? false);
+    setChk("pdLiteVisuals", pd.lite_visuals_enabled ?? false);
+    setChk("pdStandbyClockEnabled", pd.standby_clock_enabled ?? true);
+    setChk("pdPosterModeEnabled", pd.poster_mode_enabled ?? true);
+    setChk("pdPauseWhenMuted", pd.pause_when_muted_enabled ?? false);
+    setChk("pdSoftVolumeFade", pd.soft_volume_fade_enabled ?? true);
+    // Music -> Lyrics Display
+    setSlider("pdLyricsSizeSp", "pdLyricsSizeSpVal", pd.lyrics_size_sp ?? 22, (v) => `${Math.round(v)} sp`);
+    setSlider("pdLyricsSpacingDp", "pdLyricsSpacingDpVal", pd.lyrics_spacing_dp ?? 16, (v) => `${Math.round(v)} dp`);
+    setSlider("pdLyricsOffsetMs", "pdLyricsOffsetMsVal", pd.lyrics_offset_ms ?? 0, (v) => `${v > 0 ? "+" : ""}${Math.round(v)} ms`);
+    setSlider("pdLyricsWeight", "pdLyricsWeightVal", pd.standard_lyrics_weight ?? 700, (v) => `${Math.round(v)}`);
+    setVal("pdLyricsAlign", pd.lyrics_alignment || "center");
+    setVal("pdLyricsAnimMode", pd.lyrics_anim_mode || "smooth");
+    setVal("pdLyricsRomanized", pd.lyrics_romanized_mode || "off");
+    setVal("pdStandardLyricsFont", pd.standard_lyrics_font || "inter");
+    setVal("pdLyricsFontMode", pd.lyrics_font_mode || "random");
+    setVal("pdLyricsColorMode", pd.lyrics_color_mode || "dynamic");
+    setChk("pdLyricsWordSync", pd.lyrics_word_sync ?? true);
+    setChk("pdLyricsFocusSpotlight", pd.lyrics_focus_spotlight ?? true);
+    setChk("pdLyricsBlur", pd.lyrics_blur_inactive ?? true);
+    setChk("pdLyricsLineScale", pd.lyrics_line_scale ?? true);
+    setChk("pdLyricsBeatJump", pd.lyrics_beat_jump_enabled ?? true);
+    setChk("pdLyricsGapDots", pd.lyrics_gap_dots ?? true);
+    setChk("pdLyricsTapSeek", pd.lyrics_tap_to_seek ?? true);
+    setChk("pdLyricsCanvasBg", pd.lyrics_canvas_bg_enabled ?? true);
+    setChk("pdLyricsHidePlayed", pd.lyrics_hide_played ?? false);
+    setChk("pdLyricsHideUnplayed", pd.lyrics_hide_unplayed ?? false);
+    // Faces -> Clock & StandBy
+    setSlider("pdDockBgDimPct", "pdDockBgDimPctVal", pd.dock_bg_dim_pct ?? 30, (v) => `${Math.round(v)}%`);
+    setVal("pdFaceAutoCycleMin", pd.face_auto_cycle_min ?? 0);
+    setVal("pdNightClockDelaySec", pd.night_clock_delay_sec ?? 12);
+    setVal("pdDockIdleTimeoutSec", pd.dock_idle_timeout_sec ?? 60);
+    setChk("pdClock24h", pd.clock_24h ?? false);
+    setChk("pdDockShowClock", pd.dock_show_clock ?? false);
+    setChk("pdFaceNowPlaying", pd.face_now_playing_line_enabled ?? true);
+    setChk("pdDockModeEnabled", pd.dock_mode_enabled ?? true);
+    setChk("pdNightClock", pd.night_clock_mode_enabled ?? true);
+    setChk("pdDimOnLock", pd.dock_dim_on_pc_lock ?? true);
+    setChk("pdOledShift", pd.oled_burn_in_protection ?? true);
+    const pdPill = document.getElementById("phoneDockSyncPill");
+    if (pdPill) {
+      const online = (state.connected_devices || []).length > 0;
+      pdPill.textContent = online ? "Synced live" : "Applies on connect";
+    }
 
     // 8. Music View
     const mode = s.media_source_mode || "auto";
@@ -1332,6 +1471,131 @@ function isSafeImageDataUrl(url) {
   selectOnDisconnect?.addEventListener("change", () =>
     saveSettingsPatch({ on_disconnect_action: selectOnDisconnect.value }),
   );
+
+  // Remote Phone Dock Settings handlers (full 2-way live sync with Android)
+  function savePhoneDockPatch(patch) {
+    const cur = (currentState && currentState.settings && currentState.settings.phone_dock) || {};
+    saveSettingsPatch({
+      phone_dock: { ...cur, ...patch, synced_from_pc: true },
+    });
+  }
+  const bindPdSelect = (id, key, asInt = false) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("change", () =>
+      savePhoneDockPatch({ [key]: asInt ? Number(el.value) : el.value }),
+    );
+  };
+  const bindPdToggle = (id, key) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("change", () => savePhoneDockPatch({ [key]: el.checked }));
+  };
+  const bindPdSlider = (id, valId, key, fmt, asFloat = false) => {
+    const el = document.getElementById(id);
+    const out = document.getElementById(valId);
+    if (!el) return;
+    let timer = null;
+    const commit = () => {
+      const num = asFloat ? Number(parseFloat(el.value).toFixed(2)) : Math.round(Number(el.value));
+      savePhoneDockPatch({ [key]: num });
+    };
+    el.addEventListener("input", () => {
+      const num = Number(el.value);
+      if (out) out.textContent = fmt(num);
+      clearTimeout(timer);
+      timer = setTimeout(commit, 120);
+    });
+    el.addEventListener("change", () => {
+      clearTimeout(timer);
+      commit();
+    });
+  };
+  // Devices -> Dock Behavior
+  bindPdSelect("pdHomeTheme", "home_theme_mode");
+  bindPdSelect("pdDefaultScreen", "default_dock_screen");
+  bindPdSelect("pdKeepAwake", "keep_screen_on_mode");
+  bindPdToggle("pdAutoStartPc", "auto_start_on_pc_connect");
+  bindPdToggle("pdAutoStartCharge", "auto_start_on_charge");
+  bindPdToggle("pdAutoSwitchMusic", "auto_switch_to_music_on_play");
+  bindPdToggle("pdHaptics", "haptics_enabled");
+  bindPdToggle("pdArtworkGestures", "artwork_gestures_enabled");
+  bindPdToggle("pdEdgeVolume", "edge_volume_gesture_enabled");
+  bindPdToggle("pdEdgeBrightness", "edge_brightness_gesture_enabled");
+  bindPdToggle("pdDoubleTapSeek", "double_tap_seek_enabled");
+  bindPdSelect("pdDoubleTapSeekSec", "double_tap_seek_sec", true);
+  bindPdToggle("pdHwVolumeKeys", "hw_volume_keys_enabled");
+  // Music -> Now Playing Display
+  bindPdSelect("pdLayoutMode", "layout_mode", true);
+  bindPdSelect("pdCoverStyle", "cover_style");
+  bindPdSelect("pdCinemaAnim", "cinema_anim_mode");
+  bindPdSelect("pdMvAnim", "mv_anim_mode");
+  bindPdSlider("pdArtSizeScale", "pdArtSizeScaleVal", "art_size_scale", (v) => `${Math.round(v * 100)}%`, true);
+  bindPdSlider("pdArtCornerDp", "pdArtCornerDpVal", "art_corner_dp", (v) => `${Math.round(v)} dp`, false);
+  bindPdSlider("pdBgDimAlpha", "pdBgDimAlphaVal", "bg_dim_alpha", (v) => `${Math.round(v * 100)}%`, true);
+  bindPdSlider("pdStandbyClockSize", "pdStandbyClockSizeVal", "standby_clock_size_sp", (v) => `${Math.round(v)} sp`, false);
+  bindPdSelect("pdAutoPosterDelay", "auto_poster_delay_sec", true);
+  bindPdToggle("pdAnimatedArt", "animated_art_enabled");
+  bindPdToggle("pdHighResArt", "high_res_art_enabled");
+  bindPdToggle("pdBlurredBg", "use_blurred_bg");
+  bindPdToggle("pdDynamicAccent", "dynamic_accent_enabled");
+  bindPdToggle("pdVisualizer", "audio_visualizer_enabled");
+  bindPdToggle("pdShowSourceLabel", "show_source_label");
+  bindPdToggle("pdShuffleRepeat", "show_shuffle_repeat");
+  bindPdToggle("pdShowRemainingTime", "show_remaining_time");
+  bindPdToggle("pdLiteVisuals", "lite_visuals_enabled");
+  bindPdToggle("pdStandbyClockEnabled", "standby_clock_enabled");
+  bindPdToggle("pdPosterModeEnabled", "poster_mode_enabled");
+  bindPdToggle("pdPauseWhenMuted", "pause_when_muted_enabled");
+  bindPdToggle("pdSoftVolumeFade", "soft_volume_fade_enabled");
+  // Music -> Lyrics Display
+  bindPdSlider("pdLyricsSizeSp", "pdLyricsSizeSpVal", "lyrics_size_sp", (v) => `${Math.round(v)} sp`, false);
+  bindPdSlider("pdLyricsSpacingDp", "pdLyricsSpacingDpVal", "lyrics_spacing_dp", (v) => `${Math.round(v)} dp`, false);
+  bindPdSlider("pdLyricsOffsetMs", "pdLyricsOffsetMsVal", "lyrics_offset_ms", (v) => `${v > 0 ? "+" : ""}${Math.round(v)} ms`, false);
+  bindPdSlider("pdLyricsWeight", "pdLyricsWeightVal", "standard_lyrics_weight", (v) => `${Math.round(v)}`, false);
+  bindPdSelect("pdLyricsAlign", "lyrics_alignment");
+  bindPdSelect("pdLyricsAnimMode", "lyrics_anim_mode");
+  bindPdSelect("pdLyricsRomanized", "lyrics_romanized_mode");
+  bindPdSelect("pdStandardLyricsFont", "standard_lyrics_font");
+  bindPdSelect("pdLyricsFontMode", "lyrics_font_mode");
+  bindPdSelect("pdLyricsColorMode", "lyrics_color_mode");
+  bindPdToggle("pdLyricsWordSync", "lyrics_word_sync");
+  bindPdToggle("pdLyricsFocusSpotlight", "lyrics_focus_spotlight");
+  bindPdToggle("pdLyricsBlur", "lyrics_blur_inactive");
+  bindPdToggle("pdLyricsLineScale", "lyrics_line_scale");
+  bindPdToggle("pdLyricsBeatJump", "lyrics_beat_jump_enabled");
+  bindPdToggle("pdLyricsGapDots", "lyrics_gap_dots");
+  bindPdToggle("pdLyricsTapSeek", "lyrics_tap_to_seek");
+  bindPdToggle("pdLyricsCanvasBg", "lyrics_canvas_bg_enabled");
+  bindPdToggle("pdLyricsHidePlayed", "lyrics_hide_played");
+  bindPdToggle("pdLyricsHideUnplayed", "lyrics_hide_unplayed");
+  // Faces -> Clock & StandBy
+  bindPdSlider("pdDockBgDimPct", "pdDockBgDimPctVal", "dock_bg_dim_pct", (v) => `${Math.round(v)}%`, false);
+  bindPdSelect("pdFaceAutoCycleMin", "face_auto_cycle_min", true);
+  bindPdSelect("pdNightClockDelaySec", "night_clock_delay_sec", true);
+  bindPdSelect("pdDockIdleTimeoutSec", "dock_idle_timeout_sec", true);
+  bindPdToggle("pdClock24h", "clock_24h");
+  bindPdToggle("pdDockShowClock", "dock_show_clock");
+  bindPdToggle("pdFaceNowPlaying", "face_now_playing_line_enabled");
+  bindPdToggle("pdDockModeEnabled", "dock_mode_enabled");
+  bindPdToggle("pdNightClock", "night_clock_mode_enabled");
+  bindPdToggle("pdDimOnLock", "dock_dim_on_pc_lock");
+  bindPdToggle("pdOledShift", "oled_burn_in_protection");
+
+  document.querySelectorAll("[data-pd-tab]").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => {
+      const target = tabBtn.getAttribute("data-pd-tab");
+      document.querySelectorAll("[data-pd-tab]").forEach((b) => {
+        const active = b === tabBtn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+      ["music", "lyrics", "dock"].forEach((k) => {
+        const p = document.getElementById(`pd-panel-${k}`);
+        if (p) p.classList.toggle("active", k === target);
+      });
+    });
+  });
 
   // Music actions
   btnSessionAuto?.addEventListener("click", () =>

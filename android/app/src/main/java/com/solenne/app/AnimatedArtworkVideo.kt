@@ -3,6 +3,7 @@ package com.solenne.app
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
+import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.animation.core.animateFloatAsState
@@ -63,7 +64,11 @@ fun AnimatedArtworkVideo(
                             return true
                         }
 
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                            if (!firstFrameRendered && holder.isPrepared()) {
+                                firstFrameRendered = true
+                            }
+                        }
                     }
                 }
             },
@@ -130,6 +135,9 @@ private class VideoPlayerHolder(private val file: File) {
                 lastAppliedPlaying = wantPlaying
                 if (wantPlaying) {
                     runCatching { readyMp.start() }
+                    textureView.postDelayed({
+                        if (player === readyMp && prepared) onFirstFrame()
+                    }, 160L)
                 } else {
                     runCatching {
                         readyMp.seekTo(1)
@@ -137,9 +145,11 @@ private class VideoPlayerHolder(private val file: File) {
                     }
                 }
             }
-            mp.setOnErrorListener { errMp, _, _ ->
+            mp.setOnErrorListener { errMp, what, extra ->
+                Log.w("SolenneAnimArt", "MediaPlayer error what=$what extra=$extra for ${file.name}")
                 if (player === errMp) {
                     release()
+                    runCatching { if (file.exists()) file.delete() }
                 } else {
                     runCatching { errMp.release() }
                 }
@@ -150,6 +160,8 @@ private class VideoPlayerHolder(private val file: File) {
             release()
         }
     }
+
+    fun isPrepared(): Boolean = prepared
 
     fun setPlaying(playing: Boolean) {
         wantPlaying = playing

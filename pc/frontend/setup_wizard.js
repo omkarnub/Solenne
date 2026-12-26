@@ -217,7 +217,21 @@
             </button>
           </div>
 
-          <div id="swModeSkipWrap" class="sw-link-row" style="margin-top:20px;">
+          <div class="sw-apk-card" aria-label="Download Solenne Android APK">
+            <div id="swModeApkQrBox" class="sw-apk-qr-box" aria-label="Android APK download QR code">
+              <span class="sw-ttl" style="color:#555;text-align:center;">QR</span>
+            </div>
+            <div class="sw-apk-body">
+              <div class="sw-apk-kicker">Android companion</div>
+              <div class="sw-apk-title">Need the Android app?</div>
+              <div class="sw-apk-sub">Scan with your phone camera to download the latest Solenne APK from GitHub Releases.</div>
+              <div class="sw-apk-actions">
+                <button id="swBtnCopyApkUrl" class="sw-text-btn" type="button">Copy APK link</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="swModeSkipWrap" class="sw-link-row" style="margin-top:16px;">
             <button id="swBtnSkipPairing" class="sw-text-btn" type="button">Skip pairing for now</button>
           </div>
         </section>
@@ -231,18 +245,42 @@
             <span id="swWirelessHost">Ready on Wi-Fi</span>
           </div>
 
-          <div class="sw-wired-code-card">
-            <span class="sw-code-kicker">PC Address</span>
-            <div id="swWirelessIpDisplay" class="sw-row-label mono-num" style="font-size:18px;letter-spacing:0.02em;">Detecting...</div>
-            <span class="sw-code-kicker" style="margin-top:10px;">6-digit pairing code</span>
-            <div id="swCodeDisplay" class="sw-code-big">--- ---</div>
-            <div class="sw-code-meta">
-              <span id="swCodeTtl" class="sw-ttl">Generating...</span>
-              <button id="swBtnRefreshCode" class="sw-text-btn" type="button">New code</button>
+          <div class="sw-wireless-card">
+            <div id="swQrBox" class="sw-qr-box" aria-label="Pairing QR code">
+              <span class="sw-ttl" style="color:#555;text-align:center;">Generating QR...</span>
+            </div>
+            <div class="sw-code-col">
+              <span class="sw-code-kicker">PC Address</span>
+              <div id="swWirelessIpDisplay" class="sw-row-label mono-num" style="font-size:15px;letter-spacing:0.02em;">Detecting...</div>
+              <span class="sw-code-kicker" style="margin-top:6px;">6-digit pairing code</span>
+              <div id="swCodeDisplay" class="sw-code-big">--- ---</div>
+              <div class="sw-code-meta">
+                <span id="swCodeTtl" class="sw-ttl">Generating...</span>
+                <button id="swBtnRefreshCode" class="sw-text-btn" type="button">New code</button>
+              </div>
             </div>
           </div>
 
-          <p class="sw-subtitle" style="margin-top:16px;">Open Solenne on Android, enter the PC address and 6-digit pairing code above, then tap Pair with PC.</p>
+          <p class="sw-subtitle" style="margin-top:16px;">Scan the QR code in Solenne on Android, or enter the 6-digit pairing code above.</p>
+
+          <div class="sw-apk-drawer">
+            <button id="swBtnToggleApkQr" class="sw-apk-toggle" type="button" aria-expanded="false">
+              <span>Need the Android app? Show APK download QR</span>
+              <svg class="sw-apk-caret" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 6l4 4 4-4"/>
+              </svg>
+            </button>
+            <div id="swWirelessApkPanel" class="sw-apk-panel hidden">
+              <div id="swWirelessApkQrBox" class="sw-apk-qr-box" aria-label="Android APK download QR code"></div>
+              <div class="sw-apk-body">
+                <div class="sw-apk-title">Download Solenne APK</div>
+                <div class="sw-apk-sub">Scan with your phone camera to open the latest GitHub Release and install Solenne on Android.</div>
+                <div class="sw-apk-actions">
+                  <button id="swBtnCopyApkUrlWireless" class="sw-text-btn" type="button">Copy APK link</button>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- STEP 4B: USB Auto-Bridge (ADB) -->
@@ -516,6 +554,76 @@
     if (codeEl) codeEl.textContent = formattedCode;
     if (ttlEl) ttlEl.textContent = ttlText;
 
+    // Render QR SVGs cleanly as sanitized inline SVG (100% WebView2 + CSP safe, zero innerHTML)
+    const renderSanitizedQrSvg = (box, svgStr, ariaLabel) => {
+      if (!box) return false;
+      const raw = typeof svgStr === "string" ? svgStr.trim() : "";
+      if (!raw.includes("<svg")) return false;
+      if (box.dataset.lastQr === raw) return true;
+      try {
+        const doc = new DOMParser().parseFromString(raw, "image/svg+xml");
+        const srcSvg = doc.querySelector("svg");
+        if (!srcSvg) return false;
+        const SVG_NS = "http://www.w3.org/2000/svg";
+        const cleanSvg = document.createElementNS(SVG_NS, "svg");
+        const vb =
+          srcSvg.getAttribute("viewBox") ||
+          `0 0 ${srcSvg.getAttribute("width") || "200"} ${srcSvg.getAttribute("height") || "200"}`;
+        cleanSvg.setAttribute("viewBox", vb);
+        cleanSvg.setAttribute("width", "100%");
+        cleanSvg.setAttribute("height", "100%");
+        cleanSvg.setAttribute("role", "img");
+        cleanSvg.setAttribute("aria-label", ariaLabel);
+        cleanSvg.setAttribute("shape-rendering", "crispEdges");
+        const ALLOWED_ATTRS = new Set(["x", "y", "width", "height", "d", "fill", "stroke"]);
+        srcSvg.querySelectorAll("rect, path").forEach((node) => {
+          const el = document.createElementNS(SVG_NS, node.tagName.toLowerCase());
+          for (const attr of node.attributes) {
+            if (ALLOWED_ATTRS.has(attr.name)) {
+              el.setAttribute(attr.name, attr.value);
+            }
+          }
+          cleanSvg.appendChild(el);
+        });
+        if (cleanSvg.childElementCount === 0) return false;
+        box.dataset.lastQr = raw;
+        box.replaceChildren(cleanSvg);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+
+    const qrBox = document.getElementById("swQrBox");
+    if (qrBox) {
+      const rendered = renderSanitizedQrSvg(qrBox, state.pairing_qr_svg, "Solenne Wi-Fi pairing QR code");
+      if (!rendered) {
+        const key = hasLanIp ? "__gen__" : "__no_wifi__";
+        if (qrBox.dataset.lastQr !== key) {
+          qrBox.dataset.lastQr = key;
+          qrBox.replaceChildren();
+          const sp = document.createElement("span");
+          sp.className = "sw-ttl";
+          sp.style.color = "#555";
+          sp.style.textAlign = "center";
+          sp.textContent = hasLanIp ? "Generating QR..." : "Connect PC to Wi-Fi for QR";
+          qrBox.appendChild(sp);
+        }
+      }
+    }
+
+    // Render Android APK Download QR on both Mode step and Wireless drawer
+    renderSanitizedQrSvg(
+      document.getElementById("swModeApkQrBox"),
+      state.apk_download_qr_svg,
+      "Download Solenne Android APK QR code",
+    );
+    renderSanitizedQrSvg(
+      document.getElementById("swWirelessApkQrBox"),
+      state.apk_download_qr_svg,
+      "Download Solenne Android APK QR code",
+    );
+
     // Step 4B: Wired USB
     const usbStr = state.usb_status || "";
     const usbOk = usbStr.toLowerCase().includes("bridged");
@@ -611,6 +719,33 @@
       chosenMode = "wireless";
       setStep("wireless");
     });
+    const APK_URL = "https://github.com/omkarnub/Solenne/releases/latest";
+    const wireCopyApkBtn = (btnId) => {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(APK_URL);
+          btn.textContent = "Link copied";
+          window.setTimeout(() => {
+            btn.textContent = "Copy APK link";
+          }, 1400);
+        } catch (_) {}
+      });
+    };
+    wireCopyApkBtn("swBtnCopyApkUrl");
+    wireCopyApkBtn("swBtnCopyApkUrlWireless");
+
+    const apkToggle = document.getElementById("swBtnToggleApkQr");
+    const apkPanel = document.getElementById("swWirelessApkPanel");
+    if (apkToggle && apkPanel) {
+      apkToggle.addEventListener("click", () => {
+        const isHidden = apkPanel.classList.toggle("hidden");
+        apkToggle.setAttribute("aria-expanded", String(!isHidden));
+        apkToggle.classList.toggle("open", !isHidden);
+      });
+    }
+
     document.getElementById("swBtnFinish").addEventListener("click", () => finishWizard());
   }
 

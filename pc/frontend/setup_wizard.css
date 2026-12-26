@@ -21,8 +21,36 @@
 }
 
 [data-theme="blurred_glass"] .setup-wizard-overlay {
-  background: rgba(20, 20, 22, 0.72);
-  backdrop-filter: blur(28px) saturate(110%);
+  background: rgba(16, 16, 18, 0.84);
+  -webkit-backdrop-filter: blur(42px) saturate(130%);
+  backdrop-filter: blur(42px) saturate(130%);
+}
+
+[data-theme="blurred_glass"] .app-shell {
+  transition: filter 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+}
+
+[data-theme="blurred_glass"] body:has(.setup-wizard-overlay.visible) .app-shell {
+  filter: blur(22px) brightness(0.45);
+  opacity: 0.16;
+  pointer-events: none;
+}
+
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-card,
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-option-card,
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-wireless-card,
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-wired-code-card,
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-wired-steps,
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-theme-card {
+  background: rgba(30, 30, 34, 0.78);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-apk-card,
+[data-theme="blurred_glass"] .setup-wizard-overlay .sw-apk-panel,
+[data-theme="blurred_glass"] .setup-wizard-overlay .uw-path-list {
+  background: rgba(20, 20, 24, 0.82);
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 .setup-wizard-overlay.visible {
@@ -733,4 +761,201 @@
     animation: none !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Android APK Download QR Card & Drawer (Monochrome Editorial) */
+.sw-apk-card {
+  margin-top: 16px;
+  background: var(--surface-recessed, #222222);
+  border: 1px solid var(--border-subtle, #333333);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.sw-apk-qr-box {
+  width: 92px;
+  height: 92px;
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 6px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sw-apk-qr-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.sw-apk-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sw-apk-kicker {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted, #75736f);
+}
+
+.sw-apk-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary, #f2f0ec);
+}
+
+.sw-apk-sub {
+  font-size: 12px;
+  line-height: 1.42;
+  color: var(--text-secondary, #a8a5a0);
+}
+
+.sw-apk-actions {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sw-apk-drawer {
+  margin-top: 16px;
+  border-top: 1px solid var(--border-subtle, #333333);
+  padding-top: 12px;
+}
+
+.sw-apk-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: transparent;
+  border: none;
+  padding: 4px 0;
+  color: var(--text-secondary, #a8a5a0);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.sw-apk-toggle:hover {
+  color: var(--text-primary, #f2f0ec);
+}
+
+.sw-apk-caret {
+  transition: transform 180ms ease;
+  flex-shrink: 0;
+}
+
+.sw-apk-toggle.open .sw-apk-caret {
+  transform: rotate(180deg);
+}
+
+.sw-apk-panel {
+  margin-top: 10px;
+  background: var(--surface-recessed, #222222);
+  border: 1px solid var(--border-subtle, #333333);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.sw-apk-panel.hidden {
+  display: none;
+}
+
+/* Uninstall Wizard (Monochrome Editorial) */
+.uw-path-list {
+  margin-top: 14px;
+  background: var(--surface-recessed, #222222);
+  border: 1px solid var(--border-subtle, #333333);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.uw-path-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.uw-path-row + .uw-path-row {
+  border-top: 1px solid var(--border-subtle, #333333);
+}
+
+.uw-path-row.missing {
+  opacity: 0.52;
+}
+
+.uw-path-left {
+  min-width: 0;
+  flex: 1;
+}
+
+.uw-path-code {
+  font-size: 11.5px;
+  color: var(--text-primary, #f2f0ec);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uw-path-label {
+  font-size: 11px;
+  color: var(--text-secondary, #a8a5a0);
+  margin-top: 2px;
+}
+
+.uw-path-size {
+  font-size: 11.5px;
+  color: var(--text-secondary, #a8a5a0);
+  flex-shrink: 0;
+}
+
+.uw-mode-note {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted, #75736f);
+}
+
+.uw-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border, #3c3c3c);
+  color: var(--text-secondary, #a8a5a0);
+  flex-shrink: 0;
+}
+
+.uw-tag.danger {
+  border-color: rgba(239, 108, 108, 0.45);
+  background: rgba(239, 108, 108, 0.12);
+  color: #ef6c6c;
+}
+
+.uw-btn-danger {
+  background: #d9534f;
+  color: #ffffff;
+}
+
+.uw-btn-danger:hover {
+  opacity: 0.92;
 }

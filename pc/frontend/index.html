@@ -90,7 +90,7 @@
           <div id="sidebarSettingsSubmenu" class="nav-submenu" role="group" aria-label="Settings sections">
             <button class="nav-subitem active" data-sidebar-settings-tab="appearance" type="button">Appearance</button>
             <button class="nav-subitem" data-sidebar-settings-tab="general" type="button">General &amp; shortcuts</button>
-            <button class="nav-subitem" data-sidebar-settings-tab="connection" type="button">Connection &amp; backup</button>
+            <button class="nav-subitem" data-sidebar-settings-tab="connection" type="button">Network &amp; data</button>
             <button class="nav-subitem" data-sidebar-settings-tab="updates" type="button">Updates &amp; logs</button>
           </div>
         </nav>
@@ -300,22 +300,7 @@
             </div>
           </div>
 
-          <!-- App Resource Usage Live Animated Graph -->
-          <div class="card resource-card">
-            <div class="card-head">
-              <div>
-                <div class="section-label">APP RESOURCE USAGE</div>
-                <div class="row-sub">Live Solenne PC footprint</div>
-              </div>
-              <div class="resource-stats mono-num">
-                <span class="res-stat"><span class="res-key">CPU</span> <strong id="resCpuVal">0.0%</strong></span>
-                <span class="res-stat"><span class="res-key">RAM</span> <strong id="resRamVal">0.0 MB</strong></span>
-              </div>
-            </div>
-            <div class="resource-chart-wrap">
-              <canvas id="resourceCanvas" class="resource-canvas" aria-label="App CPU and RAM usage graph"></canvas>
-            </div>
-          </div>
+
         </section>
 
         <!-- 2. DEVICES VIEW -->
@@ -323,7 +308,7 @@
           <div class="view-header">
             <div>
               <h1 class="view-title">Devices</h1>
-              <p class="view-sub mono-num">Trusted phones &amp; dock automations · Local server <span id="devicesPcAddr">127.0.0.1:9443</span></p>
+              <p class="view-sub">Trusted phones, automations, and dock behavior</p>
             </div>
             <button id="btnOpenSetupWizard" class="primary-btn" type="button">Connect Device</button>
           </div>
@@ -390,6 +375,168 @@
                 <option value="pause_and_mute">Pause media &amp; mute audio</option>
                 <option value="lock_pc">Lock Windows PC</option>
               </select>
+            </div>
+          </div>
+          <!-- Dock Behavior -->
+          <div class="card pd-card">
+            <div class="card-head">
+              <div class="pd-head-left">
+                <span class="section-label">DOCK BEHAVIOR</span>
+              </div>
+              <span id="phoneDockSyncPill" class="micro-pill">Applies on connect</span>
+            </div>
+            <div class="pd-panel active">
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Home screen theme</div>
+                  <div class="row-sub">Visual appearance for the mobile home screen</div>
+                </div>
+                <select id="pdHomeTheme" class="glass-select">
+                  <option value="dark">Dark</option>
+                  <option value="light">Creamy Light</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Default Dock screen</div>
+                  <div class="row-sub">Starting page whenever Dock Mode opens</div>
+                </div>
+                <select id="pdDefaultScreen" class="glass-select">
+                  <option value="last">Remember last page</option>
+                  <option value="clock">Clock Faces</option>
+                  <option value="music">Music & Lyrics</option>
+                  <option value="deck">Macro Deck</option>
+                  <option value="pc_stats">PC Stats</option>
+                  <option value="mixer">Audio Mixer</option>
+                  <option value="focus">Focus Timer</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Keep screen awake</div>
+                  <div class="row-sub">Prevent screen sleep while docked</div>
+                </div>
+                <select id="pdKeepAwake" class="glass-select">
+                  <option value="always">Always in Dock Mode</option>
+                  <option value="charging">Only while charging</option>
+                  <option value="default">System timeout</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 18h.01"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Auto-open Dock Mode on PC connect</div>
+                  <div class="row-sub">Launch straight into Dock Mode whenever Solenne links up</div>
+                </div>
+                <label class="switch">
+                  <input id="pdAutoStartPc" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Auto-open Dock Mode on charging</div>
+                  <div class="row-sub">Enter Dock Mode automatically when plugged into power</div>
+                </div>
+                <label class="switch">
+                  <input id="pdAutoStartCharge" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Auto-switch to Music on play</div>
+                  <div class="row-sub">Fade smoothly to Now Playing whenever audio starts</div>
+                </div>
+                <label class="switch">
+                  <input id="pdAutoSwitchMusic" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4" width="10" height="16" rx="2"/><path d="M3 8v8"/><path d="M21 8v8"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Haptic feedback</div>
+                  <div class="row-sub">Tactile vibration when tapping controls</div>
+                </div>
+                <label class="switch">
+                  <input id="pdHaptics" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8a6 6 0 0 0 12 0v-3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Artwork swipe gestures</div>
+                  <div class="row-sub">Swipe album cover left or right to skip tracks</div>
+                </div>
+                <label class="switch">
+                  <input id="pdArtworkGestures" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Edge volume gesture</div>
+                  <div class="row-sub">Slide vertically along the right edge to adjust PC volume</div>
+                </div>
+                <label class="switch">
+                  <input id="pdEdgeVolume" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Edge brightness gesture</div>
+                  <div class="row-sub">Slide vertically along the left edge to adjust screen brightness</div>
+                </div>
+                <label class="switch">
+                  <input id="pdEdgeBrightness" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8a6 6 0 0 0 12 0v-3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Double-tap to seek</div>
+                  <div class="row-sub">Double-tap left or right side of the player to jump backward or forward</div>
+                </div>
+                <label class="switch">
+                  <input id="pdDoubleTapSeek" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Double-tap seek interval</div>
+                  <div class="row-sub">Seconds skipped per double-tap gesture</div>
+                </div>
+                <select id="pdDoubleTapSeekSec" class="glass-select">
+                  <option value="5">5 seconds</option>
+                  <option value="10">10 seconds</option>
+                  <option value="15">15 seconds</option>
+                  <option value="30">30 seconds</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Hardware volume buttons control PC</div>
+                  <div class="row-sub">Use the phone's physical volume rocker to adjust Windows master volume</div>
+                </div>
+                <label class="switch">
+                  <input id="pdHwVolumeKeys" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
             </div>
           </div>
         </section>
@@ -468,6 +615,506 @@
             <div class="input-row">
               <input id="inputAddFolder" class="glass-input" type="text" placeholder="Add folder path (e.g. D:\Music or C:\Users\You\Music)" autocomplete="off" spellcheck="false" />
               <button id="btnAddFolder" class="secondary-btn sm" type="button">Add Folder</button>
+            </div>
+          </div>
+          <!-- Now Playing Display -->
+          <div class="card pd-card">
+            <div class="card-head">
+              <span class="section-label">NOW PLAYING DISPLAY</span>
+            </div>
+            <div class="pd-panel active">
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Music layout</div>
+                  <div class="row-sub">Choose which Now Playing layout is displayed</div>
+                </div>
+                <select id="pdLayoutMode" class="glass-select">
+                  <option value="1">1 · Dock</option>
+                  <option value="2">2 · Split Lyrics</option>
+                  <option value="3">3 · Pure Lyrics</option>
+                  <option value="4">4 · Typography</option>
+                  <option value="5">5 · Music Video</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Album cover style</div>
+                  <div class="row-sub">Visual framing for album artwork on Dock</div>
+                </div>
+                <select id="pdCoverStyle" class="glass-select">
+                  <option value="canvas">Canvas</option>
+                  <option value="minimal">Minimal</option>
+                  <option value="vinyl">Vinyl</option>
+                  <option value="cassette">Cassette</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Typography motion style</div>
+                  <div class="row-sub">Kinetic animation preset for Layout 4 (Typography)</div>
+                </div>
+                <select id="pdCinemaAnim" class="glass-select">
+                  <option value="studio">Studio</option>
+                  <option value="editorial">Editorial</option>
+                  <option value="collage">Collage</option>
+                  <option value="flight">Flight</option>
+                  <option value="cutout">Cutout</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Music Video motion style</div>
+                  <div class="row-sub">Kinetic typography feel for Layout 5 (Music Video)</div>
+                </div>
+                <select id="pdMvAnim" class="glass-select">
+                  <option value="flow">Flow</option>
+                  <option value="pulse">Pulse</option>
+                  <option value="kinetic">Kinetic</option>
+                  <option value="minimal">Minimal</option>
+                </select>
+              </div>
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Album artwork size</div>
+                  <div class="row-sub">Scale album cover size on Now Playing layouts</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdArtSizeScale" class="pd-slider" type="range" min="0.75" max="1.45" step="0.05" />
+                  <span id="pdArtSizeScaleVal" class="pd-slider-val mono-num">100%</span>
+                </div>
+              </div>
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Artwork corner roundness</div>
+                  <div class="row-sub">Corner radius of the album cover frame</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdArtCornerDp" class="pd-slider" type="range" min="0" max="36" step="2" />
+                  <span id="pdArtCornerDpVal" class="pd-slider-val mono-num">22 dp</span>
+                </div>
+              </div>
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Background dimness</div>
+                  <div class="row-sub">Darkness of the scrim over album-art backgrounds</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdBgDimAlpha" class="pd-slider" type="range" min="0.20" max="0.90" step="0.02" />
+                  <span id="pdBgDimAlphaVal" class="pd-slider-val mono-num">72%</span>
+                </div>
+              </div>
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">StandBy clock size</div>
+                  <div class="row-sub">Clock font size when shown on Now Playing</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdStandbyClockSize" class="pd-slider" type="range" min="16" max="52" step="2" />
+                  <span id="pdStandbyClockSizeVal" class="pd-slider-val mono-num">24 sp</span>
+                </div>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Auto-poster idle delay</div>
+                  <div class="row-sub">Switch to clean full-bleed Poster Mode after inactivity</div>
+                </div>
+                <select id="pdAutoPosterDelay" class="glass-select">
+                  <option value="0">Off</option>
+                  <option value="15">15 seconds</option>
+                  <option value="30">30 seconds</option>
+                  <option value="60">1 minute</option>
+                  <option value="120">2 minutes</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Animated album covers</div>
+                  <div class="row-sub">Stream Apple Music motion artwork when available</div>
+                </div>
+                <label class="switch">
+                  <input id="pdAnimatedArt" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">High-resolution album art</div>
+                  <div class="row-sub">Upgrade low-res thumbnails with crisp high-res covers</div>
+                </div>
+                <label class="switch">
+                  <input id="pdHighResArt" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Adaptive blurred background</div>
+                  <div class="row-sub">Soft album-art color mesh behind Now Playing</div>
+                </div>
+                <label class="switch">
+                  <input id="pdBlurredBg" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Dynamic accent color</div>
+                  <div class="row-sub">Tint controls and progress bar from album artwork</div>
+                </div>
+                <label class="switch">
+                  <input id="pdDynamicAccent" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="14" x2="4" y2="10"/><line x1="8" y1="18" x2="8" y2="6"/><line x1="12" y1="15" x2="12" y2="9"/><line x1="16" y1="19" x2="16" y2="5"/><line x1="20" y1="14" x2="20" y2="10"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Audio waveform visualizer</div>
+                  <div class="row-sub">Minimal 5-bar waveform beside the media source label</div>
+                </div>
+                <label class="switch">
+                  <input id="pdVisualizer" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Show player source badge</div>
+                  <div class="row-sub">Display Spotify, YouTube Music, or browser name on screen</div>
+                </div>
+                <label class="switch">
+                  <input id="pdShowSourceLabel" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Shuffle &amp; repeat controls</div>
+                  <div class="row-sub">Show shuffle and repeat toggles on the player</div>
+                </div>
+                <label class="switch">
+                  <input id="pdShuffleRepeat" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Show remaining track time</div>
+                  <div class="row-sub">Display countdown (-1:42) instead of total duration</div>
+                </div>
+                <label class="switch">
+                  <input id="pdShowRemainingTime" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lite visuals (battery saver)</div>
+                  <div class="row-sub">Disable heavy blur and motion covers for cooler thermals</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLiteVisuals" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">StandBy corner clock</div>
+                  <div class="row-sub">Show compact live clock in the corner while music plays</div>
+                </div>
+                <label class="switch">
+                  <input id="pdStandbyClockEnabled" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Poster Mode gesture</div>
+                  <div class="row-sub">Allow tapping into distraction-free Poster Mode</div>
+                </div>
+                <label class="switch">
+                  <input id="pdPosterModeEnabled" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Pause playback when muted</div>
+                  <div class="row-sub">Automatically pause track when master volume hits 0%</div>
+                </div>
+                <label class="switch">
+                  <input id="pdPauseWhenMuted" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Smooth volume transitions</div>
+                  <div class="row-sub">Ease volume ramps instead of jumping abruptly</div>
+                </div>
+                <label class="switch">
+                  <input id="pdSoftVolumeFade" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Lyrics Display -->
+          <div class="card pd-card">
+            <div class="card-head">
+              <span class="section-label">LYRICS DISPLAY</span>
+            </div>
+            <div class="pd-panel active">
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics font size</div>
+                  <div class="row-sub">Text size for Split and Pure Lyrics views</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdLyricsSizeSp" class="pd-slider" type="range" min="14" max="36" step="1" />
+                  <span id="pdLyricsSizeSpVal" class="pd-slider-val mono-num">22 sp</span>
+                </div>
+              </div>
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics line spacing</div>
+                  <div class="row-sub">Vertical breathing room between lyric lines</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdLyricsSpacingDp" class="pd-slider" type="range" min="8" max="32" step="1" />
+                  <span id="pdLyricsSpacingDpVal" class="pd-slider-val mono-num">16 dp</span>
+                </div>
+              </div>
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics timing offset</div>
+                  <div class="row-sub">Fine-tune sync ahead (+) or behind (−) audio</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdLyricsOffsetMs" class="pd-slider" type="range" min="-2000" max="2000" step="50" />
+                  <span id="pdLyricsOffsetMsVal" class="pd-slider-val mono-num">0 ms</span>
+                </div>
+              </div>
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics font weight</div>
+                  <div class="row-sub">Stroke weight for standard lyric typography</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdLyricsWeight" class="pd-slider" type="range" min="500" max="900" step="100" />
+                  <span id="pdLyricsWeightVal" class="pd-slider-val mono-num">700</span>
+                </div>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics alignment</div>
+                  <div class="row-sub">Horizontal text alignment in Split and Pure Lyrics views</div>
+                </div>
+                <select id="pdLyricsAlign" class="glass-select">
+                  <option value="left">Left</option>
+                  <option value="center">Center</option>
+                  <option value="right">Right</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics scroll feel</div>
+                  <div class="row-sub">Transition curve as active lines move into focus</div>
+                </div>
+                <select id="pdLyricsAnimMode" class="glass-select">
+                  <option value="smooth">Smooth</option>
+                  <option value="spring">Spring</option>
+                  <option value="minimal">Minimal</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l6 6"/><path d="M4 14l6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="M22 22l-5-10-5 10"/><path d="M14 18h6"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Romanized lyrics</div>
+                  <div class="row-sub">Show romanized transliteration for non-Latin tracks</div>
+                </div>
+                <select id="pdLyricsRomanized" class="glass-select">
+                  <option value="off">Off</option>
+                  <option value="below">Show below</option>
+                  <option value="replace">Replace original</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Standard lyrics font</div>
+                  <div class="row-sub">Primary typeface for Split and Pure Lyrics</div>
+                </div>
+                <select id="pdStandardLyricsFont" class="glass-select">
+                  <option value="inter">Inter</option>
+                  <option value="outfit">Outfit</option>
+                  <option value="newsreader">Newsreader</option>
+                  <option value="instrument_serif">Instrument Serif</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Typography font pairing</div>
+                  <div class="row-sub">Font selection style for Layout 4 (Typography)</div>
+                </div>
+                <select id="pdLyricsFontMode" class="glass-select">
+                  <option value="random">Dynamic pairing</option>
+                  <option value="editorial">Editorial Serif</option>
+                  <option value="modern">Modern Sans</option>
+                  <option value="classic">Classic Book</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics color palette</div>
+                  <div class="row-sub">Color treatment for active and background lyric lines</div>
+                </div>
+                <select id="pdLyricsColorMode" class="glass-select">
+                  <option value="dynamic">Dynamic from art</option>
+                  <option value="white">Pure monochrome</option>
+                  <option value="soft">Warm cream</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="6" y1="12" x2="18" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Word-by-word sync</div>
+                  <div class="row-sub">Highlight individual words as they are sung</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsWordSync" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Focus spotlight</div>
+                  <div class="row-sub">Emphasize the active line with elevated contrast</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsFocusSpotlight" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Blur inactive lines</div>
+                  <div class="row-sub">Soften surrounding lyric lines for depth</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsBlur" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Active line scale</div>
+                  <div class="row-sub">Gently enlarge the currently singing lyric line</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsLineScale" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Beat-pulse lyric motion</div>
+                  <div class="row-sub">Subtle rhythmic pulse on Typography &amp; MV lyrics</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsBeatJump" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="14" x2="4" y2="10"/><line x1="8" y1="18" x2="8" y2="6"/><line x1="12" y1="15" x2="12" y2="9"/><line x1="16" y1="19" x2="16" y2="5"/><line x1="20" y1="14" x2="20" y2="10"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Instrumental gap dots</div>
+                  <div class="row-sub">Show breathing dots during long instrumental breaks</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsGapDots" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8a6 6 0 0 0 12 0v-3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Tap lyric line to seek</div>
+                  <div class="row-sub">Jump playback directly to any tapped lyric line</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsTapSeek" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Lyrics ambient background</div>
+                  <div class="row-sub">Keep soft artwork ambiance behind Pure Lyrics</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsCanvasBg" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Hide already-sung lines</div>
+                  <div class="row-sub">Fade out past lines for a cleaner scrolling view</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsHidePlayed" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Hide upcoming lines</div>
+                  <div class="row-sub">Reveal only the active line as it arrives</div>
+                </div>
+                <label class="switch">
+                  <input id="pdLyricsHideUnplayed" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
             </div>
           </div>
         </section>
@@ -678,6 +1325,143 @@
           </div>
 
           <div id="facesPresetGrid" class="faces-grid"></div>
+          <!-- Clock & StandBy -->
+          <div class="card pd-card" style="margin-top:16px;">
+            <div class="card-head">
+              <span class="section-label">CLOCK &amp; STANDBY</span>
+            </div>
+            <div class="pd-panel active">
+              <div class="pd-row pd-row-slider">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Dock background dimness</div>
+                  <div class="row-sub">Soften bright clock face backgrounds for desk viewing</div>
+                </div>
+                <div class="pd-slider-wrap">
+                  <input id="pdDockBgDimPct" class="pd-slider" type="range" min="10" max="60" step="5" />
+                  <span id="pdDockBgDimPctVal" class="pd-slider-val mono-num">30%</span>
+                </div>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Auto-cycle clock faces</div>
+                  <div class="row-sub">Automatically rotate through your saved clock faces</div>
+                </div>
+                <select id="pdFaceAutoCycleMin" class="glass-select">
+                  <option value="0">Off</option>
+                  <option value="5">Every 5 minutes</option>
+                  <option value="15">Every 15 minutes</option>
+                  <option value="30">Every 30 minutes</option>
+                  <option value="60">Every hour</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Night Clock idle delay</div>
+                  <div class="row-sub">Wait time after media pauses before dimming to Night Clock</div>
+                </div>
+                <select id="pdNightClockDelaySec" class="glass-select">
+                  <option value="5">5 seconds</option>
+                  <option value="12">12 seconds</option>
+                  <option value="30">30 seconds</option>
+                  <option value="60">1 minute</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Dock idle return timeout</div>
+                  <div class="row-sub">Return to Clock Faces after inactivity on other Dock tabs</div>
+                </div>
+                <select id="pdDockIdleTimeoutSec" class="glass-select">
+                  <option value="0">Never</option>
+                  <option value="30">30 seconds</option>
+                  <option value="60">1 minute</option>
+                  <option value="120">2 minutes</option>
+                  <option value="300">5 minutes</option>
+                </select>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">24-hour clock format</div>
+                  <div class="row-sub">Display 24h time (14:30) instead of 12h (2:30)</div>
+                </div>
+                <label class="switch">
+                  <input id="pdClock24h" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Show StandBy clock on Dock layout</div>
+                  <div class="row-sub">Display large clock and date alongside artwork on Layout 1</div>
+                </div>
+                <label class="switch">
+                  <input id="pdDockShowClock" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Now Playing caption on Clock Faces</div>
+                  <div class="row-sub">Show subtle Track · Artist line on your desk clock</div>
+                </div>
+                <label class="switch">
+                  <input id="pdFaceNowPlaying" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M12 18h.01"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Enable Dock Mode</div>
+                  <div class="row-sub">Allow full-screen landscape Dock &amp; Clock Faces mode</div>
+                </div>
+                <label class="switch">
+                  <input id="pdDockModeEnabled" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Pure-black Night Clock when idle</div>
+                  <div class="row-sub">Switch to an ultra-dim OLED clock when media is paused</div>
+                </div>
+                <label class="switch">
+                  <input id="pdNightClock" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">Auto-dim when PC locks</div>
+                  <div class="row-sub">Gently dim the dock display when you press Win+L</div>
+                </div>
+                <label class="switch">
+                  <input id="pdDimOnLock" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+              <div class="pd-row">
+                <span class="pd-row-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
+                <div class="pd-row-text">
+                  <div class="row-title">OLED burn-in pixel shift</div>
+                  <div class="row-sub">Subtly shift display elements every minute to protect AMOLED</div>
+                </div>
+                <label class="switch">
+                  <input id="pdOledShift" type="checkbox" />
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- 6. SETTINGS VIEW (Consolidated 4 Segmented Sub-Tabs) -->
@@ -685,7 +1469,7 @@
           <div class="view-header">
             <div>
               <h1 class="view-title">Settings</h1>
-              <p class="view-sub">Appearance, startup, hotkeys, connection diagnostics and updates</p>
+              <p class="view-sub">Appearance, startup, shortcuts, network and updates</p>
             </div>
           </div>
 
@@ -694,7 +1478,7 @@
               <button class="seg-btn active" data-settings-tab="appearance" role="tab" aria-selected="true" type="button">Appearance</button>
               <button class="seg-btn" data-settings-tab="general" role="tab" aria-selected="false" type="button">General &amp; shortcuts</button>
               <button class="seg-btn" data-settings-tab="connection" role="tab" aria-selected="false" type="button">Connection &amp; backup</button>
-              <button class="seg-btn" data-settings-tab="updates" role="tab" aria-selected="false" type="button">Updates, logs &amp; about</button>
+              <button class="seg-btn" data-settings-tab="updates" role="tab" aria-selected="false" type="button">Updates &amp; about</button>
             </div>
           </div>
 
@@ -707,7 +1491,7 @@
                   <span class="tp-card"></span>
                 </div>
                 <div class="theme-card-title">Dark</div>
-                <div class="theme-card-sub">Matte #262626 charcoal</div>
+                <div class="theme-card-sub">Matte charcoal</div>
               </button>
 
               <button class="theme-card" data-theme-card="creamy_white" type="button">
@@ -716,7 +1500,7 @@
                   <span class="tp-card"></span>
                 </div>
                 <div class="theme-card-title">Creamy light</div>
-                <div class="theme-card-sub">Warm #FAF6EE paper</div>
+                <div class="theme-card-sub">Warm paper</div>
               </button>
 
               <button class="theme-card" data-theme-card="blurred_glass" type="button">
@@ -725,7 +1509,7 @@
                   <span class="tp-card"></span>
                 </div>
                 <div class="theme-card-title">Clear glass</div>
-                <div class="theme-card-sub">Frosted Windows 11 glass, no tint</div>
+                <div class="theme-card-sub">Frosted Windows 11 glass</div>
               </button>
             </div>
 
@@ -747,7 +1531,7 @@
               <div class="setting-row">
                 <div>
                   <div class="row-title">Frosted glass surface veil</div>
-                  <div class="row-sub">Applies to Clear glass — pure untinted frost, zero color mud</div>
+                  <div class="row-sub">Adjust frost strength for Clear glass mode</div>
                 </div>
                 <div class="tint-slider-wrap">
                   <span class="tint-end">Clear</span>
@@ -776,7 +1560,7 @@
               <div class="setting-row">
                 <div>
                   <div class="row-title">Start minimized in tray</div>
-                  <div class="row-sub">Boot straight into lightweight tray daemon mode</div>
+                  <div class="row-sub">Start quietly in the system tray</div>
                 </div>
                 <label class="switch">
                   <input id="toggleStartHidden" type="checkbox" />
@@ -787,21 +1571,14 @@
               <div class="setting-row">
                 <div>
                   <div class="row-title">Close button minimizes to tray</div>
-                  <div class="row-sub">Frees UI memory — keeps background daemon under 15 MB RAM</div>
+                  <div class="row-sub">Keep Solenne running quietly in the system tray when closed</div>
                 </div>
                 <label class="switch">
                   <input id="toggleCloseToTray" type="checkbox" />
                   <span class="switch-track"></span>
                 </label>
               </div>
-              <div class="hairline-sep"></div>
-              <div class="setting-row">
-                <div>
-                  <div class="row-title">First-time setup walkthrough</div>
-                  <div class="row-sub">Re-run the 5-step onboarding for theme, firewall, startup and phone pairing</div>
-                </div>
-                <button id="btnReplayOnboarding" class="secondary-btn sm" type="button">Launch Setup</button>
-              </div>
+
             </div>
 
             <div class="card">
@@ -831,7 +1608,7 @@
               <div class="setting-row">
                 <div>
                   <div class="row-title">Errors &amp; warnings</div>
-                  <div class="row-sub">Alert when an action, ADB bridge, or sync error occurs</div>
+                  <div class="row-sub">Show alerts if connection or sync runs into an issue</div>
                 </div>
                 <label class="switch">
                   <input id="toggleNotifyErrors" type="checkbox" />
@@ -910,57 +1687,49 @@
             </div>
           </div>
 
-          <!-- Sub-tab 6C: Connection & backup -->
+          <!-- Sub-tab 6C: Network & Data -->
           <div id="settings-panel-connection" class="settings-panel">
             <div class="card">
               <div class="card-head">
-                <span class="section-label">CONNECTION &amp; DIAGNOSTICS</span>
-                <span id="settingsPortPill" class="micro-pill mono-num">TLS :9443</span>
+                <span class="section-label">LOCAL NETWORK</span>
               </div>
-
-              <div class="input-row">
-                <input id="inputAdbPath" class="glass-input mono-num" type="text" placeholder="adb (or full path to adb.exe)" autocomplete="off" spellcheck="false" />
-                <button id="btnSaveAdb" class="secondary-btn sm" type="button">Save ADB</button>
-                <button id="btnTestAdb" class="secondary-btn sm" type="button">Test ADB</button>
-              </div>
-              <div class="row-sub mono-num">ADB status: <span id="settingsAdbStatus">Idle</span></div>
-
-              <div class="hairline-sep"></div>
 
               <div class="setting-row">
                 <div>
-                  <div class="row-title">Windows Firewall rule (TCP 9443)</div>
-                  <div id="firewallStatusText" class="row-sub">Not checked yet</div>
+                  <div class="row-title">Windows Firewall access</div>
+                  <div id="firewallStatusText" class="row-sub">Allow private Wi-Fi sync with your phone</div>
                 </div>
                 <div class="inline-actions">
-                  <button id="btnAllowFirewall" class="secondary-btn sm hidden" type="button">Allow Port</button>
-                  <button id="btnCheckFirewall" class="secondary-btn sm" type="button">Check Firewall</button>
+                  <button id="btnAllowFirewall" class="secondary-btn sm hidden" type="button">Allow</button>
+                  <button id="btnCheckFirewall" class="secondary-btn sm" type="button">Check</button>
                 </div>
               </div>
             </div>
 
             <div class="card">
               <div class="card-head">
-                <span class="section-label">BACKUP &amp; RESET</span>
+                <span class="section-label">DATA &amp; RESET</span>
                 <span id="backupFeedback" class="micro-pill hidden">Saved</span>
               </div>
-              <p class="row-sub">Export or import your Solenne preferences as JSON. Pairing keys and device tokens are always excluded from exports.</p>
-              <div class="inline-actions">
-                <button id="btnExportSettings" class="secondary-btn sm" type="button">Export JSON</button>
-                <button id="btnToggleImport" class="secondary-btn sm" type="button">Import JSON</button>
-                <button id="btnResetSettings" class="ghost-btn danger" type="button">Reset Defaults</button>
-              </div>
-              <div id="importBox" class="import-box hidden">
-                <textarea id="importTextarea" class="glass-textarea mono-num" rows="4" placeholder="Paste exported Solenne settings JSON here..."></textarea>
-                <div class="inline-actions">
-                  <button id="btnApplyImport" class="primary-btn sm" type="button">Apply Import</button>
-                  <button id="btnCancelImport" class="secondary-btn sm" type="button">Cancel</button>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Reset preferences</div>
+                  <div class="row-sub">Restore default theme, Deck profiles, and sync settings</div>
                 </div>
+                <button id="btnResetSettings" class="secondary-btn sm" type="button">Reset Defaults</button>
+              </div>
+              <div class="hairline-sep" style="margin:10px 0;"></div>
+              <div class="setting-row">
+                <div>
+                  <div class="row-title">Uninstall Solenne</div>
+                  <div class="row-sub">Remove Solenne and wipe all saved data, paired devices, and AppData folders</div>
+                </div>
+                <button id="btnOpenUninstallWizard" class="ghost-btn danger" type="button">Uninstall</button>
               </div>
             </div>
           </div>
 
-          <!-- Sub-tab 6D: Updates, logs & about -->
+          <!-- Sub-tab 6D: Updates & About -->
           <div id="settings-panel-updates" class="settings-panel">
             <div class="card">
               <div class="card-head">
@@ -969,8 +1738,8 @@
               </div>
               <div class="setting-row">
                 <div>
-                  <div class="row-title">GitHub Release Checker</div>
-                  <div id="updateStatusText" class="row-sub">Checks omkarnub/Solenne on GitHub Releases</div>
+                  <div class="row-title">Check for updates</div>
+                  <div id="updateStatusText" class="row-sub">Keep Solenne up to date with the latest release</div>
                 </div>
                 <div class="inline-actions">
                   <button id="btnInstallUpdate" class="primary-btn sm hidden" type="button">Download &amp; Install</button>
@@ -992,32 +1761,13 @@
 
             <div class="card">
               <div class="card-head">
-                <span class="section-label">RECENT ACTIVITY</span>
-                <div class="inline-actions">
-                  <button id="btnOpenDataFolder" class="secondary-btn sm" type="button">Open Folder</button>
-                  <button id="btnCopyLogs" class="secondary-btn sm" type="button">Copy</button>
-                  <button id="btnClearLogs" class="secondary-btn sm" type="button">Clear</button>
-                </div>
-              </div>
-              <div class="filter-pills" role="group" aria-label="Filter logs" style="margin-bottom:10px;">
-                <button class="filter-pill active" data-log-filter="all" type="button">All</button>
-                <button class="filter-pill" data-log-filter="info" type="button">Info</button>
-                <button class="filter-pill" data-log-filter="warn" type="button">Warn</button>
-                <button class="filter-pill" data-log-filter="error" type="button">Error</button>
-              </div>
-              <div id="logsList" class="logs-list mono-num"></div>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
                 <span class="section-label">ABOUT SOLENNE</span>
                 <span class="micro-pill mono-num">v1.0.0</span>
               </div>
               <div class="row-title">Solenne PC Companion</div>
-              <p class="row-sub">Local-First (Direct LAN / USB Sync) Windows 11 companion for your Android desk controller. Direct TLS WebSocket sync over LAN or USB ADB (optional weather and lyrics lookups use external services when enabled).</p>
-              <div class="hairline-sep"></div>
-              <div class="row-sub">Built with Rust, Tauri v2, Windows GSMTC, rustls, lofty, qrcode, window-vibrancy (MIT / Apache-2.0 licences).</div>
-              <div class="row-sub" style="margin-top:6px;">Support &amp; feedback: <a href="mailto:support.solennedeck@gmail.com" style="color:inherit;text-decoration:underline;">support.solennedeck@gmail.com</a></div>
+              <p class="row-sub">Private, local-first Windows companion for your Android desk dock. Connects directly over Wi-Fi or USB with zero cloud account required.</p>
+              <div class="hairline-sep" style="margin:12px 0;"></div>
+              <div class="row-sub">Support &amp; feedback: <a href="mailto:support.solennedeck@gmail.com" style="color:inherit;text-decoration:underline;">support.solennedeck@gmail.com</a></div>
             </div>
           </div>
         </section>
@@ -1043,5 +1793,6 @@
   <script src="deck_studio.js"></script>
   <script src="solenne-inline-slider.js"></script>
   <script src="setup_wizard.js"></script>
+  <script src="uninstall_wizard.js"></script>
 </body>
 </html>

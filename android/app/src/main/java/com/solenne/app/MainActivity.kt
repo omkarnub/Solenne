@@ -101,6 +101,10 @@ class MainActivity : ComponentActivity() {
         setTurnScreenOn(enabled)
     }
 
+    fun releaseLockScreenWake() {
+        applyLockScreenWake(false)
+    }
+
     private fun applySmoothWindowFade() {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -199,6 +203,93 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
+                            // Live-apply Remote Phone Dock Settings pushed from Solenne PC
+                            fun applyRemoteTo(base: SolenneSettings, r: RemotePhoneSettings): SolenneSettings = base.copy(
+                                layoutMode = r.layoutMode,
+                                coverStyle = r.coverStyle,
+                                cinemaAnimMode = r.cinemaAnimMode,
+                                mvAnimMode = r.mvAnimMode,
+                                artSizeScale = r.artSizeScale,
+                                artCornerDp = r.artCornerDp,
+                                bgDimAlpha = r.bgDimAlpha,
+                                standbyClockSizeSp = r.standbyClockSizeSp,
+                                autoPosterDelaySec = r.autoPosterDelaySec,
+                                animatedArtEnabled = r.animatedArtEnabled,
+                                highResArtEnabled = r.highResArtEnabled,
+                                useBlurredBg = r.useBlurredBg,
+                                dynamicAccentEnabled = r.dynamicAccentEnabled,
+                                audioVisualizerEnabled = r.audioVisualizerEnabled,
+                                showSourceLabel = r.showSourceLabel,
+                                showShuffleRepeat = r.showShuffleRepeat,
+                                showRemainingTime = r.showRemainingTime,
+                                liteVisualsEnabled = r.liteVisualsEnabled,
+                                dockShowClock = r.dockShowClock,
+                                standbyClockEnabled = r.standbyClockEnabled,
+                                posterModeEnabled = r.posterModeEnabled,
+                                pauseWhenMutedEnabled = r.pauseWhenMutedEnabled,
+                                softVolumeFadeEnabled = r.softVolumeFadeEnabled,
+                                lyricsSizeSp = r.lyricsSizeSp,
+                                lyricsSpacingDp = r.lyricsSpacingDp,
+                                lyricsOffsetMs = r.lyricsOffsetMs,
+                                standardLyricsWeight = r.standardLyricsWeight,
+                                lyricsAlignment = r.lyricsAlignment,
+                                lyricsAnimMode = r.lyricsAnimMode,
+                                lyricsRomanizedMode = r.lyricsRomanizedMode,
+                                standardLyricsFont = r.standardLyricsFont,
+                                lyricsFontMode = r.lyricsFontMode,
+                                lyricsColorMode = r.lyricsColorMode,
+                                lyricsWordSync = r.lyricsWordSync,
+                                lyricsFocusSpotlight = r.lyricsFocusSpotlight,
+                                lyricsBlurInactive = r.lyricsBlurInactive,
+                                lyricsLineScale = r.lyricsLineScale,
+                                lyricsBeatJumpEnabled = r.lyricsBeatJumpEnabled,
+                                lyricsGapDots = r.lyricsGapDots,
+                                lyricsTapToSeek = r.lyricsTapToSeek,
+                                lyricsCanvasBgEnabled = r.lyricsCanvasBgEnabled,
+                                lyricsHidePlayed = r.lyricsHidePlayed,
+                                lyricsHideUnplayed = r.lyricsHideUnplayed,
+                                dockBgDimPct = r.dockBgDimPct,
+                                faceAutoCycleMin = r.faceAutoCycleMin,
+                                nightClockDelaySec = r.nightClockDelaySec,
+                                dockIdleTimeoutSec = r.dockIdleTimeoutSec,
+                                clock24Hour = r.clock24Hour,
+                                faceNowPlayingLineEnabled = r.faceNowPlayingLineEnabled,
+                                dockModeEnabled = r.dockModeEnabled,
+                                dockDimOnPcLock = r.dockDimOnPcLock,
+                                nightClockModeEnabled = r.nightClockModeEnabled,
+                                oledBurnInProtection = r.oledBurnInProtection,
+                                autoSwitchToMusicOnPlay = r.autoSwitchToMusicOnPlay,
+                                homeThemeMode = r.homeThemeMode,
+                                defaultDockScreen = r.defaultDockScreen,
+                                keepScreenOnMode = r.keepScreenOnMode,
+                                doubleTapSeekSec = r.doubleTapSeekSec,
+                                autoStartOnPcConnect = r.autoStartOnPcConnect,
+                                autoStartOnCharge = r.autoStartOnCharge,
+                                hapticsEnabled = r.hapticsEnabled,
+                                artworkGesturesEnabled = r.artworkGesturesEnabled,
+                                edgeVolumeGestureEnabled = r.edgeVolumeGestureEnabled,
+                                edgeBrightnessGestureEnabled = r.edgeBrightnessGestureEnabled,
+                                doubleTapSeekEnabled = r.doubleTapSeekEnabled,
+                                hwVolumeKeysEnabled = r.hwVolumeKeysEnabled,
+                            )
+
+                            LaunchedEffect(ui.remotePhoneSettings?.nonce) {
+                                val r = ui.remotePhoneSettings ?: return@LaunchedEffect
+                                val updated = applyRemoteTo(liveSettings, r)
+                                liveSettings = updated
+                                settingsStore.update { cur -> applyRemoteTo(cur, r) }
+                            }
+
+                            // When PC connects without prior PC-pushed settings, mirror Phone's current settings to PC
+                            LaunchedEffect(ui.isConnected) {
+                                if (ui.isConnected) {
+                                    delay(550L)
+                                    if (ui.isConnected && ui.remotePhoneSettings == null) {
+                                        client.sendPhoneSettings(liveSettings)
+                                    }
+                                }
+                            }
+
                             LaunchedEffect(
                                 liveSettings.highResArtEnabled,
                                 liveSettings.animatedArtEnabled,
@@ -246,6 +337,7 @@ class MainActivity : ComponentActivity() {
                                     onCommitSettings = { next ->
                                         liveSettings = next
                                         scope.launch { settingsStore.update { next } }
+                                        client.sendPhoneSettings(next)
                                     },
                                 )
                             }
@@ -387,6 +479,9 @@ fun PairingScreen(
     ui: SolenneUiState,
     onPair: (String, String) -> Unit,
     onRescan: () -> Unit,
+    onPairUri: ((String) -> Unit)? = null,
+    onConfirmSas: (() -> Unit)? = null,
+    onRejectSas: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     onPairingComplete: (() -> Unit)? = null,
     onGoHome: (() -> Unit)? = null,
@@ -397,6 +492,9 @@ fun PairingScreen(
         ui = ui,
         onPair = onPair,
         onRescan = onRescan,
+        onPairUri = onPairUri,
+        onConfirmSas = onConfirmSas,
+        onRejectSas = onRejectSas,
         onBack = onBack,
         onPairingComplete = onPairingComplete,
         onGoHome = onGoHome,
@@ -623,7 +721,24 @@ fun SolennePagedWorkspace(
     LaunchedEffect(inDockMode) {
         SolenneAppLifecycle.isInDockMode = inDockMode
     }
-    LaunchedEffect(settings.autoStartOnCharge, settings.autoStartOnPcConnect, settings.onboardingCompleted, showPairingModal) {
+    val lifecycleOwnerForAutoStart = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var autoStartResumeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwnerForAutoStart) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                autoStartResumeTick++
+            }
+        }
+        lifecycleOwnerForAutoStart.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwnerForAutoStart.lifecycle.removeObserver(obs) }
+    }
+    LaunchedEffect(
+        settings.autoStartOnCharge,
+        settings.autoStartOnPcConnect,
+        settings.onboardingCompleted,
+        showPairingModal,
+        autoStartResumeTick,
+    ) {
         val canWakeFromBg = android.provider.Settings.canDrawOverlays(appContext)
         SolenneAutoStartService.sync(
             appContext,
@@ -640,6 +755,9 @@ fun SolennePagedWorkspace(
             launchedByPcAutoStart = (externalDockLaunchReason == "pc_connect")
             sawPcConnectedInDock = ui.isConnected
             inDockMode = true
+            if (!ui.isConnected) {
+                client.reconnectNow()
+            }
         }
     }
     var showQuickSettings by remember { mutableStateOf(false) }
@@ -776,12 +894,13 @@ fun SolennePagedWorkspace(
     // Auto-Sleep when PC turns off: if launched by PC-boot Auto-Start and PC stays offline for 8s,
     // smoothly fade to black, dismiss Dock to background, and release screen wake so display sleeps.
     LaunchedEffect(inDockMode, ui.isConnected, launchedByPcAutoStart, sawPcConnectedInDock, settings.autoStartOnPcConnect) {
-        if (inDockMode && launchedByPcAutoStart && sawPcConnectedInDock && settings.autoStartOnPcConnect && !ui.isConnected) {
-            delay(8_000L)
+        if (inDockMode && launchedByPcAutoStart && settings.autoStartOnPcConnect && !ui.isConnected) {
+            // Brief 4s grace window for transient Wi-Fi blips, then cleanly release wake-lock & dismiss to lockscreen
+            delay(4_000L)
             if (!ui.isConnected && inDockMode && launchedByPcAutoStart) {
                 transitionVeil.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 560, easing = AppleFluidEasing),
+                    animationSpec = tween(durationMillis = 480, easing = AppleFluidEasing),
                 )
                 showQuickSettings = false
                 launchedByPcAutoStart = false
@@ -921,6 +1040,32 @@ fun SolennePagedWorkspace(
     LaunchedEffect(pagerState.settledPage, enabledPages, pendingFadeTarget) {
         if (pendingFadeTarget == null && musicAutoSwitchedToClock && enabledPages.getOrNull(pagerState.settledPage) != SolennePage.CLOCK) {
             musicAutoSwitchedToClock = false
+        }
+    }
+
+    // Smooth fade-out if PC abruptly disconnects during Music playback (900ms grace for Wi-Fi blips,
+    // then silky obsidian veil fade-out to Clock Faces so it never abruptly cuts/freezes mid-song).
+    var hadConnectedMusic by remember { mutableStateOf(false) }
+    LaunchedEffect(inDockMode, ui.isConnected, pagerState.settledPage, enabledPages, showSettings, isFacesEditing) {
+        val onMusicPage = inDockMode && enabledPages.getOrNull(pagerState.settledPage) == SolennePage.MUSIC
+        if (onMusicPage && ui.isConnected) {
+            hadConnectedMusic = true
+            return@LaunchedEffect
+        }
+        if (!onMusicPage) {
+            hadConnectedMusic = false
+            return@LaunchedEffect
+        }
+        if (hadConnectedMusic && !ui.isConnected && !showSettings && !isFacesEditing) {
+            delay(900L)
+            if (!ui.isConnected && inDockMode && enabledPages.getOrNull(pagerState.settledPage) == SolennePage.MUSIC) {
+                hadConnectedMusic = false
+                val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
+                if (clockIdx >= 0 && pagerState.currentPage != clockIdx) {
+                    musicAutoSwitchedToClock = true
+                    requestSmoothFadeToPage(clockIdx)
+                }
+            }
         }
     }
 
@@ -1250,6 +1395,117 @@ fun SolennePagedWorkspace(
             )
         }
 
+        // First-visit per-page contextual hint strip (shown once per Dock page, monochrome editorial style)
+        val activeDockHintPage = enabledPages.getOrNull(pagerState.currentPage)
+        val hintPrefs = remember(appContext) {
+            appContext.getSharedPreferences("solenne_page_hints", android.content.Context.MODE_PRIVATE)
+        }
+        var activeHintKey by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(inDockMode, activeDockHintPage, showQuickSettings, isFacesEditing) {
+            if (!inDockMode || showQuickSettings || isFacesEditing || activeDockHintPage == null) {
+                activeHintKey = null
+                return@LaunchedEffect
+            }
+            val key = "seen_${activeDockHintPage.id}"
+            if (hintPrefs.getBoolean(key, false)) {
+                activeHintKey = null
+                return@LaunchedEffect
+            }
+            activeHintKey = null
+            delay(650L)
+            if (!hintPrefs.getBoolean(key, false)) {
+                activeHintKey = activeDockHintPage.id
+            }
+        }
+        val hintContent: Pair<String, String>? = when (activeHintKey) {
+            SolennePage.MUSIC.id -> "Music Dock" to "Swipe up/down for layouts · Left/right edges adjust volume & brightness · Double-tap cover for Poster Mode"
+            SolennePage.CLOCK.id -> "Clock Faces" to "Swipe up or down to switch faces · Tap anywhere for controls · Push custom faces anytime from PC"
+            SolennePage.DECK.id -> "Macro Deck" to "Tap tiles to trigger PC actions · Drag sliders for live volume & brightness · Switch profiles above"
+            SolennePage.STATS.id -> "PC Telemetry" to "Live CPU, GPU & RAM metrics · Tap any metric card to inspect top running processes"
+            SolennePage.FOCUS.id -> "Focus Timer" to "Tap Start for a Pomodoro session · Switch Focus, Short Break, or Long Break anytime"
+            SolennePage.NUMPAD.id -> "Wireless Numpad" to "Tap keys to type numbers directly on your connected Windows PC"
+            else -> null
+        }
+        val hintIsLight = (
+            activeDockHintPage == SolennePage.DECK ||
+                activeDockHintPage == SolennePage.STATS ||
+                activeDockHintPage == SolennePage.FOCUS ||
+                activeDockHintPage == SolennePage.NUMPAD
+            ) && !rememberHomePalette(settings.homeThemeMode).isDark
+
+        AnimatedVisibility(
+            visible = inDockMode && !showQuickSettings && !isFacesEditing && hintContent != null,
+            enter = fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 2 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(24f)
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 26.dp),
+        ) {
+            val (hintTitle, hintBody) = hintContent ?: ("" to "")
+            val dismissHint: () -> Unit = {
+                activeHintKey?.let { id ->
+                    hintPrefs.edit().putBoolean("seen_$id", true).apply()
+                }
+                activeHintKey = null
+            }
+            val bgCol = if (hintIsLight) Color(0xF2FAF6EE) else Color(0xEB18181A)
+            val borderCol = if (hintIsLight) Color(0x26231F1B) else Color(0x28FFFFFF)
+            val titleCol = if (hintIsLight) Color(0xFF1F1D1A) else Color(0xFFF5F3EE)
+            val bodyCol = if (hintIsLight) Color(0xB8231F1B) else Color(0xB3FFFFFF)
+            val btnBg = if (hintIsLight) Color(0xFF231F1B) else Color(0xFFF5F3EE)
+            val btnInk = if (hintIsLight) Color(0xFFFAF6EE) else Color(0xFF141416)
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bgCol)
+                    .border(1.dp, borderCol, RoundedCornerShape(12.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = dismissHint,
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = hintTitle,
+                        color = titleCol,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = hintBody,
+                        color = bodyCol,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp,
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(btnBg)
+                        .clickable(onClick = dismissHint)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = "Got it",
+                        color = btnInk,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
         // Ultra-minimal bottom-center screen indicator (active line + inactive dots; zero card chrome)
         AnimatedVisibility(
             visible = showBottomIndicator && !isFacesEditing && !showSettings,
@@ -1318,17 +1574,20 @@ fun SolennePagedWorkspace(
                 ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
-        LaunchedEffect(inDockMode, isCharging, settings.keepScreenOnMode, hostActivity) {
+        LaunchedEffect(inDockMode, ui.isConnected, isCharging, settings.keepScreenOnMode, hostActivity) {
             val win = hostActivity?.window ?: return@LaunchedEffect
             val keepOn = when (settings.keepScreenOnMode) {
-                "always" -> inDockMode
-                "charging" -> inDockMode && isCharging
+                "always" -> inDockMode && ui.isConnected
+                "charging" -> inDockMode && ui.isConnected && isCharging
                 else -> false
             }
             if (keepOn) {
                 win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
                 win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (!ui.isConnected) {
+                    (hostActivity as? MainActivity)?.releaseLockScreenWake()
+                }
             }
         }
         DisposableEffect(Unit) {
@@ -1471,6 +1730,9 @@ fun SolennePagedWorkspace(
                 ui = ui,
                 onPair = { host, code -> client.pair(host, code) },
                 onRescan = { client.rescanForPc() },
+                onPairUri = { rawUri -> client.pairWithUri(rawUri) },
+                onConfirmSas = { client.confirmPairingSas() },
+                onRejectSas = { client.rejectPairingSas() },
                 onBack = {
                     completeOnboardingIfNeeded()
                     showPairingModal = false
@@ -2007,6 +2269,12 @@ fun MusicScreen(
         val curEffectiveLayoutMode by rememberUpdatedState(effectiveLayoutMode)
         val curIsLandscape by rememberUpdatedState(isLandscape)
 
+        val disconnectFadeAlpha by animateFloatAsState(
+            targetValue = if (!ui.isConnected && ui.track != null) 0.28f else 1f,
+            animationSpec = tween(durationMillis = 680, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)),
+            label = "music_disconnect_fade",
+        )
+
         // Main Music Surface (layout switching uses the dedicated auto-hide Layout icon)
         Box(
             modifier = Modifier
@@ -2014,7 +2282,7 @@ fun MusicScreen(
                 .graphicsLayer {
                     scaleX = contentScale
                     scaleY = contentScale
-                    alpha = contentAlpha
+                    alpha = contentAlpha * disconnectFadeAlpha
                     translationX = shiftX.toPx()
                     translationY = shiftY.toPx()
                 },
@@ -2127,7 +2395,7 @@ fun MusicScreen(
                 )
             }
 
-            // Minimal borderless Layout icon (auto-hides with Dock HUD; sits cleanly left of the top-right Settings gear)
+            // Minimal borderless Layout icon (auto-hides with Dock HUD; sits cleanly side-by-side left of the 44.dp Settings gear)
             AnimatedVisibility(
                 visible = !isPosterMode && (dockHudVisible || showLayoutPicker),
                 enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.90f),
@@ -2135,7 +2403,7 @@ fun MusicScreen(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .zIndex(25f)
-                    .padding(top = 12.dp, end = 54.dp),
+                    .padding(top = 12.dp, end = 58.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2156,11 +2424,11 @@ fun MusicScreen(
                         )
                     }
 
-                    // Minimal borderless Layout icon (opens sleek SVG wireframe layout picker)
+                    // Minimal borderless Layout icon (matches 44.dp touch target & vertical center of Settings gear)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -2172,11 +2440,11 @@ fun MusicScreen(
                             ),
                     ) {
                         val iconAlpha by animateFloatAsState(
-                            targetValue = if (showLayoutPicker) 0.96f else 0.56f,
+                            targetValue = if (showLayoutPicker) 0.96f else 0.72f,
                             animationSpec = tween(200, easing = AppleFluidEasing),
                             label = "layout_icon_alpha",
                         )
-                        Canvas(modifier = Modifier.size(17.dp)) {
+                        Canvas(modifier = Modifier.size(18.dp)) {
                             val w = size.width
                             val h = size.height
                             val stroke = Stroke(

@@ -287,7 +287,7 @@ pub fn build_catalog() -> DeckCatalogResponse {
 fn is_power_action(action: &str) -> bool {
     matches!(
         action,
-        "lock" | "sleep" | "hibernate" | "sign_out" | "shutdown" | "restart"
+        "sleep" | "hibernate" | "sign_out" | "shutdown" | "restart"
     )
 }
 
@@ -461,7 +461,7 @@ fn execute_single_action(
         "terminal" => open_windows_app("wt.exe")?,
         "widget_brightness" | "widget_volume" | "display_mode" | "open_windows" | "open_clipboard"
         | "stat_battery" | "stat_cpu" | "stat_ram" | "stat_gpu" => {}
-        "lock" => lock_windows_workstation(),
+        "lock" | "lock_pc" => lock_windows_workstation(),
         "sleep" => sleep_windows_pc(),
         "hibernate" => hibernate_windows_pc(),
         "sign_out" => sign_out_windows_pc(),
