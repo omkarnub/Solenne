@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="#install">
-  <img src="docs/media/solenne-hero.svg" width="100%" alt="Solenne — Release PC v1.0.0 / Android v0.1.0, Windows 11, Android 10+, ~5.8 MB RAM, 0% Idle CPU, All Rights Reserved" />
+  <img src="docs/media/solenne-hero.svg" width="100%" alt="Solenne — Release PC v1.0.0 / Android v1.0.0, Windows 11, Android 10+, ~5.8 MB RAM, 0% Idle CPU, All Rights Reserved" />
 </a>
 
 <br /><br />
@@ -17,7 +17,20 @@
 <br />
 
 <p>
-  <a href="#overview">Overview</a> &nbsp;&middot;&nbsp;
+  <strong>Turn any Android phone into a Stream Deck, Apple StandBy clock, synced-lyrics music display, and live PC telemetry panel for Windows 11.</strong><br />
+  Local-first over encrypted Wi-Fi or zero-setup USB — powered by a <strong>~5.8 MB Rust tray daemon</strong> with <strong>0% idle CPU</strong>, zero cloud accounts, and zero subscriptions.
+</p>
+
+<br />
+
+<img src="docs/media/showcase/hero-ecosystem.png" width="100%" alt="Windows 11 desktop paired with Solenne Android landscape desk dock" />
+<br />
+<sub><em>Your Windows 11 desktop stays clean and distraction-free while Solenne runs silently in the tray and drives your desk dock.</em></sub>
+
+<br /><br />
+
+<p>
+  <a href="#why-solenne">Why Solenne</a> &nbsp;&middot;&nbsp;
   <a href="#how-it-works">How It Works</a> &nbsp;&middot;&nbsp;
   <a href="#features">Features</a> &nbsp;&middot;&nbsp;
   <a href="#android">Android</a> &nbsp;&middot;&nbsp;
@@ -31,19 +44,29 @@
 <img src="docs/media/divider.svg" width="100%" alt="" />
 
 <a id="overview"></a>
-## What is Solenne
+## Kinetic Motion &amp; Ambient Display
 
-**Solenne** turns any Android phone into a quiet, always-on desk companion for Windows 11 — blending an ambient desk clock, a live music display, a customizable touch deck, and real-time PC telemetry over a private, encrypted local connection.
-
-No cloud accounts, no subscriptions, no background bloat.
+<div align="center">
+  <img src="docs/media/typography-showcase.gif" width="760" alt="Solenne Music Mode Kinetic Typography layout in motion" />
+  <br />
+  <sub><strong>Music Mode &mdash; Kinetic Typography</strong> &nbsp;&middot;&nbsp; <em>One of 5 player layouts: Dock &middot; Split &middot; Lyrics &middot; Typography &middot; MV</em></sub>
+</div>
 
 <br />
 
-<div align="center">
-  <img src="docs/media/showcase/hero-ecosystem.png" width="100%" alt="Windows 11 desktop paired with Solenne Android landscape desk dock" />
-  <br />
-  <sub><em>Your Windows 11 desktop stays clean and distraction-free while Solenne runs silently in the tray and drives your desk dock.</em></sub>
-</div>
+<img src="docs/media/divider.svg" width="100%" alt="" />
+
+<a id="why-solenne"></a>
+## Why Solenne?
+
+Replacing dedicated desk hardware and single-purpose utilities with one quiet, local-first app built for Windows 11 and Android.
+
+| | **Solenne** | Elgato Stream Deck | Apple StandBy | Touch Portal / Electron Decks | AIDA64 Sensor Panels |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Price** | **Free** | `$150–$250` hardware | iPhone required | Paid tiers / add-ons | Paid license + extra screen |
+| **PC Footprint** | **`~5.8 MB RAM, 0% idle CPU`** | Heavy desktop app | N/A (iOS only) | Electron / background bloat | Persistent sensor polling |
+| **Privacy** | **100% local TLS / USB, no account** | Local / account plugins | Cloud-linked OS | Mixed / cloud relays | Local |
+| **All-in-One Scope** | **Clock + Lyrics + 8&times;3 Deck + Telemetry + Face Studio** | Macro buttons only | Clock &amp; widgets only | Deck buttons only | Stats overlay only |
 
 <br />
 
@@ -77,7 +100,16 @@ No cloud accounts, no subscriptions, no background bloat.
 
 <br />
 
-### Complete Feature Breakdown
+- **Ambient Desk Clock** — 38 curated presets and live procedural HTML/WebGL shaders, live weather card, Night Clock pure-black &amp; red-tint modes, and OLED burn-in protection.
+- **Music &amp; Synced Lyrics** — 5 switchable player layouts with word- and line-synced lyrics, romanization, SponsorBlock offset sync, custom fonts, and local `.lrc` support.
+- **Touch Deck &amp; Extra Screens** — Customizable `8×3` grid with multi-page profiles, live volume/brightness sliders, macros, Focus Suite (Pomodoro &amp; stopwatch), Numpad, and live PC telemetry.
+- **Windows PC Companion** — Native Rust &amp; Tauri v2 tray daemon with 3 monochrome themes, Deck Studio, standalone Face Studio, OBS Studio control, global hotkeys, and automation hooks.
+- **Connectivity &amp; Security** — Encrypted local TLS WebSocket (`wss://:9443`) with pinned certificate fingerprint, 6-digit PIN/QR pairing, Wi-Fi mDNS discovery, and zero-setup Auto-USB (ADB).
+
+<details>
+<summary><strong>Full technical feature list</strong></summary>
+
+<br />
 
 | Area | Included Capabilities |
 | :--- | :--- |
@@ -86,6 +118,8 @@ No cloud accounts, no subscriptions, no background bloat.
 | **Touch Deck &amp; Extra Screens** | Customizable `8&times;3` grid (`1&times;1` to `4&times;1` / `2&times;2` tiles) &middot; multi-page layouts &amp; profiles (*Music*, *Study*, *Gaming*, custom) &middot; live Master Volume &amp; Brightness sliders &middot; media keys, mic mute, app launchers with active-state dots, websites, custom commands &amp; multi-step **macros** with delays &middot; optional Sleep / Restart / Shut Down actions with confirmation guards &middot; **Focus Suite** (Pomodoro presets `25/5`, `50/10` &amp; lap stopwatch) &middot; **Numpad** &middot; **PC Telemetry** (CPU, RAM, GPU, VRAM, network &amp; disk) |
 | **Windows PC Companion** | 3 monochrome themes (**Dark `#262626`**, **Creamy Light `#FAF6EE`**, **Clear Glass Acrylic** with adjustable clarity tint) &middot; Windows Media Control (SMTC) with source filter &amp; ignored-app list &middot; built-in **Deck Studio** (drag-and-drop editor, installed-app scanner, undo/redo) &middot; standalone **Face Studio** (5-step composer supporting images, GIF, MP4 &amp; HTML scenes) &middot; **OBS Studio** state &amp; control sync &middot; event-driven global hotkeys (`GetMessageW`) &middot; on-connect / on-disconnect automation hooks (switch profile, set volume, pause, mute, lock) &middot; native Win32 clipboard &amp; zero-flash tray boot |
 | **Connectivity &amp; Security** | Local-First (Direct LAN / USB Sync) — optional weather &amp; lyrics lookups use external services when enabled &middot; encrypted TLS WebSocket (`wss://:9443`) with pinned certificate fingerprint &amp; paired token auth &middot; 6-digit PIN pairing &middot; Wi-Fi auto-discovery (`mDNS`) &middot; **Auto-USB (ADB)** reverse-port bridge |
+
+</details>
 
 <br />
 
@@ -122,14 +156,6 @@ A dedicated landscape desk dock built in Kotlin and Jetpack Compose — designed
     </td>
   </tr>
 </table>
-
-<br />
-
-<div align="center">
-  <img src="docs/media/typography-showcase.gif" width="760" alt="Solenne Music Mode Kinetic Typography layout in motion" />
-  <br />
-  <sub><strong>Music Mode &mdash; Kinetic Typography</strong> &nbsp;&middot;&nbsp; <em>One of 5 player layouts: Dock &middot; Split &middot; Lyrics &middot; Typography &middot; MV</em></sub>
-</div>
 
 <br />
 
