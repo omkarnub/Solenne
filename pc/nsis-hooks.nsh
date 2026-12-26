@@ -1,4 +1,7 @@
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Clean up Solenne Windows Firewall rule (best-effort if elevated)
+  nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="Solenne PC Companion"'
+
   ; Remove Solenne Windows auto-start registry entry
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Solenne"
 

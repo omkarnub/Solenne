@@ -302,6 +302,11 @@ pub enum ServerMessage {
         client_ts_ms: i64,
         server_ts_ms: i64,
     },
+    /// Explicit signal sent on Windows shutdown/logoff or Solenne PC quit so Android Dock
+    /// can fade out immediately instead of waiting for the accidental-disconnect grace window.
+    PcShutdown {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

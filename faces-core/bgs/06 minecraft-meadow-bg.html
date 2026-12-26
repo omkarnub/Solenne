@@ -1,11 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<script id="solenne-perf-shim">(function(){if(window.__SOLENNE_PERF__)return;window.__SOLENNE_PERF__=1;var r=window.requestAnimationFrame.bind(window),q=[],h=false;function flush(){while(q.length&&!document.hidden){var c=q.shift();r(c);}h=false;}document.addEventListener("visibilitychange",function(){if(!document.hidden&&q.length&&!h){h=true;r(flush);}});window.requestAnimationFrame=function(cb){if(document.hidden){q.push(cb);return 0;}return r(cb);};})();</script>
+<script id="solenne-perf-opt">(function(){var isMob=/Android|Mobile|iPhone|iPad/i.test(navigator.userAgent);var cap=isMob?1.25:1.5;try{var cur=window.devicePixelRatio||1;if(cur>cap){Object.defineProperty(window,"devicePixelRatio",{get:function(){return cap;},configurable:true});}}catch(e){}var origRAF=window.requestAnimationFrame.bind(window);var origCAF=window.cancelAnimationFrame.bind(window);var minDt=27.78,last=0,nextId=1,queue=new Map(),scheduled=0;function tick(ts){scheduled=0;if(document.hidden||ts-last<minDt){if(queue.size)scheduled=origRAF(tick);return;}last=ts;var batch=Array.from(queue.entries());queue.clear();for(var i=0;i<batch.length;i++){try{batch[i][1](ts);}catch(e){}}}window.requestAnimationFrame=function(cb){var id=nextId++;queue.set(id,cb);if(!scheduled)scheduled=origRAF(tick);return id;};window.cancelAnimationFrame=function(id){queue.delete(id);if(!queue.size&&scheduled){origCAF(scheduled);scheduled=0;}};})();</script>
+
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Solenne — Curated Horology, Shaders &amp; Minecraft 3D Weather</title>
-  <script src="vendor/three.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;1,400&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <style>
     @font-face {
       font-family: "Minecraft";
@@ -313,6 +317,7 @@
   }
 </style>
 <style>.face-panel:not(#face-minecraft){display:none!important;} #face-minecraft{display:block!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;}</style>
+<style id="solenne-fullbleed">html,body{width:100vw!important;height:100vh!important;margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important;}.hud,header.hud,.hud-group,.rail-wrap,#clockRail,.hint,.clock-overlay,.clock-layer,.clock-block,.l-clock,.plaque,#plaqueToggle,.scene-pill,.controls,#controls{display:none!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important;}.app,.stage,.stage-wrap,.phone-frame,.phone-frame.portrait,.phone-frame.landscape,.phone-screen,.screen,.face,.art-frame{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;border:none!important;border-radius:0!important;box-shadow:none!important;}</style>
 </head>
 <body>
   <div class="app">

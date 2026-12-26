@@ -175,32 +175,19 @@ SFM.DIGIT_FINISHES = [
   { id: "chrome", label: "Chrome" }
 ];
 
-/* All 41 HTML backgrounds from bgs/ */
+/* Final 27 HTML backgrounds from bgs/ */
 SFM.SAMPLE_BACKGROUNDS = [
   { id: "bg_01", name: "01 · Fluid Morph", path: "bgs/01 fluid_morph.html" },
-  { id: "bg_02", name: "02 · TLOU Part 1 Window", path: "bgs/02 tlou-part1-window-bg.html" },
   { id: "bg_03", name: "03 · Holo Mosaic", path: "bgs/03 holo_mosaic.html" },
-  { id: "bg_04", name: "04 · TLOU Part 2 Boat", path: "bgs/04 tlou-part2-boat-bg.html" },
   { id: "bg_05", name: "05 · Gradient ASCII", path: "bgs/05 gradient_ascii.html" },
   { id: "bg_06", name: "06 · Minecraft Meadow", path: "bgs/06 minecraft-meadow-bg.html" },
   { id: "bg_07", name: "07 · Denji & Reze Coffee", path: "bgs/07 denji-reze-coffee-bg.html" },
   { id: "bg_08", name: "08 · Ghost Fibers", path: "bgs/08 ghost_fibers.html" },
-  { id: "bg_09", name: "09 · Spirited Away Train", path: "bgs/09 spirited-away-train-bg.html" },
   { id: "bg_10", name: "10 · CRT Warp", path: "bgs/10 crt_warp.html" },
-  { id: "bg_11", name: "11 · Your Name Comet", path: "bgs/11 your-name-comet-bg.html" },
   { id: "bg_12", name: "12 · Gradient Waves", path: "bgs/12 gradient_waves.html" },
-  { id: "bg_13", name: "13 · Cyberpunk Moon", path: "bgs/13 cyberpunk-edgerunners-moon-bg.html" },
   { id: "bg_14", name: "14 · Light Rays", path: "bgs/14 light_rays.html" },
-  { id: "bg_15", name: "15 · Darkness Devil", path: "bgs/15 chainsawman-darkness-devil-bg.html" },
-  { id: "bg_16", name: "16 · Aurora", path: "bgs/16 aurora.html" },
-  { id: "bg_17", name: "17 · Jujutsu Kaisen", path: "bgs/17 jujutsu-kaisen-bg.html" },
   { id: "bg_18", name: "18 · Orb", path: "bgs/18 orb.html" },
-  { id: "bg_19", name: "19 · Death Note L", path: "bgs/19 death-note-l-bg.html" },
-  { id: "bg_20", name: "20 · Ballpit", path: "bgs/20 ballpit.html" },
-  { id: "bg_21", name: "21 · Naruto Dojutsu", path: "bgs/21 naruto-dojutsu-bg.html" },
   { id: "bg_22", name: "22 · Topography", path: "bgs/22 topography_background.html" },
-  { id: "bg_23", name: "23 · Demon Slayer Hinokami", path: "bgs/23 demon-slayer-hinokami-bg.html" },
-  { id: "bg_24", name: "24 · Evangelion", path: "bgs/24 evangelion-bg.html" },
   { id: "bg_25", name: "25 · Ink Ridges", path: "bgs/25 ink_ridges.html" },
   { id: "bg_26", name: "26 · Living Museum Art", path: "bgs/26 living-museum-art-bg.html" },
   { id: "bg_27", name: "27 · Pixel Kitchen 24h", path: "bgs/27 16_9_pixel_art_kitchen_24_hour_loop.html" },
@@ -209,7 +196,6 @@ SFM.SAMPLE_BACKGROUNDS = [
   { id: "bg_30", name: "30 · Koi Pond Water", path: "bgs/30 koi_pond_water.html" },
   { id: "bg_31", name: "31 · Weather Sky Shader", path: "bgs/31 weather_sky_shader.html" },
   { id: "bg_32", name: "32 · Coastal Hydrangeas", path: "bgs/32 after_the_rain_coastal_hydrangeas_dog.html" },
-  { id: "bg_33", name: "33 · Alpine Meadow", path: "bgs/33 alpine_meadow_pixel_art_background.html" },
   { id: "bg_34", name: "34 · Castle Valley", path: "bgs/34 castle_valley_living_pixel_landscape.html" },
   { id: "bg_35", name: "35 · Cozy Winter Room", path: "bgs/35 cozy_winter_room_living_pixel_scene.html" },
   { id: "bg_36", name: "36 · Lakeside Wildflower", path: "bgs/36 lakeside_wildflower_meadow_pixel_art_background.html" },

@@ -2230,15 +2230,97 @@ fn close_or_hide_window(app: AppHandle, state: State<'_, AppState>) {
     }
 }
 
+static PC_SHUTDOWN_TX: std::sync::OnceLock<broadcast::Sender<ServerMessage>> = std::sync::OnceLock::new();
+static PC_SHUTDOWN_SENT: AtomicBool = AtomicBool::new(false);
+
+fn broadcast_pc_shutdown(broadcast_tx: &broadcast::Sender<ServerMessage>, reason: &str) {
+    if !PC_SHUTDOWN_SENT.swap(true, Ordering::SeqCst) {
+        let _ = broadcast_tx.send(ServerMessage::PcShutdown {
+            reason: reason.to_string(),
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn pc_shutdown_wnd_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION};
+    if msg == WM_QUERYENDSESSION {
+        if let Some(tx) = PC_SHUTDOWN_TX.get() {
+            broadcast_pc_shutdown(tx, "windows_shutdown");
+        }
+        // Return TRUE (1) immediately so Windows is never blocked from shutting down
+        return LRESULT(1);
+    }
+    if msg == WM_ENDSESSION && wparam.0 != 0 {
+        if let Some(tx) = PC_SHUTDOWN_TX.get() {
+            broadcast_pc_shutdown(tx, "windows_shutdown");
+        }
+        EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+        // Brief flush window so Tokio delivers the WebSocket frame before OS teardown
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_windows_shutdown_listener(broadcast_tx: broadcast::Sender<ServerMessage>) {
+    let _ = PC_SHUTDOWN_TX.set(broadcast_tx);
+    std::thread::spawn(|| {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage, MSG,
+            WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPED,
+        };
+        unsafe {
+            let class_name = w!("SolenneShutdownListenerClass");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(pc_shutdown_wnd_proc),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let _ = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_name,
+                w!("SolenneShutdownListener"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            );
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    });
+}
+
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     EXPLICIT_QUIT.store(true, Ordering::SeqCst);
+    if let Some(tx) = PC_SHUTDOWN_TX.get() {
+        broadcast_pc_shutdown(tx, "app_quit");
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.destroy();
     }
     let app_exit = app.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        std::thread::sleep(std::time::Duration::from_millis(140));
         app_exit.exit(0);
     });
 }
@@ -3700,6 +3782,10 @@ fn main() {
 
     let (event_tx, mut event_rx) = mpsc::channel::<ServerMessage>(128);
     let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(64);
+    #[cfg(target_os = "windows")]
+    spawn_windows_shutdown_listener(broadcast_tx.clone());
+    #[cfg(not(target_os = "windows"))]
+    let _ = PC_SHUTDOWN_TX.set(broadcast_tx.clone());
     let (media_cmd_tx, media_cmd_rx) = mpsc::channel::<MediaCommand>(64);
     let (deck_cmd_tx, mut deck_cmd_rx) = mpsc::channel::<PhoneDeckCommand>(32);
 
@@ -3859,7 +3945,12 @@ fn main() {
                     }
                     "quit" => {
                         EXPLICIT_QUIT.store(true, Ordering::SeqCst);
-                        app.exit(0);
+                        broadcast_pc_shutdown(&bcast_tray, "app_quit");
+                        let app_exit = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(140));
+                            app_exit.exit(0);
+                        });
                     }
                     _ => {}
                 })
@@ -4776,10 +4867,18 @@ fn main() {
         }
     };
     app.run(|_app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = event {
-                if !EXPLICIT_QUIT.load(Ordering::SeqCst) {
-                    api.prevent_exit();
+            match event {
+                tauri::RunEvent::ExitRequested { api, .. } => {
+                    if !EXPLICIT_QUIT.load(Ordering::SeqCst) {
+                        api.prevent_exit();
+                    }
                 }
+                tauri::RunEvent::Exit => {
+                    if let Some(tx) = PC_SHUTDOWN_TX.get() {
+                        broadcast_pc_shutdown(tx, "app_quit");
+                    }
+                }
+                _ => {}
             }
         });
 }

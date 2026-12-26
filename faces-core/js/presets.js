@@ -579,17 +579,58 @@ SFM.Presets = (() => {
     return rec && rec.value ? migratePreset(rec.value) : null;
   }
 
-  /* Seed built-in default presets without ever overwriting user-saved faces or re-adding deleted defaults */
+  const DEFAULT_SEED_VERSION = 5;
+  const REMOVED_BG_FILES = new Set([
+    "02 tlou-part1-window-bg.html",
+    "04 tlou-part2-boat-bg.html",
+    "09 spirited-away-train-bg.html",
+    "11 your-name-comet-bg.html",
+    "13 cyberpunk-edgerunners-moon-bg.html",
+    "15 chainsawman-darkness-devil-bg.html",
+    "16 aurora.html",
+    "17 jujutsu-kaisen-bg.html",
+    "19 death-note-l-bg.html",
+    "20 ballpit.html",
+    "21 naruto-dojutsu-bg.html",
+    "23 demon-slayer-hinokami-bg.html",
+    "24 evangelion-bg.html",
+    "33 alpine_meadow_pixel_art_background.html"
+  ]);
+
+  /* Seed built-in default presets; on version bump refresh built-in defaults & prune removed ones while preserving custom user faces */
   async function seedDefaults() {
     try {
       const res = await fetch("presets/default_presets.json");
       if (!res.ok) return 0;
       const defaults = await res.json();
       if (!Array.isArray(defaults) || !defaults.length) return 0;
+      const verRec = await idbGet(STORE_META, "default_seed_version");
+      const curVer = Number(verRec?.value || 0);
       const existing = await idbGetAll(STORE_PRESETS);
       const existingIds = new Set(existing.map((p) => p.id));
+      const defaultIds = new Set(defaults.map((p) => p && p.id).filter(Boolean));
       const deletedIds = new Set(await getDeletedDefaultIds());
       let added = 0;
+
+      if (curVer < DEFAULT_SEED_VERSION) {
+        // Prune removed built-in presets (never touches user-created faces)
+        for (const ex of existing) {
+          const ep = String(ex?.background?.entryPath || "").split("/").pop();
+          if (ep && REMOVED_BG_FILES.has(ep) && !defaultIds.has(ex.id)) {
+            await idbDel(STORE_PRESETS, ex.id);
+          }
+        }
+        // Refresh the 27 calibrated built-in presets
+        for (const p of defaults) {
+          if (p && p.id && !deletedIds.has(p.id)) {
+            await idbPut(STORE_PRESETS, migratePreset(p));
+            added++;
+          }
+        }
+        await idbPut(STORE_META, { key: "default_seed_version", value: DEFAULT_SEED_VERSION });
+        return added;
+      }
+
       for (const p of defaults) {
         if (p && p.id && !existingIds.has(p.id) && !deletedIds.has(p.id)) {
           await idbPut(STORE_PRESETS, migratePreset(p));

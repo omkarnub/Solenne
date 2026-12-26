@@ -35,6 +35,10 @@ internal object SolenneAppLifecycle {
 
     @Volatile
     var isInDockMode: Boolean = false
+
+    /** Set when PC shuts down or disconnects so a quick PC restart (<5s) still triggers wake. */
+    @Volatile
+    var pendingPcReconnectWake: Boolean = false
 }
 
 /**
@@ -151,8 +155,11 @@ class SolenneAutoStartService : Service() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != Intent.ACTION_POWER_CONNECTED) return
                 serviceScope.launch {
+                    // Let SystemUI finish USB/charging/ADB handshake before touching Activity/WindowManager
+                    delay(900L)
+                    if (SolenneAppLifecycle.isForeground || SolenneAppLifecycle.isInDockMode) return@launch
                     val s = runCatching { SettingsStore(applicationContext).flow.first() }.getOrNull() ?: return@launch
-                    if (s.autoStartOnCharge && !SolenneAppLifecycle.isInDockMode) {
+                    if (s.autoStartOnCharge && !SolenneAppLifecycle.isForeground && !SolenneAppLifecycle.isInDockMode) {
                         launchDockMode("charge")
                     }
                 }
@@ -182,7 +189,7 @@ class SolenneAutoStartService : Service() {
             pcWasReachable = if (initialHost.isNotBlank()) probePcHost(initialHost) else false
 
             while (isActive) {
-                delay(5_000L)
+                delay(if (SolenneAppLifecycle.pendingPcReconnectWake) 2_500L else 5_000L)
                 val s = runCatching { settingsStore.flow.first() }.getOrNull() ?: continue
                 if (!s.autoStartOnPcConnect && !s.autoStartOnCharge) {
                     stopSelf()
@@ -194,12 +201,15 @@ class SolenneAutoStartService : Service() {
                     pcWasReachable = true
                     continue
                 }
-                val host = runCatching { authStore.load()?.host.orEmpty() }.getOrDefault("")
-                if (host.isBlank()) {
+                if (SolenneAppLifecycle.pendingPcReconnectWake) {
+                    // PC explicitly shut down or disconnected — treat as offline so even a fast PC restart wakes Dock
                     pcWasReachable = false
-                    continue
+                    SolenneAppLifecycle.pendingPcReconnectWake = false
                 }
-                val reachable = probePcHost(host)
+                val host = runCatching { authStore.load()?.host.orEmpty() }.getOrDefault("")
+                val checkUsb = s.connectionMode != "wireless"
+                val reachable = (checkUsb && probePcHost("127.0.0.1")) ||
+                    (host.isNotBlank() && host != "127.0.0.1" && probePcHost(host))
                 if (reachable && !pcWasReachable) {
                     pcWasReachable = true
                     launchDockMode("pc_connect")
@@ -238,12 +248,15 @@ class SolenneAutoStartService : Service() {
     private fun launchDockMode(reason: String) {
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            @Suppress("DEPRECATION")
-            val wl = pm?.newWakeLock(
-                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                "solenne:dock_wake",
-            )
-            wl?.acquire(3_500L)
+            // Only acquire screen wake lock if display is actually asleep; avoids SystemUI contention on USB plug-in
+            if (pm != null && !pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "solenne:dock_wake",
+                )
+                wl.acquire(3_000L)
+            }
         }
         runCatching {
             val intent = Intent(applicationContext, MainActivity::class.java).apply {

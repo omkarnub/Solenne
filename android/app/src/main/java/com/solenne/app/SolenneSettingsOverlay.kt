@@ -2138,6 +2138,7 @@ fun SolennePairScreen(
     ui: SolenneUiState,
     onPair: (String, String) -> Unit,
     onRescan: () -> Unit,
+    onProbeUsb: () -> Unit = onRescan,
     onPairUri: ((String) -> Unit)? = null,
     onConfirmSas: (() -> Unit)? = null,
     onRejectSas: (() -> Unit)? = null,
@@ -2896,9 +2897,12 @@ fun SolennePairScreen(
                     PairStep.WIRED_SETUP -> {
                         val usbReady = ui.usbTunnelAvailable
                         LaunchedEffect(usbReady) {
+                            if (!usbReady) {
+                                onProbeUsb()
+                            }
                             while (!usbReady) {
                                 delay(2500L)
-                                onRescan()
+                                onProbeUsb()
                             }
                         }
                         Column(
@@ -5208,11 +5212,20 @@ private fun LookAndLayoutsTab(
         SettingsHairline()
         SettingsToggleItem(
             title = "Open Music on Startup",
-            subtitle = "Open Music at dock launch if playing — never interrupts later",
+            subtitle = "Open Music at dock launch if audio is already playing",
             checked = settings.autoSwitchToMusicOnPlay,
-            info = "When enabled, launching Dock Mode while music is playing opens straight to the Music screen instead of your default dock screen. Once you’re using Dock Mode, playing music will never pull you away from your current screen.",
+            info = "When enabled, launching Dock Mode while music is already playing opens straight to the Music screen instead of your default dock screen.",
         ) { v ->
             onCommit(settings.copy(autoSwitchToMusicOnPlay = v))
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "Auto-Enter Music on Play",
+            subtitle = "Fade from Clock Faces to Music when playback starts",
+            checked = settings.autoEnterMusicOnPlay,
+            info = "When you’re on Clock Faces in Dock Mode and start playing music, Solenne smoothly fades to black with an Entering Music Mode loader and opens the Music screen. Swiping back to Clock manually pauses auto-enter until playback stops.",
+        ) { v ->
+            onCommit(settings.copy(autoEnterMusicOnPlay = v))
         }
     }
 

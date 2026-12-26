@@ -363,6 +363,7 @@ data class RemotePhoneSettings(
     val nightClockModeEnabled: Boolean = true,
     val oledBurnInProtection: Boolean = true,
     val autoSwitchToMusicOnPlay: Boolean = true,
+    val autoEnterMusicOnPlay: Boolean = true,
     val homeThemeMode: String = "dark",
     val defaultDockScreen: String = "last",
     val keepScreenOnMode: String = "always",
@@ -413,6 +414,8 @@ data class SolenneUiState(
     val darkModeOn: Boolean = true,
     val pcLocked: Boolean = false,
     val pcIdleSec: Int = 0,
+    val pcShutdownSeq: Int = 0,
+    val pcShutdownReason: String = "",
     val clockOffsetMs: Long = 0L,
     val deckActiveProfile: String = "Music",
     val deckProfiles: List<DeckProfileInfo> = emptyList(),
@@ -565,10 +568,51 @@ class SolenneClient(
             if (stopped) return@launch
             registerBatteryMonitor()
             startMdnsDiscovery()
+            val usbReady = probeUsbTunnel()
             if (loaded == null) {
                 startLanScan()
             } else {
-                connect(loaded.host, port = 9443, pinnedFp = loaded.certFp, pairCode = null, pairSecret = null)
+                val targetHost = when (connectionMode) {
+                    "wired" -> "127.0.0.1"
+                    "auto" -> if (usbReady) "127.0.0.1" else loaded.host
+                    else -> loaded.host
+                }
+                connect(targetHost, port = 9443, pinnedFp = loaded.certFp, pairCode = null, pairSecret = null)
+            }
+        }
+    }
+
+    private suspend fun probeUsbTunnel(): Boolean = withContext(Dispatchers.IO) {
+        val ok = runCatching {
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", 9443), 350)
+                true
+            }
+        }.getOrDefault(false)
+        _state.update { it.copy(usbTunnelAvailable = ok) }
+        ok
+    }
+
+    private suspend fun resolveTargetHost(p: SavedPairing): String {
+        val usbReady = probeUsbTunnel()
+        return when (connectionMode) {
+            "wired" -> "127.0.0.1"
+            "auto" -> if (usbReady) "127.0.0.1" else p.host
+            else -> p.host
+        }
+    }
+
+    @Volatile private var lastWifiRescanMs: Long = 0L
+
+    /** Lightweight USB-only probe (127.0.0.1:9443). Zero NsdManager / MulticastLock / LAN traffic. */
+    fun probeUsbTunnelNow() {
+        if (stopped) return
+        scope.launch {
+            val usbReady = probeUsbTunnel()
+            if (usbReady) {
+                _state.update {
+                    if (!it.isConnected) it.copy(statusText = "USB cable connected", errorText = null) else it
+                }
             }
         }
     }
@@ -577,10 +621,26 @@ class SolenneClient(
         if (stopped) return
         manualDisconnect = false
         scope.launch {
-            _state.update { it.copy(statusText = "Scanning Wi-Fi for PC...", errorText = null) }
-            stopMdnsDiscovery()
-            startMdnsDiscovery()
-            startLanScan()
+            val usbReady = probeUsbTunnel()
+            _state.update {
+                it.copy(
+                    statusText = if (usbReady) "USB cable connected" else "Scanning for PC...",
+                    errorText = null,
+                )
+            }
+            // Throttle heavy NsdManager + LAN subnet scan to >= 6s so rapid rescans never hammer system_server
+            val now = System.currentTimeMillis()
+            if (now - lastWifiRescanMs < 6_000L) return@launch
+            lastWifiRescanMs = now
+            // Never tear down and re-register NsdManager if discovery is already active
+            val hasDiscovery = synchronized(connLock) { discoveryListener != null }
+            if (!hasDiscovery) {
+                startMdnsDiscovery()
+            }
+            val scanActive = synchronized(connLock) { lanScanJob?.isActive == true }
+            if (!scanActive) {
+                startLanScan()
+            }
         }
     }
 
@@ -706,11 +766,20 @@ class SolenneClient(
             "wireless", "wired", "auto" -> mode
             else -> "auto"
         }
+        val changed = connectionMode != clean
         connectionMode = clean
         if (clean == "wired") {
-            _state.update { it.copy(connectionTransport = "wired") }
+            _state.update { it.copy(connectionTransport = "Wired") }
         } else if (clean == "wireless") {
-            _state.update { it.copy(connectionTransport = "wireless") }
+            _state.update { it.copy(connectionTransport = "Wi-Fi") }
+        }
+        if (changed && !stopped && !manualDisconnect) {
+            val p = synchronized(connLock) { currentPairing }
+            if (p != null) {
+                reconnectNow()
+            } else {
+                scope.launch { probeUsbTunnel() }
+            }
         }
     }
 
@@ -727,6 +796,7 @@ class SolenneClient(
     }
 
     fun restoreStarterFaces() {
+        clearPushedFaces()
         sendCommand("restore_starter_faces")
     }
 
@@ -764,13 +834,17 @@ class SolenneClient(
         manualDisconnect = false
         backoffMs = 1000L
         _state.update { it.copy(isManuallyDisconnected = false, errorText = null, pairPendingSas = null, statusText = "Connecting...") }
-        val p = synchronized(connLock) { currentPairing }
-        if (p != null) {
-            connect(p.host, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
-        } else {
-            stopMdnsDiscovery()
-            startMdnsDiscovery()
-            startLanScan()
+        scope.launch {
+            val p = synchronized(connLock) { currentPairing }
+            if (p != null) {
+                val targetHost = resolveTargetHost(p)
+                connect(targetHost, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
+            } else {
+                probeUsbTunnel()
+                stopMdnsDiscovery()
+                startMdnsDiscovery()
+                startLanScan()
+            }
         }
     }
 
@@ -833,9 +907,18 @@ class SolenneClient(
             }
             runCatching {
                 context.getSharedPreferences("solenne_faces_prefs", Context.MODE_PRIVATE)
-                    .edit().clear().apply()
+                    .edit()
+                    .remove("selected_face_id")
+                    .putInt("bundled_deck_version", BUNDLED_DECK_VERSION)
+                    .apply()
             }
-            _state.update { it.copy(facesDeck = emptyList()) }
+            val bundled = loadBundledFacesDeck()
+            _state.update {
+                it.copy(
+                    facesDeck = bundled,
+                    selectedFaceId = bundled.firstOrNull()?.id.orEmpty(),
+                )
+            }
         }
     }
 
@@ -1032,6 +1115,7 @@ class SolenneClient(
             put("night_clock_mode_enabled", s.nightClockModeEnabled)
             put("oled_burn_in_protection", s.oledBurnInProtection)
             put("auto_switch_to_music_on_play", s.autoSwitchToMusicOnPlay)
+            put("auto_enter_music_on_play", s.autoEnterMusicOnPlay)
             put("home_theme_mode", s.homeThemeMode)
             put("default_dock_screen", s.defaultDockScreen)
             put("keep_screen_on_mode", s.keepScreenOnMode)
@@ -1559,11 +1643,14 @@ class SolenneClient(
                         }
                     }
                     attempt.onAuthResult?.complete(true)
+                    val isWiredConn = attempt.host == "127.0.0.1"
                     _state.update {
                         it.copy(
                             isConnected = true,
                             isManuallyDisconnected = false,
                             connectedHost = attempt.host,
+                            connectionTransport = if (isWiredConn) "Wired" else "Wi-Fi",
+                            usbTunnelAvailable = if (isWiredConn) true else it.usbTunnelAvailable,
                             discoveredHost = attempt.host,
                             pairPendingSas = null,
                             errorText = null,
@@ -1658,11 +1745,14 @@ class SolenneClient(
             }
             attempt.onAuthResult?.complete(true)
             _state.update {
+                val isWiredConn = attempt.host == "127.0.0.1"
                 it.copy(
                     isPaired = true,
                     isConnected = true,
                     isManuallyDisconnected = false,
                     connectedHost = attempt.host,
+                    connectionTransport = if (isWiredConn) "Wired" else "Wi-Fi",
+                    usbTunnelAvailable = if (isWiredConn) true else it.usbTunnelAvailable,
                     discoveredHost = attempt.host,
                     pairPendingSas = null,
                     pairSasConfirmed = false,
@@ -2002,6 +2092,7 @@ class SolenneClient(
                         nightClockModeEnabled = s.optBoolean("night_clock_mode_enabled", true),
                         oledBurnInProtection = s.optBoolean("oled_burn_in_protection", true),
                         autoSwitchToMusicOnPlay = s.optBoolean("auto_switch_to_music_on_play", true),
+                        autoEnterMusicOnPlay = s.optBoolean("auto_enter_music_on_play", true),
                         homeThemeMode = s.optString("home_theme_mode", "dark").ifBlank { "dark" },
                         defaultDockScreen = s.optString("default_dock_screen", "last").ifBlank { "last" },
                         keepScreenOnMode = s.optString("keep_screen_on_mode", "always").ifBlank { "always" },
@@ -2018,6 +2109,253 @@ class SolenneClient(
                     _state.update { it.copy(remotePhoneSettings = remote) }
                 }
             }
+            "system_stats" -> {
+                val drivesArr = obj.optJSONArray("drives")
+                val drives = mutableListOf<DriveInfoItem>()
+                if (drivesArr != null) {
+                    for (i in 0 until drivesArr.length()) {
+                        val d = drivesArr.optJSONObject(i) ?: continue
+                        drives.add(
+                            DriveInfoItem(
+                                letter = d.optString("letter"),
+                                label = d.optString("label"),
+                                usedGb = d.optDouble("used_gb", 0.0).toFloat(),
+                                totalGb = d.optDouble("total_gb", 0.0).toFloat(),
+                            ),
+                        )
+                    }
+                }
+                val monArr = obj.optJSONArray("monitors")
+                val monitors = mutableListOf<MonitorInfoItem>()
+                if (monArr != null) {
+                    for (i in 0 until monArr.length()) {
+                        val m = monArr.optJSONObject(i) ?: continue
+                        monitors.add(
+                            MonitorInfoItem(
+                                name = m.optString("name", "Display ${i + 1}"),
+                                width = m.optInt("width", 0),
+                                height = m.optInt("height", 0),
+                                primary = m.optBoolean("primary", false),
+                                brightness = m.optInt("brightness", 75),
+                                backend = m.optString("backend", "DDC/CI"),
+                                isInternal = m.optBoolean("is_internal", false),
+                            ),
+                        )
+                    }
+                }
+                val stats = SystemStatsInfo(
+                    cpuPct = obj.optDouble("cpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    ramUsedGb = obj.optDouble("ram_used_gb", 0.0).toFloat().coerceAtLeast(0f),
+                    ramTotalGb = obj.optDouble("ram_total_gb", 0.0).toFloat().coerceAtLeast(0f),
+                    ramPct = obj.optDouble("ram_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    gpuName = obj.optString("gpu_name", ""),
+                    gpuPct = obj.optDouble("gpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    gpuTempC = if (obj.isNull("gpu_temp_c")) null else obj.optDouble("gpu_temp_c").toFloat(),
+                    gpuVramUsedMb = obj.optDouble("gpu_vram_used_mb", 0.0).toFloat().coerceAtLeast(0f),
+                    gpuVramTotalMb = obj.optDouble("gpu_vram_total_mb", 0.0).toFloat().coerceAtLeast(0f),
+                    gpuPowerW = if (obj.isNull("gpu_power_w")) null else obj.optDouble("gpu_power_w").toFloat(),
+                    cpuTempC = if (obj.isNull("cpu_temp_c")) null else obj.optDouble("cpu_temp_c").toFloat(),
+                    netDownMbps = obj.optDouble("net_down_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    netUpMbps = obj.optDouble("net_up_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    diskReadMbps = obj.optDouble("disk_read_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    diskWriteMbps = obj.optDouble("disk_write_mbps", 0.0).toFloat().coerceAtLeast(0f),
+                    drives = drives,
+                    monitors = monitors,
+                    recycleBinBytes = obj.optLong("recycle_bin_bytes", 0L),
+                    recycleBinItems = obj.optLong("recycle_bin_items", 0L),
+                    batteryPct = if (obj.isNull("battery_pct")) null else obj.optInt("battery_pct", -1).takeIf { it in 0..100 },
+                    batteryCharging = obj.optBoolean("battery_charging", false),
+                    foregroundHwnd = obj.optLong("foreground_hwnd", 0L),
+                    obsConnected = obj.optBoolean("obs_connected", false),
+                    obsRecording = obj.optBoolean("obs_recording", false),
+                    obsRecordingMs = obj.optLong("obs_recording_ms", 0L),
+                    obsStreaming = obj.optBoolean("obs_streaming", false),
+                    obsScene = obj.optString("obs_scene", ""),
+                    topCpuName = obj.optString("top_cpu_name", ""),
+                    topCpuPct = obj.optDouble("top_cpu_pct", 0.0).toFloat().coerceIn(0f, 100f),
+                    topRamName = obj.optString("top_ram_name", ""),
+                    topRamDisplay = obj.optString("top_ram_display", ""),
+                )
+                _state.update { cur ->
+                    cur.copy(
+                        systemStats = stats,
+                        cpuHistory = (cur.cpuHistory + stats.cpuPct).takeLast(40),
+                        gpuHistory = (cur.gpuHistory + stats.gpuPct).takeLast(40),
+                        ramHistory = (cur.ramHistory + stats.ramPct).takeLast(40),
+                        netDownHistory = (cur.netDownHistory + stats.netDownMbps).takeLast(40),
+                        netUpHistory = (cur.netUpHistory + stats.netUpMbps).takeLast(40),
+                        diskReadHistory = (cur.diskReadHistory + stats.diskReadMbps).takeLast(40),
+                        diskWriteHistory = (cur.diskWriteHistory + stats.diskWriteMbps).takeLast(40),
+                    )
+                }
+            }
+            "top_processes" -> {
+                val metric = obj.optString("metric", "cpu")
+                val arr = obj.optJSONArray("items")
+                val items = mutableListOf<TopProcessInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val itObj = arr.optJSONObject(i) ?: continue
+                        items.add(
+                            TopProcessInfo(
+                                name = itObj.optString("name", "Process"),
+                                value = itObj.optDouble("value", 0.0).toFloat(),
+                                display = itObj.optString("display", ""),
+                            ),
+                        )
+                    }
+                }
+                _state.update { cur ->
+                    cur.copy(topProcessesMetric = metric, topProcesses = items)
+                }
+            }
+            "windows_list" -> {
+                val arr = obj.optJSONArray("windows")
+                val list = mutableListOf<WindowItemInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val w = arr.optJSONObject(i) ?: continue
+                        val title = w.optString("title")
+                        if (title.isBlank()) continue
+                        list.add(
+                            WindowItemInfo(
+                                hwnd = w.optLong("hwnd", 0L),
+                                title = title,
+                                process = w.optString("process"),
+                                icon = w.optString("icon"),
+                            ),
+                        )
+                    }
+                }
+                _state.update { it.copy(openWindows = list) }
+            }
+            "clipboard_sync" -> {
+                val arr = obj.optJSONArray("items")
+                val list = mutableListOf<ClipboardEntryInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val c = arr.optJSONObject(i) ?: continue
+                        val txt = c.optString("text")
+                        if (txt.isBlank()) continue
+                        list.add(
+                            ClipboardEntryInfo(
+                                text = txt,
+                                tsMs = c.optLong("ts_ms", System.currentTimeMillis()),
+                            ),
+                        )
+                    }
+                }
+                _state.update { it.copy(clipboardItems = list) }
+            }
+            "notification_feed" -> {
+                val arr = obj.optJSONArray("items")
+                val list = mutableListOf<NotificationItemInfo>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val n = arr.optJSONObject(i) ?: continue
+                        list.add(
+                            NotificationItemInfo(
+                                title = n.optString("title", "Solenne"),
+                                body = n.optString("body"),
+                                tsMs = n.optLong("ts_ms", System.currentTimeMillis()),
+                                level = n.optString("level", "info"),
+                            ),
+                        )
+                    }
+                }
+                _state.update { it.copy(notifications = list) }
+            }
+            "faces_deck_asset_chunk" -> {
+                val hash = obj.optString("asset_hash", "")
+                val idx = obj.optInt("chunk_index", -1)
+                val total = obj.optInt("total_chunks", 0)
+                val data = obj.optString("data", "")
+                if (hash.isNotBlank() && idx >= 0 && total > 0) {
+                    receiveFacesAssetChunk(hash, idx, total, data)
+                }
+            }
+            "faces_deck_sync" -> {
+                val facesJson = obj.optString("faces_json", "")
+                scope.launch(Dispatchers.IO) {
+                    val pushed = parseFacesDeck(facesJson)
+                    if (pushed.isNotEmpty()) {
+                        // PC pushed selected faces -> temporarily hide pre-bundled 12 and show ONLY user's pushed choices
+                        saveCachedFacesDeck(facesJson)
+                        _state.update { st ->
+                            val keepSel = pushed.any { it.id == st.selectedFaceId }
+                            st.copy(
+                                facesDeck = pushed,
+                                selectedFaceId = if (keepSel) st.selectedFaceId else pushed.first().id,
+                            )
+                        }
+                    } else {
+                        // Empty push -> restore the 12 pre-bundled starter faces
+                        runCatching { facesDeckCacheFile().delete() }
+                        val bundled = loadBundledFacesDeck()
+                        _state.update {
+                            it.copy(
+                                facesDeck = bundled,
+                                selectedFaceId = bundled.firstOrNull()?.id.orEmpty(),
+                            )
+                        }
+                    }
+                }
+            }
+            "artwork_thumb" -> {
+                val trackId = obj.optString("track_id")
+                val b64 = obj.optString("data_b64")
+                if (b64.isNotEmpty() && b64.length <= MAX_ARTWORK_B64_CHARS && (_state.value.track?.id == trackId || _state.value.track == null)) {
+                    thumbJob?.cancel()
+                    thumbJob = scope.launch(Dispatchers.Default) {
+                        val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return@launch
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        var sample = 1
+                        val maxSrc = maxOf(bounds.outWidth, bounds.outHeight)
+                        while (maxSrc / (sample * 2) >= 720) sample *= 2
+                        val bmp = BitmapFactory.decodeByteArray(
+                            bytes, 0, bytes.size,
+                            BitmapFactory.Options().apply { inSampleSize = sample },
+                        ) ?: return@launch
+                        if (isLikelyBrowserAppIcon(bmp)) {
+                            bmp.recycle()
+                            return@launch
+                        }
+                        if (_state.value.track?.id != trackId && _state.value.track != null) {
+                            bmp.recycle()
+                            return@launch
+                        }
+                        val blurred = createStaticBlurredBackground(bmp)
+                        val accent = extractAccentColor(bmp)
+                        _state.update { cur ->
+                            if (cur.track?.id == trackId || (cur.track == null && trackId.isEmpty())) {
+                                val keepBetterBackdrop = cur.highResArt != null || cur.animatedBackdropFrames.isNotEmpty()
+                                cur.copy(
+                                    thumb = bmp,
+                                    blurredBg = if (keepBetterBackdrop) cur.blurredBg else blurred,
+                                    accentColor = if (keepBetterBackdrop) cur.accentColor else accent,
+                                )
+                            } else cur
+                        }
+                    }
+                }
+            }
+            "local_lyrics" -> {
+                val trackId = obj.optString("track_id")
+                val syncedRaw = obj.optString("synced_lrc", "").takeIf { it.isNotBlank() && it != "null" }
+                val plainRaw = obj.optString("plain", "").takeIf { it.isNotBlank() && it != "null" }
+                val source = obj.optString("source", "Local File")
+                val parsed = lyricsProvider.parseLocalLyrics(syncedRaw, plainRaw, source)
+                if (parsed != null && (_state.value.track?.id == trackId || _state.value.track == null)) {
+                    localLyricsTrackId = trackId
+                    lyricsJob?.cancel()
+                    _state.update { cur ->
+                        if (cur.track?.id == trackId || cur.track == null) {
+                            cur.copy(lyrics = parsed, lyricsLoading = false)
+                        } else cur
+                    }
+                }
+            }
             "pong" -> {
                 val now = System.currentTimeMillis()
                 val clientTs = obj.optLong("client_ts_ms", now)
@@ -2025,6 +2363,15 @@ class SolenneClient(
                 val rtt = (now - clientTs).coerceAtLeast(0)
                 val offset = serverTs - (clientTs + rtt / 2)
                 _state.update { it.copy(clockOffsetMs = offset) }
+            }
+            "pc_shutdown" -> {
+                val reason = obj.optString("reason", "windows_shutdown")
+                _state.update {
+                    it.copy(
+                        pcShutdownSeq = it.pcShutdownSeq + 1,
+                        pcShutdownReason = reason,
+                    )
+                }
             }
         }
     }
@@ -2234,11 +2581,28 @@ class SolenneClient(
             val raw = context.assets.open("face-viewer/presets/default_presets.json")
                 .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
-            parseFacesDeck(raw)
+            val all = parseFacesDeck(raw)
+            val byFile = HashMap<String, FaceDeckItem>(all.size)
+            for (item in all) {
+                val entryPath = runCatching {
+                    JSONObject(item.presetJson).optJSONObject("background")?.optString("entryPath", "").orEmpty()
+                }.getOrDefault("")
+                val fname = entryPath.substringAfterLast('/')
+                if (fname.isNotBlank()) byFile[fname] = item
+            }
+            val curated = ANDROID_BUNDLED_STARTER_BGS.mapNotNull { byFile[it] }
+            if (curated.isNotEmpty()) curated else all.take(12)
         }.getOrDefault(emptyList())
     }
 
     private fun loadCachedFacesDeck(): List<FaceDeckItem> {
+        val prefs = context.getSharedPreferences("solenne_faces_prefs", Context.MODE_PRIVATE)
+        val deckVer = prefs.getInt("bundled_deck_version", 0)
+        if (deckVer < BUNDLED_DECK_VERSION) {
+            runCatching { facesDeckCacheFile().delete() }
+            prefs.edit().putInt("bundled_deck_version", BUNDLED_DECK_VERSION).apply()
+            return loadBundledFacesDeck()
+        }
         val cached = runCatching {
             val file = facesDeckCacheFile()
             if (!file.exists()) return@runCatching emptyList()
@@ -2549,7 +2913,8 @@ class SolenneClient(
                     startLanScan()
                 }
                 if (!manualDisconnect && !stopped) {
-                    connect(p.host, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
+                    val targetHost = resolveTargetHost(p)
+                    connect(targetHost, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
                 }
             }
         }
@@ -2900,6 +3265,21 @@ class SolenneClient(
     companion object {
         private const val MAX_WS_TEXT_CHARS = 2 * 1024 * 1024
         private const val MAX_ARTWORK_B64_CHARS = 4 * 1024 * 1024
+        private const val BUNDLED_DECK_VERSION = 6
+        private val ANDROID_BUNDLED_STARTER_BGS = listOf(
+            "31 weather_sky_shader.html",
+            "01 fluid_morph.html",
+            "06 minecraft-meadow-bg.html",
+            "27 16_9_pixel_art_kitchen_24_hour_loop.html",
+            "28 16_9_sunlit_balcony_plant_24_hour_loop.html",
+            "35 cozy_winter_room_living_pixel_scene.html",
+            "37 sakura_dusk_alley_living_landscape_pixel_scene.html",
+            "40 solenne_pixel_ramen_street_background.html",
+            "18 orb.html",
+            "25 ink_ridges.html",
+            "30 koi_pond_water.html",
+            "22 topography_background.html",
+        )
         private const val MAX_ASSET_BYTES = 24 * 1024 * 1024
         private const val MAX_ASSET_CHUNKS = 512
         private const val MAX_ASSET_CHUNK_CHARS = 131_072

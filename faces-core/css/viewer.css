@@ -65,3 +65,16 @@ html, body {
   box-shadow: none !important;
   contain: layout style;
 }
+
+/* Solenne v2 Parity: Zero-background floating editorial widgets matching Android Jetpack Compose */
+.layer-widget,
+.layer-widget .widget-shell,
+.layer-widget .widget-body,
+.layer-widget .w-weather-card {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  text-shadow: 0 1.5px 7px rgba(0, 0, 0, 0.62);
+}

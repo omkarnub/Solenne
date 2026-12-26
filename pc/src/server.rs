@@ -1155,7 +1155,9 @@ async fn handle_client(
                         if is_private_media && !share_song_info.load(Ordering::Relaxed) {
                             continue;
                         }
-                        if !sharing_paused.load(Ordering::Relaxed) {
+                        if matches!(&server_msg, ServerMessage::PcShutdown { .. })
+                            || !sharing_paused.load(Ordering::Relaxed)
+                        {
                             send_ws_json(&mut ws, &server_msg).await?;
                         }
                     }

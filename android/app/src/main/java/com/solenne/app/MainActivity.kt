@@ -259,6 +259,7 @@ class MainActivity : ComponentActivity() {
                                 nightClockModeEnabled = r.nightClockModeEnabled,
                                 oledBurnInProtection = r.oledBurnInProtection,
                                 autoSwitchToMusicOnPlay = r.autoSwitchToMusicOnPlay,
+                                autoEnterMusicOnPlay = r.autoEnterMusicOnPlay,
                                 homeThemeMode = r.homeThemeMode,
                                 defaultDockScreen = r.defaultDockScreen,
                                 keepScreenOnMode = r.keepScreenOnMode,
@@ -479,6 +480,7 @@ fun PairingScreen(
     ui: SolenneUiState,
     onPair: (String, String) -> Unit,
     onRescan: () -> Unit,
+    onProbeUsb: () -> Unit = onRescan,
     onPairUri: ((String) -> Unit)? = null,
     onConfirmSas: (() -> Unit)? = null,
     onRejectSas: (() -> Unit)? = null,
@@ -492,6 +494,7 @@ fun PairingScreen(
         ui = ui,
         onPair = onPair,
         onRescan = onRescan,
+        onProbeUsb = onProbeUsb,
         onPairUri = onPairUri,
         onConfirmSas = onConfirmSas,
         onRejectSas = onRejectSas,
@@ -847,30 +850,43 @@ fun SolennePagedWorkspace(
     // Silky GPU-composited fade-out -> instant swap -> fade-in transition for automated & tap page switches
     val transitionVeil = remember { Animatable(0f) }
     var pendingFadeTarget by remember { mutableStateOf<Int?>(null) }
+    var transitionBannerLabel by remember { mutableStateOf<String?>(null) }
     var fadeRequestSeq by remember { mutableIntStateOf(0) }
-    val requestSmoothFadeToPage: (Int) -> Unit = { targetIdx ->
+    val requestSmoothFadeToPageWithBanner: (Int, String?) -> Unit = { targetIdx, banner ->
         if (targetIdx in enabledPages.indices && targetIdx != pagerState.currentPage) {
+            transitionBannerLabel = banner
             pendingFadeTarget = targetIdx
             fadeRequestSeq += 1
         }
     }
+    val requestSmoothFadeToPage: (Int) -> Unit = { targetIdx ->
+        requestSmoothFadeToPageWithBanner(targetIdx, null)
+    }
     LaunchedEffect(fadeRequestSeq) {
         val target = pendingFadeTarget ?: return@LaunchedEffect
+        val hasBanner = !transitionBannerLabel.isNullOrBlank()
         try {
             if (target in enabledPages.indices && pagerState.currentPage != target) {
                 transitionVeil.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 320, easing = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)),
+                    animationSpec = tween(
+                        durationMillis = if (hasBanner) 240 else 320,
+                        easing = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f),
+                    ),
                 )
                 pagerState.scrollToPage(target)
-                delay(40L)
+                delay(if (hasBanner) 460L else 40L)
             }
             transitionVeil.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(durationMillis = 440, easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)),
+                animationSpec = tween(
+                    durationMillis = if (hasBanner) 300 else 440,
+                    easing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f),
+                ),
             )
         } finally {
             pendingFadeTarget = null
+            transitionBannerLabel = null
         }
     }
     LaunchedEffect(pendingFadeTarget) {
@@ -891,12 +907,36 @@ fun SolennePagedWorkspace(
             )
         }
     }
-    // Auto-Sleep when PC turns off: if launched by PC-boot Auto-Start and PC stays offline for 8s,
-    // smoothly fade to black, dismiss Dock to background, and release screen wake so display sleeps.
+    // Explicit PC Shutdown / App Quit signal: immediately fade to black and dismiss Dock to sleep
+    // (works for both PC-auto-started and manually opened Dock Mode, with zero false triggers on Wi-Fi blips).
+    var lastHandledPcShutdownSeq by remember { mutableIntStateOf(ui.pcShutdownSeq) }
+    LaunchedEffect(ui.pcShutdownSeq, inDockMode) {
+        if (ui.pcShutdownSeq > lastHandledPcShutdownSeq) {
+            lastHandledPcShutdownSeq = ui.pcShutdownSeq
+            if (inDockMode) {
+                delay(450L)
+                if (inDockMode) {
+                    transitionVeil.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 480, easing = AppleFluidEasing),
+                    )
+                    showQuickSettings = false
+                    launchedByPcAutoStart = false
+                    sawPcConnectedInDock = false
+                    inDockMode = false
+                    SolenneAppLifecycle.pendingPcReconnectWake = true
+                    (appContext as? MainActivity)?.sleepAndDismissDock()
+                    transitionVeil.snapTo(0f)
+                }
+            }
+        }
+    }
+
+    // Accidental-disconnect fallback: if PC disconnects WITHOUT sending pc_shutdown (e.g. Wi-Fi blip or hard power cut),
+    // give a generous 15s silent reconnect grace window before auto-sleeping a PC-auto-started Dock.
     LaunchedEffect(inDockMode, ui.isConnected, launchedByPcAutoStart, sawPcConnectedInDock, settings.autoStartOnPcConnect) {
         if (inDockMode && launchedByPcAutoStart && settings.autoStartOnPcConnect && !ui.isConnected) {
-            // Brief 4s grace window for transient Wi-Fi blips, then cleanly release wake-lock & dismiss to lockscreen
-            delay(4_000L)
+            delay(15_000L)
             if (!ui.isConnected && inDockMode && launchedByPcAutoStart) {
                 transitionVeil.animateTo(
                     targetValue = 1f,
@@ -906,6 +946,7 @@ fun SolennePagedWorkspace(
                 launchedByPcAutoStart = false
                 sawPcConnectedInDock = false
                 inDockMode = false
+                SolenneAppLifecycle.pendingPcReconnectWake = true
                 (appContext as? MainActivity)?.sleepAndDismissDock()
                 transitionVeil.snapTo(0f)
             }
@@ -1040,6 +1081,88 @@ fun SolennePagedWorkspace(
     LaunchedEffect(pagerState.settledPage, enabledPages, pendingFadeTarget) {
         if (pendingFadeTarget == null && musicAutoSwitchedToClock && enabledPages.getOrNull(pagerState.settledPage) != SolennePage.CLOCK) {
             musicAutoSwitchedToClock = false
+        }
+    }
+
+    // Auto-Enter Music Mode from Clock Faces when playback starts (1.2s debounce + manual swipe-back respect)
+    var userDismissedAutoMusicForSession by remember { mutableStateOf(false) }
+    var prevSettledPageForAutoMusic by remember { mutableStateOf<SolennePage?>(null) }
+    LaunchedEffect(pagerState.settledPage, enabledPages, pendingFadeTarget, inDockMode) {
+        if (!inDockMode) {
+            prevSettledPageForAutoMusic = null
+            userDismissedAutoMusicForSession = false
+            return@LaunchedEffect
+        }
+        val settled = enabledPages.getOrNull(pagerState.settledPage)
+        val prev = prevSettledPageForAutoMusic
+        if (settled == SolennePage.MUSIC) {
+            userDismissedAutoMusicForSession = false
+        } else if (
+            prev == SolennePage.MUSIC &&
+            settled == SolennePage.CLOCK &&
+            isMusicPlaying &&
+            !musicAutoSwitchedToClock &&
+            pendingFadeTarget == null
+        ) {
+            // User manually swiped from Music back to Clock while audio is playing — respect their choice
+            userDismissedAutoMusicForSession = true
+        }
+        prevSettledPageForAutoMusic = settled
+    }
+    LaunchedEffect(isMusicPlaying) {
+        if (!isMusicPlaying && userDismissedAutoMusicForSession) {
+            // Reset once playback genuinely pauses/stops (2s grace avoids track-change blips)
+            delay(2_000L)
+            if (!isMusicPlaying) {
+                userDismissedAutoMusicForSession = false
+            }
+        }
+    }
+    LaunchedEffect(
+        inDockMode,
+        isMusicPlaying,
+        settings.autoEnterMusicOnPlay,
+        pagerState.settledPage,
+        enabledPages,
+        showSettings,
+        isFacesEditing,
+        standbyTriggered,
+        userDismissedAutoMusicForSession,
+        pendingFadeTarget,
+    ) {
+        if (
+            !inDockMode ||
+            !isMusicPlaying ||
+            !settings.autoEnterMusicOnPlay ||
+            showSettings ||
+            isFacesEditing ||
+            standbyTriggered ||
+            userDismissedAutoMusicForSession ||
+            pendingFadeTarget != null
+        ) {
+            return@LaunchedEffect
+        }
+        val settled = enabledPages.getOrNull(pagerState.settledPage)
+        if (settled != SolennePage.CLOCK) return@LaunchedEffect
+        val musicIdx = enabledPages.indexOf(SolennePage.MUSIC)
+        if (musicIdx < 0 || pagerState.currentPage == musicIdx) return@LaunchedEffect
+        // 1.2s debounce so brief Shorts/notification sounds never hijack Clock Faces
+        delay(1_200L)
+        val stillOnClock = enabledPages.getOrNull(pagerState.settledPage) == SolennePage.CLOCK
+        if (
+            inDockMode &&
+            isMusicPlaying &&
+            settings.autoEnterMusicOnPlay &&
+            stillOnClock &&
+            !showSettings &&
+            !isFacesEditing &&
+            !standbyTriggered &&
+            !userDismissedAutoMusicForSession &&
+            pendingFadeTarget == null
+        ) {
+            startupMusicHandled = true
+            musicAutoSwitchedToClock = false
+            requestSmoothFadeToPageWithBanner(musicIdx, "ENTERING MUSIC MODE")
         }
     }
 
@@ -1556,12 +1679,68 @@ fun SolennePagedWorkspace(
 
         // Top-level obsidian cross-fade veil (smoothly fades both Compose pages and WebView at 60fps)
         if (transitionVeil.value > 0.002f) {
+            val activeBanner = transitionBannerLabel
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
+                    .zIndex(40f)
                     .graphicsLayer { alpha = transitionVeil.value }
                     .background(Color(0xFF060607)),
-            )
+            ) {
+                if (!activeBanner.isNullOrBlank()) {
+                    val loaderTransition = rememberInfiniteTransition(label = "enteringMusicLoader")
+                    val loaderShift by loaderTransition.animateFloat(
+                        initialValue = -0.35f,
+                        targetValue = 1.05f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "enteringMusicBarShift",
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = activeBanner,
+                            color = Color.White.copy(alpha = 0.84f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 2.8.sp,
+                        )
+                        Canvas(
+                            modifier = Modifier
+                                .width(116.dp)
+                                .height(1.5.dp),
+                        ) {
+                            val trackW = size.width
+                            val trackH = size.height
+                            val radius = CornerRadius(trackH / 2f, trackH / 2f)
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = 0.16f),
+                                topLeft = Offset.Zero,
+                                size = Size(trackW, trackH),
+                                cornerRadius = radius,
+                            )
+                            val segW = trackW * 0.38f
+                            val rawStart = loaderShift * trackW
+                            val clampedStart = rawStart.coerceIn(0f, trackW)
+                            val clampedEnd = (rawStart + segW).coerceIn(0f, trackW)
+                            val drawW = (clampedEnd - clampedStart).coerceAtLeast(0f)
+                            if (drawW > 0.5f) {
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    topLeft = Offset(clampedStart, 0f),
+                                    size = Size(drawW, trackH),
+                                    cornerRadius = radius,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Orientation follows Dock Mode (Landscape) vs Home Screen (Portrait); Quick Settings stays Landscape!
@@ -1730,6 +1909,7 @@ fun SolennePagedWorkspace(
                 ui = ui,
                 onPair = { host, code -> client.pair(host, code) },
                 onRescan = { client.rescanForPc() },
+                onProbeUsb = { client.probeUsbTunnelNow() },
                 onPairUri = { rawUri -> client.pairWithUri(rawUri) },
                 onConfirmSas = { client.confirmPairingSas() },
                 onRejectSas = { client.rejectPairingSas() },
@@ -2403,7 +2583,7 @@ fun MusicScreen(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .zIndex(25f)
-                    .padding(top = 12.dp, end = 58.dp),
+                    .padding(top = 12.dp, end = 56.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2488,19 +2668,30 @@ fun MusicScreen(
                             )
                         }
                     }
-
-                    Spacer(Modifier.width(44.dp))
                 }
             }
 
-            // Sleek SVG-preview Layout Picker Overlay
+            // Sleek SVG-preview Layout Picker Overlay (+ contextual Lyrics / Typography animation controls)
             MusicLayoutPickerOverlay(
                 visible = showLayoutPicker,
                 isLandscape = isLandscape,
                 activeMode = effectiveLayoutMode,
+                lyricsAnimMode = settings.lyricsAnimMode,
+                cinemaAnimMode = settings.cinemaAnimMode,
                 onSelect = { modeId ->
-                    showLayoutPicker = false
+                    lastInteractionMs = SystemClock.uptimeMillis()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     selectLayout(modeId, false)
+                },
+                onSelectLyricsAnim = { animId ->
+                    lastInteractionMs = SystemClock.uptimeMillis()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCommitSettings(settings.copy(lyricsAnimMode = animId))
+                },
+                onSelectCinemaAnim = { animId ->
+                    lastInteractionMs = SystemClock.uptimeMillis()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onCommitSettings(settings.copy(cinemaAnimMode = animId))
                 },
                 onDismiss = { showLayoutPicker = false },
             )
@@ -6045,7 +6236,11 @@ private fun MusicLayoutPickerOverlay(
     visible: Boolean,
     isLandscape: Boolean,
     activeMode: Int,
+    lyricsAnimMode: String,
+    cinemaAnimMode: String,
     onSelect: (Int) -> Unit,
+    onSelectLyricsAnim: (String) -> Unit,
+    onSelectCinemaAnim: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val layouts = remember {
@@ -6057,6 +6252,24 @@ private fun MusicLayoutPickerOverlay(
             5 to "MV",
         )
     }
+    val standardLyricsAnims = remember {
+        listOf(
+            "smooth" to "Smooth",
+            "karaoke" to "Karaoke",
+            "character" to "Char",
+            "sharp" to "Sharp",
+        )
+    }
+    val typographyAnims = remember {
+        listOf(
+            "editorial" to "Editorial",
+            "collage" to "Collage",
+            "flight" to "Flight",
+            "studio" to "Studio",
+            "cutout" to "Cutout",
+        )
+    }
+    BackHandler(enabled = visible) { onDismiss() }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(180, easing = AppleFluidEasing)),
@@ -6087,22 +6300,51 @@ private fun MusicLayoutPickerOverlay(
                         indication = null,
                         onClick = {},
                     )
+                    .animateContentSize(animationSpec = tween(220, easing = AppleFluidEasing))
                     .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
-                Text(
-                    text = "Music Layout",
-                    color = Color.White.copy(alpha = 0.94f),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.2.sp,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "Choose player view",
-                    color = Color.White.copy(alpha = 0.46f),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Normal,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column {
+                        Text(
+                            text = "Music Layout",
+                            color = Color.White.copy(alpha = 0.94f),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.2.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Choose player view & lyrics motion",
+                            color = Color.White.copy(alpha = 0.46f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(9.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onDismiss,
+                            ),
+                    ) {
+                        Canvas(modifier = Modifier.size(10.dp)) {
+                            val stroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                            val ink = Color.White.copy(alpha = 0.76f)
+                            drawLine(ink, Offset(0f, 0f), Offset(size.width, size.height), strokeWidth = stroke.width, cap = stroke.cap)
+                            drawLine(ink, Offset(size.width, 0f), Offset(0f, size.height), strokeWidth = stroke.width, cap = stroke.cap)
+                        }
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
 
                 if (isLandscape) {
@@ -6153,8 +6395,141 @@ private fun MusicLayoutPickerOverlay(
                         }
                     }
                 }
+
+                // Contextual Lyrics Animation selector (Layouts 1-3: Standard Lyrics; Layout 4: Typography; Layout 5 MV: hidden)
+                val animSectionKind = when (activeMode) {
+                    1, 2, 3 -> 1
+                    4 -> 2
+                    else -> 0
+                }
+                if (animSectionKind != 0) {
+                    Spacer(Modifier.height(14.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.75.dp)
+                            .background(Color.White.copy(alpha = 0.08f)),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    AnimatedContent(
+                        targetState = animSectionKind,
+                        transitionSpec = {
+                            fadeIn(tween(180, easing = AppleFluidEasing)) togetherWith
+                                fadeOut(tween(120, easing = AppleFluidEasing))
+                        },
+                        label = "layoutPickerAnimSection",
+                    ) { kind ->
+                        val isTypo = (kind == 2)
+                        val sectionTitle = if (isTypo) "TYPOGRAPHY ANIMATION" else "LYRICS ANIMATION"
+                        val options = if (isTypo) typographyAnims else standardLyricsAnims
+                        val selectedKey = if (isTypo) cinemaAnimMode else lyricsAnimMode
+                        val onPick: (String) -> Unit = if (isTypo) onSelectCinemaAnim else onSelectLyricsAnim
+
+                        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Text(
+                                text = sectionTitle,
+                                color = Color.White.copy(alpha = 0.44f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.4.sp,
+                            )
+                            if (isLandscape || options.size <= 4) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    options.forEach { (key, label) ->
+                                        MusicLayoutAnimOptionButton(
+                                            label = label,
+                                            isSelected = selectedKey.equals(key, ignoreCase = true),
+                                            onClick = { onPick(key) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        options.take(3).forEach { (key, label) ->
+                                            MusicLayoutAnimOptionButton(
+                                                label = label,
+                                                isSelected = selectedKey.equals(key, ignoreCase = true),
+                                                onClick = { onPick(key) },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        options.drop(3).forEach { (key, label) ->
+                                            MusicLayoutAnimOptionButton(
+                                                label = label,
+                                                isSelected = selectedKey.equals(key, ignoreCase = true),
+                                                onClick = { onPick(key) },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun MusicLayoutAnimOptionButton(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bg by animateColorAsState(
+        targetValue = if (isSelected) Color.White.copy(alpha = 0.94f) else Color.White.copy(alpha = 0.05f),
+        animationSpec = tween(180, easing = AppleFluidEasing),
+        label = "animOptBg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.12f),
+        animationSpec = tween(180, easing = AppleFluidEasing),
+        label = "animOptBorder",
+    )
+    val textCol by animateColorAsState(
+        targetValue = if (isSelected) Color(0xFF0E0E10) else Color.White.copy(alpha = 0.78f),
+        animationSpec = tween(180, easing = AppleFluidEasing),
+        label = "animOptText",
+    )
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(0.8.dp, border, RoundedCornerShape(10.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 6.dp),
+    ) {
+        Text(
+            text = label,
+            color = textCol,
+            fontSize = 11.5.sp,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

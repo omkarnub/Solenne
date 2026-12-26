@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script id="solenne-perf-opt">(function(){var isMob=/Android|Mobile|iPhone|iPad/i.test(navigator.userAgent);var cap=isMob?1.25:1.5;try{var cur=window.devicePixelRatio||1;if(cur>cap){Object.defineProperty(window,"devicePixelRatio",{get:function(){return cap;},configurable:true});}}catch(e){}var origRAF=window.requestAnimationFrame.bind(window);var origCAF=window.cancelAnimationFrame.bind(window);var minDt=27.78,last=0,nextId=1,queue=new Map(),scheduled=0;function tick(ts){scheduled=0;if(document.hidden||ts-last<minDt){if(queue.size)scheduled=origRAF(tick);return;}last=ts;var batch=Array.from(queue.entries());queue.clear();for(var i=0;i<batch.length;i++){try{batch[i][1](ts);}catch(e){}}}window.requestAnimationFrame=function(cb){var id=nextId++;queue.set(id,cb);if(!scheduled)scheduled=origRAF(tick);return id;};window.cancelAnimationFrame=function(id){queue.delete(id);if(!queue.size&&scheduled){origCAF(scheduled);scheduled=0;}};})();</script>
+
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>07 — Gradient Waves</title>
@@ -33,7 +35,7 @@ const SWELL_GAIN = 2.8;
 const SWELL_WIDTH = 8;
 const INTRO_SECONDS = 2.6;
 const CAMERA_HEIGHT = 30;
-const QUALITY = { low: 16, medium: 24, high: 32 };
+const QUALITY = { low: 56, medium: 84, high: 120 };
 
 const VERTEX = `#version 300 es
 in vec2 aPosition;
@@ -75,57 +77,121 @@ uniform vec3 uSwells[${MAX_SWELLS}];
 uniform float uSwellWidth;
 out vec4 outColor;
 
-// Zero-loop analytical layered wave shader: silky 60-120fps on mobile GPUs, zero raymarch grid artifacts.
+const float FAR = 4000.0;
+
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 surface(vec2 xy) {
+  vec2 freq = vec2(uWaveScale / 7.0, (uWaveScale * uWaveRatio) / 3.0);
+  vec4 tc = vec4(uTime / 0.130, uTime / 0.810, uTime / 0.200, uTime / 0.710);
+  float a = xy.x + tc.x;
+  float swellPhase = (xy.y + a) / 20.0 + tc.y;
+  float bend = uSwell * cos(swellPhase) / 20.0;
+  float mx = a + uSwell * sin(swellPhase);
+  float crossPhase = xy.x / 23.0 + tc.w;
+  float my = xy.y - tc.z + uTurbulence * cos(crossPhase);
+  float twist = -uTurbulence * sin(crossPhase) / 23.0;
+  float cx = cos(mx * freq.x);
+  float cy = cos(my * freq.y);
+  float rise = 1.0;
+  if (uIntro.z > 0.0) rise = mix(1.0, smoothstep(uIntro.y * 0.45, uIntro.y * 1.6, xy.x), uIntro.z);
+  float amp = uAmplitude * rise;
+  float h = (sin(mx * freq.x) + sin(my * freq.y)) * amp + uHeight;
+  float dx = amp * (freq.x * cx * (1.0 + bend) + freq.y * cy * twist);
+  float dy = amp * (freq.x * cx * bend + freq.y * cy);
+  for (int k = 0; k < ${MAX_SWELLS}; k++) {
+    vec3 sw = uSwells[k];
+    if (sw.z <= 0.0) continue;
+    float u = (xy.x - sw.x) / uSwellWidth;
+    float v = (xy.y - sw.y) / (uSwellWidth * 3.5);
+    float bump = sw.z * exp(-u * u - v * v);
+    h += bump;
+    dx += bump * (-2.0 * u / uSwellWidth);
+    dy += bump * (-2.0 * v / (uSwellWidth * 3.5));
+  }
+  return vec3(h, dx, dy);
+}
+
+float march(vec3 origin, vec3 dir) {
+  float dist = 0.0;
+  for (int i = 0; i < 128; i++) {
+    if (float(i) >= uSteps) break;
+    float gap = origin.z + dist * dir.z - surface(origin.xy + dist * dir.xy).x;
+    if (abs(gap) < 0.002 * dist + 0.01) break;
+    dist += uStride * gap;
+    if (!(abs(dist) < FAR)) return FAR;
+  }
+  return dist;
+}
+
 void main() {
-  vec2 uv = gl_FragCoord.xy / uResolution;
-  float aspect = uResolution.x / max(uResolution.y, 1.0);
-  float t = uTime * 2.2;
+  float c;
+  float s;
+  float vfov = (3.14159 / 2.3) / max(uZoom, 0.05);
+  vec3 cam = vec3(0.0, 0.0, ${CAMERA_HEIGHT.toFixed(1)});
+  vec2 uv = gl_FragCoord.xy / uResolution - 0.5;
+  uv.x *= uResolution.x / uResolution.y;
+  uv.y *= -1.0;
 
-  // Perspective plane mapping for flowing horizon ridges
-  float horizonY = 0.72 + uLook.y * 0.08;
-  vec2 p = vec2((uv.x - 0.5) * aspect + uLook.x * 0.35, uv.y);
+  vec3 dir = vec3(0.0, 0.0, -1.0);
+  float ulen = length(uv);
+  float xrot = vfov * ulen;
+  c = cos(xrot);
+  s = sin(xrot);
+  dir = mat3(1.0, 0.0, 0.0, 0.0, c, -s, 0.0, s, c) * dir;
+  vec2 nuv = ulen > 1e-5 ? uv / ulen : vec2(1.0, 0.0);
+  dir = mat3(nuv.x, -nuv.y, 0.0, nuv.y, nuv.x, 0.0, 0.0, 0.0, 1.0) * dir;
+  c = cos(uTilt + uLook.y);
+  s = sin(uTilt + uLook.y);
+  dir = mat3(c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c) * dir;
+  c = cos(uLook.x);
+  s = sin(uLook.x);
+  dir = mat3(c, s, 0.0, -s, c, 0.0, 0.0, 0.0, 1.0) * dir;
 
-  float depth = clamp((horizonY - uv.y) / max(horizonY, 0.01), 0.0, 1.0);
-  vec3 col = mix(vec3(0.03, 0.02, 0.06), uHorizon * 0.22, smoothstep(0.0, 0.55, 1.0 - uv.y));
+  float dist = march(cam, dir);
+  vec3 pos = cam + dist * dir;
+  vec3 field = surface(pos.xy);
+  vec3 view = -dir;
 
-  // 5 smooth layered gradient wave ribbons (analytical sin/cos, zero raymarch loop!)
-  for (int i = 0; i < 5; i++) {
-    float fi = float(i);
-    float layerDepth = (fi + 1.0) / 5.0;
-    float baseH = 0.06 + fi * 0.13;
-    float freq = 1.45 + fi * 0.38;
-    float speed = t * (0.42 + fi * 0.14);
-    float phase = p.x * freq + speed + fi * 1.9;
-    float w1 = sin(phase) * (0.075 + 0.018 * fi);
-    float w2 = cos(p.x * (freq * 0.57) - speed * 0.75 + fi * 3.1) * 0.045;
-    float w3 = sin(p.x * (freq * 1.8) + speed * 0.45 + fi * 0.8) * 0.016;
-    float waveY = baseH + w1 + w2 + w3;
+  float crest = clamp((field.x - uHeight) / max(2.0 * uAmplitude, 0.001) * 0.5 + 0.5, 0.0, 1.0);
+  vec3 body = mix(uWave, uCrest, smoothstep(0.45, 1.0, crest) * 0.5);
+  vec3 normal = normalize(vec3(-field.yz * (1.0 + 1.5 * uRelief), 1.0));
+  float diffuse = clamp(dot(normal, uSun) * 0.5 + 0.5, 0.0, 1.0);
+  float lightness = mix(1.0, diffuse * diffuse * (3.0 - 2.0 * diffuse), uRelief);
+  float sheen = pow(clamp(dot(normal, normalize(uSun + view)), 0.0, 1.0), 14.0) * uSheen * (0.4 + 0.6 * uRelief);
+  float rim = pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), 3.0);
 
-    float d = waveY - uv.y;
-    float body = smoothstep(-0.025 - fi * 0.008, 0.055 + fi * 0.015, d);
-    float crest = exp(-pow(max(d, -0.02) * (9.5 - fi * 0.8), 2.0));
-    float slope = cos(phase) * freq * 0.08;
-    float shade = clamp(0.58 + slope * 1.8 + (1.0 - uv.y) * 0.25, 0.18, 1.0);
-
-    vec3 deepCol = mix(vec3(0.04, 0.02, 0.18), uHorizon * 0.45, 0.45 + 0.12 * fi);
-    vec3 midCol = mix(uHorizon, uWave, 0.18 + 0.14 * fi);
-    vec3 ridgeCol = mix(midCol, uCrest, 0.35 + 0.08 * fi);
-    vec3 layerCol = mix(deepCol, midCol, shade * 0.9) + ridgeCol * crest * (0.28 + 0.08 * layerDepth);
-
-    // Smooth atmospheric fade between ribbons
-    col = mix(col, layerCol, body * (0.68 + 0.07 * fi));
+  vec3 col;
+  float alpha;
+  float haze = 1.0 - exp(-dist / (uFogDepth * 5.0));
+  float fade = 1.0 - smoothstep(0.35, 1.0, haze);
+  if (uLight < 0.5) {
+    vec3 lit = mix(uHorizon * 0.18, body, lightness) + uCrest * sheen;
+    lit = mix(lit, uHorizon, rim * 0.15 * uRelief);
+    col = mix(lit, uHorizon, smoothstep(0.0, 1.0, haze)) * 0.85 * uBrightness;
+    alpha = fade;
+  } else {
+    vec3 hue = mix(uHorizon, body, 0.35 + 0.65 * lightness);
+    float density = mix(0.16, 0.9, 1.0 - lightness);
+    density *= 1.0 - clamp(sheen, 0.0, 1.0) * 0.85;
+    density *= 1.0 - 0.5 * smoothstep(0.0, 1.0, haze);
+    col = hue;
+    alpha = fade * clamp(density * uBrightness, 0.0, 1.0);
   }
 
-  // Soft indigo horizon glow at lower center
-  float glow = exp(-pow(p.x * 1.15, 2.0) - pow((uv.y - 0.15) * 2.1, 2.0));
-  col += mix(uHorizon, uWave, 0.42) * glow * 0.28;
-
-  // Vignette top fade so clock digits stay crisp on deep dark upper sky
-  float topFade = smoothstep(0.96, 0.36, uv.y);
-  col *= mix(0.18, 1.0, topFade) * uBrightness;
+  float reveal = uIntro.x;
   col = clamp(col, 0.0, 1.0);
-
-  outColor = vec4(col, 1.0);
+  float grain = (hash(gl_FragCoord.xy + fract(uClock) * 64.0) - 0.5) * uGrain;
+  alpha = clamp(alpha * (1.0 + grain), 0.0, 1.0) * reveal * uOpacity;
+  if (uOpaque > 0.5) {
+    outColor = vec4(mix(uBackground, col, alpha), 1.0);
+  } else {
+    outColor = vec4(col * alpha, alpha);
+  }
 }`;
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
@@ -217,14 +283,14 @@ function GradientWaves({
   brightness = 1,
   opacity = 1,
   grain = 0.2,
-  quality = 'low',
+  quality = 'medium',
   intro = true,
   mouseInteraction = true,
   parallaxStrength = 0.5,
   mouseStrength = 0.6,
   swellOnClick = true,
   paused = false,
-  dpr = 1.0,
+  dpr = 2,
   className = '',
   style
 }) {
@@ -285,7 +351,7 @@ function GradientWaves({
       depth: false,
       stencil: false,
       premultipliedAlpha: true,
-      powerPreference: 'low-power'
+      powerPreference: 'high-performance'
     });
     if (!gl) {
       canvas.remove();

@@ -87,7 +87,8 @@ data class SolenneSettings(
     val dockBgDimPct: Int = 30,                   // 10..60% background brightness during standby
     val faceAutoCycleMin: Int = 0,                // 0=Off, 15, 30, 60, 1440 (Daily)
     val faceNowPlayingLineEnabled: Boolean = true, // Bare Track · Artist caption on Clock Faces
-    val autoSwitchToMusicOnPlay: Boolean = true,  // Smoothly fade to Music whenever playback starts or is detected
+    val autoSwitchToMusicOnPlay: Boolean = true,  // Open Music at dock launch if playback is already active
+    val autoEnterMusicOnPlay: Boolean = true,     // Fade from Clock Faces to Music when playback starts
     val keepScreenOnUnplugged: Boolean = false,   // Only keep screen awake when charging unless user enables this
     val hapticsEnabled: Boolean = true,
     val homeThemeMode: String = "dark",
@@ -211,6 +212,7 @@ class SettingsStore(private val context: Context) {
         val FACE_AUTO_CYCLE_MIN = intPreferencesKey("ui_face_auto_cycle_min")
         val FACE_NOW_PLAYING_LINE = booleanPreferencesKey("ui_face_now_playing_line")
         val AUTO_SWITCH_TO_MUSIC_ON_PLAY = booleanPreferencesKey("ui_auto_switch_to_music_on_play")
+        val AUTO_ENTER_MUSIC_ON_PLAY = booleanPreferencesKey("ui_auto_enter_music_on_play")
         val KEEP_SCREEN_ON_UNPLUGGED = booleanPreferencesKey("ui_keep_screen_on_unplugged")
         val HAPTICS_ENABLED = booleanPreferencesKey("ui_haptics_enabled")
         val HOME_THEME_MODE = stringPreferencesKey("ui_home_theme_mode")
@@ -360,6 +362,7 @@ class SettingsStore(private val context: Context) {
             faceAutoCycleMin = (p[Keys.FACE_AUTO_CYCLE_MIN] ?: 0).let { if (it in listOf(0, 15, 30, 60, 1440)) it else 0 },
             faceNowPlayingLineEnabled = p[Keys.FACE_NOW_PLAYING_LINE] ?: true,
             autoSwitchToMusicOnPlay = p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] ?: true,
+            autoEnterMusicOnPlay = p[Keys.AUTO_ENTER_MUSIC_ON_PLAY] ?: true,
             keepScreenOnUnplugged = p[Keys.KEEP_SCREEN_ON_UNPLUGGED] ?: false,
             hapticsEnabled = p[Keys.HAPTICS_ENABLED] ?: true,
             homeThemeMode = p[Keys.HOME_THEME_MODE] ?: "dark",
@@ -485,6 +488,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.FACE_AUTO_CYCLE_MIN] = s.faceAutoCycleMin
             p[Keys.FACE_NOW_PLAYING_LINE] = s.faceNowPlayingLineEnabled
             p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] = s.autoSwitchToMusicOnPlay
+            p[Keys.AUTO_ENTER_MUSIC_ON_PLAY] = s.autoEnterMusicOnPlay
             p[Keys.KEEP_SCREEN_ON_UNPLUGGED] = s.keepScreenOnUnplugged
             p[Keys.HAPTICS_ENABLED] = s.hapticsEnabled
             p[Keys.HOME_THEME_MODE] = s.homeThemeMode

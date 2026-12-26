@@ -1065,21 +1065,20 @@ pub(crate) fn build_firewall_add_args(port: u16, exe_path: &str) -> Vec<String> 
 
 /// Prompts UAC to add a tightly scoped inbound Windows Firewall rule for Solenne on Private networks only.
 pub fn add_windows_firewall_rule(port: u16) -> Result<String, String> {
-    let existing = check_windows_firewall(port);
-    if existing.starts_with("Blocked") {
-        return Err(existing);
-    }
-    if existing.starts_with("Allowed") {
-        return Ok(existing);
-    }
     let exe = std::env::current_exe()
         .map_err(|e| format!("Could not resolve Solenne path: {e}"))?;
     let exe_esc = exe.to_string_lossy().replace('\'', "''");
     let netsh_esc = resolve_system_binary("netsh.exe")
         .to_string_lossy()
         .replace('\'', "''");
+    // Remove any stale/blocked Solenne rules (including accidental Windows Defender block rules
+    // or old private-only rules) and add a clean LAN-only (localsubnet) rule across all Wi-Fi profiles.
+    let inner_script = format!(
+        "& '{netsh_esc}' advfirewall firewall delete rule name=all program=\"{exe_esc}\" | Out-Null; & '{netsh_esc}' advfirewall firewall delete rule name=\"Solenne PC Companion\" | Out-Null; & '{netsh_esc}' advfirewall firewall add rule name=\"Solenne PC Companion\" dir=in action=allow protocol=TCP localport={port} profile=any remoteip=localsubnet program=\"{exe_esc}\" | Out-Null"
+    );
+    let inner_esc = inner_script.replace('\'', "''");
     let ps_cmd = format!(
-        "Start-Process -FilePath '{netsh_esc}' -ArgumentList 'advfirewall','firewall','add','rule','name=\"Solenne PC Companion\"','dir=in','action=allow','protocol=TCP','localport={port}','profile=private','remoteip=localsubnet','program=\"{exe_esc}\"' -Verb RunAs -Wait"
+        "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-WindowStyle','Hidden','-Command','{inner_esc}' -Verb RunAs -Wait"
     );
     let _ = Command::new(resolve_powershell_binary())
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])

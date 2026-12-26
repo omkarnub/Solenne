@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script id="solenne-perf-opt">(function(){var isMob=/Android|Mobile|iPhone|iPad/i.test(navigator.userAgent);var cap=isMob?1.25:1.5;try{var cur=window.devicePixelRatio||1;if(cur>cap){Object.defineProperty(window,"devicePixelRatio",{get:function(){return cap;},configurable:true});}}catch(e){}var origRAF=window.requestAnimationFrame.bind(window);var origCAF=window.cancelAnimationFrame.bind(window);var minDt=27.78,last=0,nextId=1,queue=new Map(),scheduled=0;function tick(ts){scheduled=0;if(document.hidden||ts-last<minDt){if(queue.size)scheduled=origRAF(tick);return;}last=ts;var batch=Array.from(queue.entries());queue.clear();for(var i=0;i<batch.length;i++){try{batch[i][1](ts);}catch(e){}}}window.requestAnimationFrame=function(cb){var id=nextId++;queue.set(id,cb);if(!scheduled)scheduled=origRAF(tick);return id;};window.cancelAnimationFrame=function(id){queue.delete(id);if(!queue.size&&scheduled){origCAF(scheduled);scheduled=0;}};})();</script>
+
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>08 — Light Rays</title>
