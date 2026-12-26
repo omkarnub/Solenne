@@ -23,7 +23,7 @@
 
 <br />
 
-<img src="docs/media/showcase/hero-ecosystem.png" width="100%" alt="Windows 11 desktop paired with Solenne Android landscape desk dock" />
+<img src="docs/media/showcase/hero-ecosystem-v2.png" width="100%" alt="Windows 11 desktop paired with Solenne Android landscape desk dock" />
 <br />
 <sub><em>Your Windows 11 desktop stays clean and distraction-free while Solenne runs silently in the tray and drives your desk dock.</em></sub>
 
