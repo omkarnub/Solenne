@@ -374,8 +374,9 @@ class SolenneAutoStartService : Service() {
                 applicationContext,
                 FSI_REQ_CODE,
                 launchIntent,
+                // No ActivityOptions here: the sender-side BAL mode is illegal when creating a
+                // PendingIntent on Android 14+ and would abort the full-screen notification.
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                balOptions,
             )
             val fsiText = if (reason == "charge") {
                 "Charger connected — launching Dock Mode"

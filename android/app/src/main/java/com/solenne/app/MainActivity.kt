@@ -1890,15 +1890,17 @@ fun SolennePagedWorkspace(
         LaunchedEffect(inDockMode, ui.isConnected, isCharging, settings.keepScreenOnMode, hostActivity) {
             val win = hostActivity?.window ?: return@LaunchedEffect
             val keepOn = when (settings.keepScreenOnMode) {
-                "always" -> inDockMode && ui.isConnected
-                "charging" -> inDockMode && ui.isConnected && isCharging
+                "always" -> inDockMode && (ui.isConnected || isCharging)
+                "charging" -> inDockMode && isCharging
                 else -> false
             }
             if (keepOn) {
                 win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
                 win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                if (!ui.isConnected) {
+                // Never drop over-lock-screen flags while Dock is showing: on charger / PC-boot wake
+                // the PC socket is not connected yet, and releasing here hides Dock behind the keyguard.
+                if (!inDockMode) {
                     (hostActivity as? MainActivity)?.releaseLockScreenWake()
                 }
             }
