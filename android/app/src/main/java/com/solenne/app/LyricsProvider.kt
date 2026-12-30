@@ -479,14 +479,24 @@ class LyricsProvider(
         }
     }
 
+    private val sectionHeaderRegex = Regex(
+        """^\s*[\[(]\s*(intro|verse|pre-?chorus|chorus|post-?chorus|bridge|outro|hook|interlude|refrain|instrumental|solo|break|coda|spoken|rap|part)(\s+[\w\d\-:#]+)*\s*[\])]\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private fun normalizeLyricsResult(res: LyricsResult): LyricsResult {
-        if (res.synced.isEmpty()) return res
-        val fixed = res.synced.map { line ->
-            val existingRom = line.romanized?.trim()?.takeIf { it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true) }
-            val consistentRom = existingRom ?: LyricsTransliterator.romanizeIfNeeded(line.text)
-            if (consistentRom == line.romanized) line else line.copy(romanized = consistentRom)
+        val cleanedPlain = res.plain.filterNot { sectionHeaderRegex.matches(it) }
+        if (res.synced.isEmpty()) {
+            return if (cleanedPlain.size != res.plain.size) res.copy(plain = cleanedPlain) else res
         }
-        return res.copy(synced = fixed)
+        val fixed = res.synced
+            .filterNot { sectionHeaderRegex.matches(it.text) }
+            .map { line ->
+                val existingRom = line.romanized?.trim()?.takeIf { it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true) }
+                val consistentRom = existingRom ?: LyricsTransliterator.romanizeIfNeeded(line.text)
+                if (consistentRom == line.romanized) line else line.copy(romanized = consistentRom)
+            }
+        return res.copy(synced = fixed, plain = cleanedPlain)
     }
 
     private fun diskCacheFile(cacheKey: String): File? {
@@ -913,7 +923,7 @@ class LyricsProvider(
             String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
         }.getOrNull() ?: return null
         val synced = parseLrc(decoded)
-        if (synced.isNotEmpty()) return LyricsResult(synced = synced, source = "KuGou", hasWordSync = false)
+        if (synced.isNotEmpty()) return LyricsResult(synced = synced, source = "KuGou", hasWordSync = synced.any { it.words.size >= 2 })
         val plain = decoded.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("[") }
         return if (plain.isNotEmpty()) LyricsResult(plain = plain, source = "KuGou") else null
     }
@@ -949,7 +959,7 @@ class LyricsProvider(
         // Reject binary/malformed PetitLyrics KSY/WSY payloads containing control bytes
         if (decoded.any { it.code < 0x09 || (it.code in 0x0E..0x1F) }) return null
         val synced = parseLrc(decoded)
-        if (synced.isNotEmpty()) return LyricsResult(synced = synced, source = "PetitLyrics", hasWordSync = false)
+        if (synced.isNotEmpty()) return LyricsResult(synced = synced, source = "PetitLyrics", hasWordSync = synced.any { it.words.size >= 2 })
         val plain = decoded.lines().map { it.trim() }.filter { it.isNotEmpty() }
         return if (plain.isNotEmpty()) LyricsResult(plain = plain, source = "PetitLyrics") else null
     }

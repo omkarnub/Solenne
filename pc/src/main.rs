@@ -618,9 +618,9 @@ fn apply_window_theme(window: &WebviewWindow, theme_mode: &str, glass_tint: u8) 
             // Pure crystal-clear Windows 11 frosted glass at 0% (alpha=1, zero white/color washout),
             // gently deepening neutral translucency (alpha 1..88) as Glass Clarity slider increases.
             let pct = glass_tint.min(100) as u32;
-            let alpha = (1 + (pct * 87) / 100) as u8;
-            if apply_acrylic(window, Some((18, 18, 20, alpha))).is_err() {
-                let _ = apply_mica(window, None);
+            let alpha = (24 + (pct * 94) / 100) as u8;
+            if apply_acrylic(window, Some((16, 18, 22, alpha))).is_err() {
+                let _ = apply_mica(window, Some(true));
             }
         }
         _ => {

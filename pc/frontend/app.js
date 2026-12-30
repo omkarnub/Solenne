@@ -281,10 +281,10 @@ function isSafeImageDataUrl(url) {
   }
 
   function applyGlassTintDom(tint) {
-    const t = Math.max(0, Math.min(100, Number(tint ?? 20)));
-    // Pure untinted frosted glass at 0% (0.00), deepening gently to 0.30 (zero white washout)
-    const shellAlpha = ((t / 100) * 0.30).toFixed(3);
-    const sideAlpha = (0.03 + (t / 100) * 0.24).toFixed(3);
+    const t = Math.max(0, Math.min(100, Number(tint ?? 35)));
+    // Balanced smoked Windows 11 glass: crisp readability over both bright and dark wallpapers
+    const shellAlpha = (0.14 + (t / 100) * 0.34).toFixed(3);
+    const sideAlpha = (0.22 + (t / 100) * 0.30).toFixed(3);
     document.documentElement.style.setProperty("--glass-alpha", shellAlpha);
     document.documentElement.style.setProperty("--glass-sidebar-alpha", sideAlpha);
     if (!isDraggingTint && glassTintSlider) {
