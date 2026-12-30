@@ -547,7 +547,7 @@
       }, 8000);
       if (res.ok) return true;
     } catch (_) {}
-    const list = loadLocalLibrary();
+    const list = loadLocalLibrary().filter((x) => x && x.id !== obj.id);
     list.unshift(obj);
     saveLocalLibrary(list);
     return false;
@@ -690,8 +690,32 @@
     $("wzStatus").textContent = statusMsg || "Saving face…";
     const obj = await exportPresetObject();
     const synced = await persistFaceToSolenne(obj);
+    let pushedCount = 0;
+    if (synced) {
+      try {
+        if (window.__TAURI__?.core?.invoke) {
+          pushedCount = Number(await window.__TAURI__.core.invoke("push_faces_to_phone", { facesJson: JSON.stringify([obj]) }) || 0);
+        } else {
+          const res = await fetchWithTimeout(`${PC_BRIDGE}/api/push-face`, {
+            method: "POST",
+            headers: bridgeHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify(obj)
+          }, 8000);
+          if (res.ok) {
+            const data = await res.json();
+            pushedCount = Number(data.receivers || 0);
+          }
+        }
+      } catch (_) {}
+    }
     await renderSavedList();
-    $("wzStatus").textContent = statusMsg || (synced ? "Saved to Solenne Faces list!" : "Saved locally (open Solenne PC to sync).");
+    $("wzStatus").textContent = statusMsg || (
+      pushedCount > 0
+        ? `Saved & pushed to ${pushedCount} phone(s)!`
+        : synced
+          ? "Saved to Solenne Faces list — will sync when phone connects."
+          : "Saved locally (open Solenne PC to sync)."
+    );
     return { obj, synced };
   }
 
@@ -699,8 +723,9 @@
     const btn = $("wzBtnPush");
     if (btn) { btn.disabled = true; btn.textContent = "Pushing…"; }
     $("wzStatus").textContent = "Building preview & pushing to phone…";
+    let obj = null;
     try {
-      const obj = await exportPresetObject();
+      obj = await exportPresetObject();
       if (window.__TAURI__?.core?.invoke) {
         await window.__TAURI__.core.invoke("save_custom_face", { faceJson: JSON.stringify(obj) });
         const n = await window.__TAURI__.core.invoke("push_faces_to_phone", { facesJson: JSON.stringify([obj]) });
@@ -723,11 +748,13 @@
           : "Added to Faces list — will sync when phone connects.";
       }
     } catch (err) {
-      const obj = await exportPresetObject();
-      const list = loadLocalLibrary();
-      list.unshift(obj);
-      saveLocalLibrary(list);
-      await renderSavedList();
+      try {
+        if (!obj) obj = await exportPresetObject();
+        const list = loadLocalLibrary().filter((x) => x && x.id !== obj.id);
+        list.unshift(obj);
+        saveLocalLibrary(list);
+        await renderSavedList();
+      } catch (_) {}
       $("wzStatus").textContent = `Bridge unreachable (${err?.message || "timeout"}) — restart Solenne PC app and retry.`;
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = "Push to Phone"; }

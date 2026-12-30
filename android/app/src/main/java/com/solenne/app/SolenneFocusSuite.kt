@@ -48,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.PI
@@ -70,7 +69,7 @@ private val FocusInkSec = Color(0xB3F5F5F7)
 private val FocusInkMuted = Color(0x66F5F5F7)
 
 private data class FocusPreset(val label: String, val focusMin: Int, val breakMin: Int)
-private data class StopwatchLap(val index: Int, val splitMs: Long, val totalMs: Long)
+internal data class StopwatchLap(val index: Int, val splitMs: Long, val totalMs: Long)
 
 private val FOCUS_PRESETS = listOf(
     FocusPreset("25 / 5", 25, 5),
@@ -86,7 +85,7 @@ private val SUITE_MODES = listOf("Focus", "Timer", "Stopwatch")
  * Hoisted runtime state so Pomodoro, Timer, and Stopwatch keep ticking accurately
  * across HorizontalPager swipes (Clock, Music, Deck, PC Stats) without ever resetting.
  */
-private object SolenneFocusRuntimeState {
+internal object SolenneFocusRuntimeState {
     var activePage by mutableIntStateOf(0)
 
     // Focus (Pomodoro)
@@ -146,6 +145,16 @@ private object SolenneFocusRuntimeState {
             swElapsedMs = swBaseMs + (now - swStartElapsedMs).coerceAtLeast(0L)
         }
     }
+
+    fun stopAndResetOnShutdown() {
+        syncFromClock()
+        if (swRunning) {
+            swBaseMs = swElapsedMs
+            swRunning = false
+        }
+        focusRunning = false
+        timerRunning = false
+    }
 }
 
 /**
@@ -179,16 +188,7 @@ fun SolenneFocusSuiteScreen(
         }
     }
 
-    // Unified smooth ticker while any instrument is running
-    LaunchedEffect(state.focusRunning, state.timerRunning, state.swRunning) {
-        if (!state.focusRunning && !state.timerRunning && !state.swRunning) return@LaunchedEffect
-        while (state.focusRunning || state.timerRunning || state.swRunning) {
-            state.syncFromClock {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            }
-            delay(if (state.swRunning) 33L else 100L)
-        }
-    }
+    // Hoisted Dock-level ticker in MainActivity keeps instruments ticking across page swipes.
 
     // Subtle breathing pulse for active dial/status dots
     val pulseTrans = rememberInfiniteTransition(label = "focusPulse")

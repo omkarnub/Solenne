@@ -690,11 +690,22 @@ fun SolennePagedWorkspace(
         val plugged = sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
         mutableStateOf(plugged != 0)
     }
+    var batteryPct by remember {
+        val sticky = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val lvl = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        mutableIntStateOf(if (lvl >= 0 && scale > 0) ((lvl * 100f) / scale).toInt().coerceIn(0, 100) else 100)
+    }
     DisposableEffect(appContext) {
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: android.content.Context?, intent: Intent?) {
                 val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
                 isCharging = plugged != 0
+                val lvl = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                if (lvl >= 0 && scale > 0) {
+                    batteryPct = ((lvl * 100f) / scale).toInt().coerceIn(0, 100)
+                }
             }
         }
         appContext.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -742,10 +753,9 @@ fun SolennePagedWorkspace(
         showPairingModal,
         autoStartResumeTick,
     ) {
-        val canWakeFromBg = android.provider.Settings.canDrawOverlays(appContext)
         SolenneAutoStartService.sync(
             appContext,
-            settings.onboardingCompleted && !showPairingModal && canWakeFromBg && (settings.autoStartOnCharge || settings.autoStartOnPcConnect),
+            settings.onboardingCompleted && !showPairingModal && (settings.autoStartOnCharge || settings.autoStartOnPcConnect),
         )
     }
     var userExitedDock by remember { mutableStateOf(false) }
@@ -913,6 +923,7 @@ fun SolennePagedWorkspace(
     LaunchedEffect(ui.pcShutdownSeq, inDockMode) {
         if (ui.pcShutdownSeq > lastHandledPcShutdownSeq) {
             lastHandledPcShutdownSeq = ui.pcShutdownSeq
+            SolenneFocusRuntimeState.stopAndResetOnShutdown()
             if (inDockMode) {
                 delay(450L)
                 if (inDockMode) {
@@ -932,12 +943,30 @@ fun SolennePagedWorkspace(
         }
     }
 
-    // Accidental-disconnect fallback: if PC disconnects WITHOUT sending pc_shutdown (e.g. Wi-Fi blip or hard power cut),
-    // give a generous 15s silent reconnect grace window before auto-sleeping a PC-auto-started Dock.
-    LaunchedEffect(inDockMode, ui.isConnected, launchedByPcAutoStart, sawPcConnectedInDock, settings.autoStartOnPcConnect) {
-        if (inDockMode && launchedByPcAutoStart && settings.autoStartOnPcConnect && !ui.isConnected) {
-            delay(15_000L)
-            if (!ui.isConnected && inDockMode && launchedByPcAutoStart) {
+    // Unplugged battery safety cutoff: when unplugged and <= 20%, close Dock & lock screen (never triggers while charging)
+    LaunchedEffect(inDockMode, isCharging, batteryPct) {
+        if (inDockMode && !isCharging && batteryPct in 1..20) {
+            transitionVeil.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 420, easing = AppleFluidEasing),
+            )
+            showQuickSettings = false
+            launchedByPcAutoStart = false
+            sawPcConnectedInDock = false
+            inDockMode = false
+            SolenneAppLifecycle.pendingPcReconnectWake = true
+            (appContext as? MainActivity)?.sleepAndDismissDock()
+            transitionVeil.snapTo(0f)
+        }
+    }
+
+    // Accidental-disconnect fallback: if PC disconnects WITHOUT sending pc_shutdown (e.g. Wi-Fi drop or power cut),
+    // show tappable "Reconnecting to PC..." pill and retry for 2 minutes before closing & locking
+    // — ONLY if we were actually connected in this session (manual open while PC off stays open).
+    LaunchedEffect(inDockMode, ui.isConnected, ui.certMismatch, sawPcConnectedInDock) {
+        if (inDockMode && sawPcConnectedInDock && !ui.isConnected && !ui.certMismatch) {
+            delay(120_000L)
+            if (!ui.isConnected && !ui.certMismatch && inDockMode && sawPcConnectedInDock) {
                 transitionVeil.animateTo(
                     targetValue = 1f,
                     animationSpec = tween(durationMillis = 480, easing = AppleFluidEasing),
@@ -953,46 +982,36 @@ fun SolennePagedWorkspace(
         }
     }
 
-    // Track phone interaction & music state for smart inactivity detection
-    var lastDockTouchMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var dockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(inDockMode, settings.dockModeEnabled, settings.dockIdleTimeoutSec) {
-        if (!inDockMode || !settings.dockModeEnabled || settings.dockIdleTimeoutSec <= 0) return@LaunchedEffect
-        lastDockTouchMs = System.currentTimeMillis()
-        while (true) {
-            dockNowMs = System.currentTimeMillis()
-            delay(5_000L)
-        }
-    }
-    LaunchedEffect(pagerState.currentPage) {
-        lastDockTouchMs = System.currentTimeMillis()
-    }
-    val dockPhoneIdleSec = ((dockNowMs - lastDockTouchMs).coerceAtLeast(0L) / 1000L).toInt()
+    // PC Lock vs PC Idle state (strictly PC-driven; never interrupts Deck, Stats, Numpad, Focus, or playing Music)
     val isMusicPlaying = ui.isConnected && ui.playback.state.equals("playing", ignoreCase = true)
     val activePageForStandby = enabledPages.getOrElse(pagerState.currentPage) { enabledPages.first() }
-    val isActiveUtilityScreen = activePageForStandby == SolennePage.DECK ||
-        activePageForStandby == SolennePage.FOCUS ||
-        activePageForStandby == SolennePage.NUMPAD
+    val isClockOrStoppedMusic = activePageForStandby == SolennePage.CLOCK ||
+        (activePageForStandby == SolennePage.MUSIC && !isMusicPlaying)
 
-    // Standby / Dock Mode: switch to Clock Face ONLY on PC Lock or genuine idle (never while music plays or on Deck/Focus/Numpad)
-    val standbyTriggered = settings.dockModeEnabled &&
-        ui.facesDeck.isNotEmpty() &&
+    // Win+L: stay on current screen (Clock/Deck/Stats/Numpad/Music) and dim brightness until unlock
+    val pcLockDimmed = settings.dockModeEnabled &&
+        settings.dockDimOnPcLock &&
         ui.isConnected &&
-        (
-            (settings.dockDimOnPcLock && ui.pcLocked) ||
-            (
-                settings.dockIdleTimeoutSec > 0 &&
-                !isMusicPlaying &&
-                !isActiveUtilityScreen &&
-                ui.pcIdleSec >= settings.dockIdleTimeoutSec &&
-                dockPhoneIdleSec >= settings.dockIdleTimeoutSec
-            )
-        )
+        ui.pcLocked
+
+    // PC Idle: applies ONLY on Clock (dim in place) or Stopped Music (switch to Clock + dim); wakes on PC activity
+    val standbyTriggered = settings.dockModeEnabled &&
+        settings.dockIdleTimeoutSec > 0 &&
+        ui.isConnected &&
+        !ui.pcLocked &&
+        !isMusicPlaying &&
+        isClockOrStoppedMusic &&
+        ui.pcIdleSec >= settings.dockIdleTimeoutSec
+
+    LaunchedEffect(inDockMode, showQuickSettings, pcLockDimmed, standbyTriggered) {
+        onSetIdleDimmed(inDockMode && !showQuickSettings && (pcLockDimmed || standbyTriggered))
+    }
+
     var pageBeforeStandby by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(standbyTriggered, enabledPages) {
         val clockIdx = enabledPages.indexOf(SolennePage.CLOCK)
         if (standbyTriggered) {
-            if (clockIdx >= 0 && pagerState.currentPage != clockIdx) {
+            if (clockIdx >= 0 && pagerState.currentPage != clockIdx && activePageForStandby == SolennePage.MUSIC) {
                 if (pageBeforeStandby == null) {
                     pageBeforeStandby = pagerState.currentPage
                 }
@@ -1233,9 +1252,6 @@ fun SolennePagedWorkspace(
                     var consumedDuringGesture = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Final)
-                        if (inDockMode && event.changes.any { it.pressed }) {
-                            lastDockTouchMs = System.currentTimeMillis()
-                        }
                         if (!inDockMode || showQuickSettings || isFacesEditing) {
                             downPos = null
                             downId = null
@@ -1432,12 +1448,46 @@ fun SolennePagedWorkspace(
                             isLandscape = isLandscape,
                             ui = ui,
                             onSendKey = { client.sendNumpadKey(it) },
+                            hapticsEnabled = settings.hapticsEnabled,
                             homeThemeMode = settings.homeThemeMode,
                             onOpenSettings = { showQuickSettings = true },
                         )
                     }
                 }
             }
+            }
+        }
+
+        // Visibility-gated PC telemetry: only sample CPU/GPU/RAM while Stats page is visible
+        val isStatsPageVisible = inDockMode && ui.isConnected && enabledPages.getOrNull(pagerState.currentPage) == SolennePage.STATS
+        LaunchedEffect(isStatsPageVisible) {
+            if (ui.isConnected) {
+                client.sendStatsSubscribe(isStatsPageVisible)
+            }
+        }
+        DisposableEffect(Unit) {
+            onDispose {
+                client.sendStatsSubscribe(false)
+            }
+        }
+
+        // Hoisted Focus/Timer/Stopwatch ticker so timers keep running across Dock page swipes
+        val focusHaptics = LocalHapticFeedback.current
+        LaunchedEffect(
+            SolenneFocusRuntimeState.focusRunning,
+            SolenneFocusRuntimeState.timerRunning,
+            SolenneFocusRuntimeState.swRunning,
+        ) {
+            if (!SolenneFocusRuntimeState.focusRunning && !SolenneFocusRuntimeState.timerRunning && !SolenneFocusRuntimeState.swRunning) {
+                return@LaunchedEffect
+            }
+            while (SolenneFocusRuntimeState.focusRunning || SolenneFocusRuntimeState.timerRunning || SolenneFocusRuntimeState.swRunning) {
+                SolenneFocusRuntimeState.syncFromClock {
+                    if (settings.hapticsEnabled) {
+                        focusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                }
+                delay(if (SolenneFocusRuntimeState.swRunning) 33L else 100L)
             }
         }
 
@@ -1674,6 +1724,60 @@ fun SolennePagedWorkspace(
                         )
                     }
                 }
+            }
+        }
+
+        // Tappable bottom-center reconnect / cert-mismatch pill in Dock Mode (only when paired; avoids top clock/date overlap)
+        AnimatedVisibility(
+            visible = inDockMode && ui.isPaired && !ui.isConnected && !showQuickSettings,
+            enter = fadeIn(tween(220, easing = AppleFluidEasing)),
+            exit = fadeOut(tween(180, easing = AppleFluidEasing)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 30.dp)
+                .zIndex(35f),
+        ) {
+            val isCertErr = ui.certMismatch
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (isCertErr) Color(0xD93B1218) else Color(0xCC111216),
+                    )
+                    .border(
+                        1.dp,
+                        if (isCertErr) Color(0x88FF6B6B) else Color(0x33FFFFFF),
+                        RoundedCornerShape(999.dp),
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
+                        if (isCertErr) {
+                            client.unpair()
+                            inDockMode = false
+                            showPairingModal = true
+                        } else {
+                            client.reconnectNow()
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (isCertErr) Color(0xFFFF6B6B) else Color(0xFFF5B942)),
+                )
+                Text(
+                    text = if (isCertErr) "PC identity changed — tap to re-pair" else "Reconnecting to PC...",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.1.sp,
+                )
             }
         }
 
@@ -2133,7 +2237,7 @@ fun MusicScreen(
         onChromeVisibilityChanged(!isPosterMode)
     }
 
-    // Smart Idle Auto-Dim (unified with Dock Mode: never dims while music is playing)
+    // Smart Idle Auto-Dim (strictly PC Lock / PC Idle driven; never dims while music is playing)
     LaunchedEffect(
         isPlaying,
         showSettings,
@@ -2142,9 +2246,9 @@ fun MusicScreen(
         settings.dockIdleTimeoutSec,
         ui.isConnected,
         ui.pcLocked,
-        lastInteractionMs,
+        ui.pcIdleSec,
     ) {
-        if (!settings.dockModeEnabled || isPlaying || showSettings) {
+        if (!settings.dockModeEnabled || showSettings) {
             isIdleDimmed = false
             onSetIdleDimmed(false)
             return@LaunchedEffect
@@ -2154,12 +2258,12 @@ fun MusicScreen(
             onSetIdleDimmed(true)
             return@LaunchedEffect
         }
-        isIdleDimmed = false
-        onSetIdleDimmed(false)
-        if (settings.dockIdleTimeoutSec <= 0) return@LaunchedEffect
-        delay(settings.dockIdleTimeoutSec * 1000L)
-        isIdleDimmed = true
-        onSetIdleDimmed(true)
+        val pcIdle = !isPlaying &&
+            settings.dockIdleTimeoutSec > 0 &&
+            ui.isConnected &&
+            ui.pcIdleSec >= settings.dockIdleTimeoutSec
+        isIdleDimmed = pcIdle
+        onSetIdleDimmed(pcIdle)
     }
 
     DisposableEffect(Unit) { onDispose { onSetIdleDimmed(false) } }

@@ -252,6 +252,18 @@ pub fn apply_intent(
             if settings.deck_profiles.len() <= 1 {
                 return Err("Cannot delete the last remaining profile".into());
             }
+            let is_home_profile = settings
+                .deck_profiles
+                .first()
+                .map(|p| p.id == profile_id)
+                .unwrap_or(false)
+                || settings
+                    .deck_profiles
+                    .iter()
+                    .any(|p| p.id == profile_id && p.name.eq_ignore_ascii_case("home"));
+            if is_home_profile {
+                return Err("Cannot delete the Home profile".into());
+            }
             history.push_undo(settings);
             settings.deck_profiles.retain(|p| p.id != profile_id);
             ensure_valid_state(settings, history);

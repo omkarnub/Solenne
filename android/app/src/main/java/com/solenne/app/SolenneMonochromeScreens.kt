@@ -19,7 +19,11 @@ enum class SolennePage(val id: String, val label: String, val subtitle: String) 
             val parsed = raw.split(",")
                 .mapNotNull { fromId(it) }
                 .distinct()
-            return if (parsed.isEmpty()) listOf(CLOCK) else parsed
+            return when {
+                parsed.isEmpty() -> listOf(CLOCK)
+                CLOCK !in parsed -> listOf(CLOCK) + parsed
+                else -> parsed
+            }
         }
     }
 }
@@ -117,11 +121,13 @@ fun QuickNumpadPage(
     isLandscape: Boolean,
     ui: SolenneUiState,
     onSendKey: (String) -> Unit,
+    hapticsEnabled: Boolean = true,
     homeThemeMode: String = "dark",
     onOpenSettings: () -> Unit,
 ) {
     SolenneNumpadScreen(
         ui = ui,
         onSendKey = onSendKey,
+        hapticsEnabled = hapticsEnabled,
     )
 }

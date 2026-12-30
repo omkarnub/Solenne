@@ -10,6 +10,9 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import okhttp3.*
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.Inet4Address
@@ -355,20 +359,20 @@ data class RemotePhoneSettings(
     val dockBgDimPct: Int = 30,
     val faceAutoCycleMin: Int = 0,
     val nightClockDelaySec: Int = 12,
-    val dockIdleTimeoutSec: Int = 60,
+    val dockIdleTimeoutSec: Int = 300,
     val clock24Hour: Boolean = false,
     val faceNowPlayingLineEnabled: Boolean = true,
     val dockModeEnabled: Boolean = true,
     val dockDimOnPcLock: Boolean = true,
     val nightClockModeEnabled: Boolean = true,
     val oledBurnInProtection: Boolean = true,
-    val autoSwitchToMusicOnPlay: Boolean = true,
-    val autoEnterMusicOnPlay: Boolean = true,
+    val autoSwitchToMusicOnPlay: Boolean = false,
+    val autoEnterMusicOnPlay: Boolean = false,
     val homeThemeMode: String = "dark",
     val defaultDockScreen: String = "last",
     val keepScreenOnMode: String = "always",
     val doubleTapSeekSec: Int = 10,
-    val autoStartOnPcConnect: Boolean = true,
+    val autoStartOnPcConnect: Boolean = false,
     val autoStartOnCharge: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val artworkGesturesEnabled: Boolean = true,
@@ -382,6 +386,7 @@ data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,
     val isConnecting: Boolean = false,
+    val certMismatch: Boolean = false,
     val isManuallyDisconnected: Boolean = false,
     val connectedHost: String = "",
     val connectionTransport: String = "",
@@ -391,6 +396,8 @@ data class SolenneUiState(
     val usbTunnelAvailable: Boolean = false,
     val selectedFaceId: String = "",
     val errorText: String? = null,
+    val deckErrorText: String? = null,
+    val deckErrorSeq: Int = 0,
     val pairPendingSas: String? = null,
     val pairSasConfirmed: Boolean = false,
     val track: TrackInfo? = null,
@@ -421,7 +428,7 @@ data class SolenneUiState(
     val deckProfiles: List<DeckProfileInfo> = emptyList(),
     val deckPowerEnabled: Boolean = false,
     val deckConfirmPower: Boolean = true,
-    val autoContextEnabled: Boolean = true,
+    val autoContextEnabled: Boolean = false,
     val autoContextLockedManual: Boolean = false,
     val autoContextApp: String = "",
     val autoContextProfile: String = "",
@@ -478,7 +485,7 @@ class SolenneClient(
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(8, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -492,6 +499,7 @@ class SolenneClient(
         val pairSecret: String?,
         val clientNonce: String,
         val onAuthResult: CompletableDeferred<Boolean>? = null,
+        val isUpgradeCandidate: Boolean = false,
     ) {
         val observedFp = AtomicReference<String?>(null)
         val serverNonce = AtomicReference<String?>(null)
@@ -503,7 +511,30 @@ class SolenneClient(
     }
 
     @Volatile private var ws: WebSocket? = null
+    @Volatile private var upgradeAttempt: ConnectionAttempt? = null
+    @Volatile private var upgradeWs: WebSocket? = null
     @Volatile private var isConnecting: Boolean = false
+    private var handshakeJob: Job? = null
+    private var upgradeHandshakeJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun setConnecting(value: Boolean) {
+        isConnecting = value
+        _state.update { if (it.isConnecting == value) it else it.copy(isConnecting = value) }
+    }
+
+    private fun isCertMismatchThrowable(t: Throwable?): Boolean {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is CertificateException || cur.message?.contains("certificate mismatch", ignoreCase = true) == true) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
     @Volatile private var manualDisconnect: Boolean = false
     @Volatile private var appInForeground: Boolean = true
     @Volatile private var currentPairing: SavedPairing? = null
@@ -567,6 +598,7 @@ class SolenneClient(
             }
             if (stopped) return@launch
             registerBatteryMonitor()
+            registerNetworkCallback()
             startMdnsDiscovery()
             val usbReady = probeUsbTunnel()
             if (loaded == null) {
@@ -610,8 +642,22 @@ class SolenneClient(
         scope.launch {
             val usbReady = probeUsbTunnel()
             if (usbReady) {
-                _state.update {
-                    if (!it.isConnected) it.copy(statusText = "USB cable connected", errorText = null) else it
+                val p = synchronized(connLock) { currentPairing }
+                val curState = _state.value
+                if (!curState.isConnected) {
+                    _state.update { it.copy(statusText = "USB cable connected", errorText = null) }
+                    if (p != null && !manualDisconnect && connectionMode != "wireless" && !isConnecting) {
+                        backoffMs = 0L
+                        connect("127.0.0.1", port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
+                    }
+                } else if (
+                    p != null &&
+                    !manualDisconnect &&
+                    connectionMode != "wireless" &&
+                    curState.connectedHost != "127.0.0.1"
+                ) {
+                    // Make-before-break USB upgrade: keep Wi-Fi alive until USB TLS+auth succeeds
+                    connect("127.0.0.1", port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null, makeBeforeBreak = true)
                 }
             }
         }
@@ -659,11 +705,16 @@ class SolenneClient(
                 stopMdnsDiscovery()
                 startMdnsDiscovery()
                 startLanScan()
-            } else if (!_state.value.isConnected && !isConnecting) {
+            } else if (!_state.value.isConnected && !isConnecting && !_state.value.certMismatch) {
                 backoffMs = 1000L
                 stopMdnsDiscovery()
                 startMdnsDiscovery()
-                connect(p.host, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
+                scope.launch {
+                    val targetHost = resolveTargetHost(p)
+                    if (!_state.value.isConnected && !isConnecting && !manualDisconnect) {
+                        connect(targetHost, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
+                    }
+                }
             }
         }
     }
@@ -796,7 +847,30 @@ class SolenneClient(
     }
 
     fun restoreStarterFaces() {
-        clearPushedFaces()
+        scope.launch(Dispatchers.IO) {
+            val bundled = loadBundledFacesDeck()
+            val bundledIds = bundled.map { it.id }.toHashSet()
+            val existingCustom = _state.value.facesDeck.filterNot { it.id in bundledIds }
+            val merged = bundled + existingCustom
+            val arr = JSONArray()
+            for (item in merged) {
+                if (item.presetJson.isNotBlank()) {
+                    runCatching { JSONObject(item.presetJson) }.getOrNull()?.let { arr.put(it) }
+                }
+            }
+            if (arr.length() > 0) {
+                saveCachedFacesDeck(arr.toString())
+            } else {
+                runCatching { facesDeckCacheFile().delete() }
+            }
+            _state.update { st ->
+                val keepSel = merged.any { it.id == st.selectedFaceId }
+                st.copy(
+                    facesDeck = merged,
+                    selectedFaceId = if (keepSel) st.selectedFaceId else merged.firstOrNull()?.id.orEmpty(),
+                )
+            }
+        }
         sendCommand("restore_starter_faces")
     }
 
@@ -813,8 +887,15 @@ class SolenneClient(
             activeAttempt?.onAuthResult?.complete(false)
             activeAttempt = null
             oldWs = ws
+            handshakeJob?.cancel()
+            handshakeJob = null
+            upgradeHandshakeJob?.cancel()
+            upgradeHandshakeJob = null
+            upgradeAttempt = null
+            upgradeWs?.close(1000, "manual_disconnect")
+            upgradeWs = null
             ws = null
-            isConnecting = false
+            setConnecting(false)
         }
         stopMdnsDiscovery()
         oldWs?.close(1000, "manual_disconnect")
@@ -832,17 +913,25 @@ class SolenneClient(
     fun reconnectNow() {
         if (stopped) return
         manualDisconnect = false
-        backoffMs = 1000L
-        _state.update { it.copy(isManuallyDisconnected = false, errorText = null, pairPendingSas = null, statusText = "Connecting...") }
+        backoffMs = 0L
+        _state.update {
+            it.copy(
+                isManuallyDisconnected = false,
+                certMismatch = false,
+                errorText = null,
+                pairPendingSas = null,
+                statusText = "Reconnecting to PC...",
+            )
+        }
         scope.launch {
             val p = synchronized(connLock) { currentPairing }
+            stopMdnsDiscovery()
+            startMdnsDiscovery()
             if (p != null) {
                 val targetHost = resolveTargetHost(p)
                 connect(targetHost, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
             } else {
                 probeUsbTunnel()
-                stopMdnsDiscovery()
-                startMdnsDiscovery()
                 startLanScan()
             }
         }
@@ -868,9 +957,16 @@ class SolenneClient(
                 activeAttempt?.onAuthResult?.complete(false)
                 activeAttempt = null
                 connSeqGen.incrementAndGet().also { activeConnSeq = it }
+                handshakeJob?.cancel()
+                handshakeJob = null
+                upgradeHandshakeJob?.cancel()
+                upgradeHandshakeJob = null
+                upgradeAttempt = null
+                upgradeWs?.close(1000, "unpair")
+                upgradeWs = null
                 oldWs = ws
                 ws = null
-                isConnecting = false
+                setConnecting(false)
                 lastHost = _state.value.discoveredHost.ifBlank { currentPairing?.host.orEmpty() }
                 currentPairing = null
             }
@@ -1056,6 +1152,7 @@ class SolenneClient(
     fun setDeckProfile(profile: String) = sendCommand("deck_set_profile", profile)
     fun setAutoContextEnabled(enabled: Boolean) = sendCommand("auto_context_toggle", enabled)
     fun resumeAutoContext() = sendCommand("auto_context_resume", true)
+    fun sendStatsSubscribe(subscribed: Boolean) = sendCommand("stats_subscribe", subscribed)
 
     fun sendPhoneSettings(s: SolenneSettings) {
         if (!_state.value.isConnected) return
@@ -1174,12 +1271,20 @@ class SolenneClient(
             activeAttempt?.onAuthResult?.complete(false)
             activeAttempt = null
             connSeqGen.incrementAndGet().also { activeConnSeq = it }
+            handshakeJob?.cancel()
+            handshakeJob = null
+            upgradeHandshakeJob?.cancel()
+            upgradeHandshakeJob = null
+            upgradeAttempt = null
+            upgradeWs?.close(1000, "stop")
+            upgradeWs = null
             oldWs = ws
             ws = null
-            isConnecting = false
+            setConnecting(false)
         }
         oldWs?.close(1000, "stop")
         unregisterBatteryMonitor()
+        unregisterNetworkCallback()
         stopMdnsDiscovery()
         runCatching { baseClient.dispatcher.executorService.shutdown() }
         runCatching { baseClient.connectionPool.evictAll() }
@@ -1316,6 +1421,7 @@ class SolenneClient(
         pairCode: String?,
         pairSecret: String?,
         onAuthResult: CompletableDeferred<Boolean>? = null,
+        makeBeforeBreak: Boolean = false,
     ) {
         if (stopped) {
             onAuthResult?.complete(false)
@@ -1338,6 +1444,9 @@ class SolenneClient(
             return
         }
 
+        val useUpgrade = makeBeforeBreak && !isPairing && synchronized(connLock) {
+            ws != null && _state.value.isConnected
+        }
         val attempt = ConnectionAttempt(
             seq = connSeqGen.incrementAndGet(),
             host = host,
@@ -1347,40 +1456,82 @@ class SolenneClient(
             pairSecret = pairSecret?.lowercase(Locale.ROOT),
             clientNonce = generateClientNonceHex(),
             onAuthResult = onAuthResult,
+            isUpgradeCandidate = useUpgrade,
         )
 
         val prevWs: WebSocket?
+        val prevUpgradeWs: WebSocket?
         synchronized(connLock) {
             if (stopped) {
                 onAuthResult?.complete(false)
                 return
             }
-            reconnectJob?.cancel()
-            pingJob?.cancel()
-            activeConnSeq = attempt.seq
-            activeAttempt?.onAuthResult?.complete(false)
-            activeAttempt = attempt
-            prevWs = ws
-            ws = null
-            isConnecting = true
+            if (useUpgrade) {
+                upgradeHandshakeJob?.cancel()
+                upgradeHandshakeJob = null
+                prevUpgradeWs = upgradeWs
+                upgradeWs = null
+                upgradeAttempt = attempt
+                prevWs = null
+            } else {
+                reconnectJob?.cancel()
+                handshakeJob?.cancel()
+                handshakeJob = null
+                upgradeHandshakeJob?.cancel()
+                upgradeHandshakeJob = null
+                pingJob?.cancel()
+                activeConnSeq = attempt.seq
+                activeAttempt?.onAuthResult?.complete(false)
+                activeAttempt = attempt
+                upgradeAttempt = null
+                prevUpgradeWs = upgradeWs
+                upgradeWs = null
+                prevWs = ws
+                ws = null
+                setConnecting(true)
+            }
         }
-        prevWs?.close(1000, "reconnect")
-        clearPendingAssetChunks()
+        prevUpgradeWs?.close(1000, "superseded_upgrade")
+        if (!useUpgrade) {
+            prevWs?.close(1000, "reconnect")
+            clearPendingAssetChunks()
+        }
 
         val client = runCatching { buildClient(attempt.pinnedFp, attempt.observedFp) }.getOrElse { err ->
             synchronized(connLock) {
-                if (attempt.seq == activeConnSeq) isConnecting = false
+                if (useUpgrade) {
+                    if (upgradeAttempt?.seq == attempt.seq) upgradeAttempt = null
+                } else if (attempt.seq == activeConnSeq) {
+                    setConnecting(false)
+                }
             }
             onAuthResult?.complete(false)
-            _state.update { it.copy(errorText = err.message ?: "TLS setup failed") }
+            if (!useUpgrade) {
+                _state.update { it.copy(errorText = err.message ?: "TLS setup failed") }
+            }
             return
         }
         val req = Request.Builder().url("wss://$host:$port").build()
-        _state.update { it.copy(statusText = "Connecting to $host...") }
+        if (!useUpgrade) {
+            _state.update { it.copy(statusText = "Connecting to $host...") }
+        }
 
-        val handshakeJob = scope.launch {
+        val timeoutJob = scope.launch {
             delay(10_000L)
-            if (attempt.authed.get() || attempt.seq != activeConnSeq || stopped) return@launch
+            if (attempt.authed.get() || stopped) return@launch
+            if (useUpgrade) {
+                val staleUpgrade: WebSocket?
+                synchronized(connLock) {
+                    if (upgradeAttempt?.seq != attempt.seq) return@launch
+                    staleUpgrade = upgradeWs
+                    upgradeWs = null
+                    upgradeAttempt = null
+                }
+                staleUpgrade?.close(1000, "upgrade_timeout")
+                attempt.onAuthResult?.complete(false)
+                return@launch
+            }
+            if (attempt.seq != activeConnSeq) return@launch
             // Do not kill an active manual SAS prompt while the user is verifying the code.
             if (attempt.expectedSas.get() != null) return@launch
             val staleSock: WebSocket?
@@ -1388,16 +1539,29 @@ class SolenneClient(
                 if (attempt.seq != activeConnSeq) return@launch
                 staleSock = ws
                 ws = null
-                isConnecting = false
+                setConnecting(false)
             }
             staleSock?.close(1000, "handshake_timeout")
             attempt.onAuthResult?.complete(false)
             _state.update { it.copy(isConnected = false, statusText = "Connection timed out") }
+            val hasPairing = synchronized(connLock) { currentPairing != null }
+            if (!manualDisconnect && hasPairing && !_state.value.certMismatch) scheduleReconnect()
+        }
+        synchronized(connLock) {
+            if (useUpgrade) {
+                upgradeHandshakeJob = timeoutJob
+            } else {
+                handshakeJob = timeoutJob
+            }
         }
 
         val socket = client.newWebSocket(req, object : WebSocketListener() {
+            private fun isCurrentAttempt(): Boolean = synchronized(connLock) {
+                attempt.seq == activeConnSeq || (attempt.isUpgradeCandidate && upgradeAttempt?.seq == attempt.seq)
+            }
+
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (stopped || attempt.seq != activeConnSeq) {
+                if (stopped || !isCurrentAttempt()) {
                     webSocket.close(1000, "stale")
                     return
                 }
@@ -1405,20 +1569,48 @@ class SolenneClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (stopped || attempt.seq != activeConnSeq) return
+                if (stopped || !isCurrentAttempt()) return
                 handleMessage(attempt, webSocket, text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val isStillUpgrade = synchronized(connLock) {
+                    attempt.isUpgradeCandidate && upgradeAttempt?.seq == attempt.seq && attempt.seq != activeConnSeq
+                }
+                if (isStillUpgrade) {
+                    synchronized(connLock) {
+                        upgradeHandshakeJob?.cancel()
+                        upgradeHandshakeJob = null
+                        if (upgradeWs === webSocket) upgradeWs = null
+                        if (upgradeAttempt?.seq == attempt.seq) upgradeAttempt = null
+                    }
+                    attempt.onAuthResult?.complete(false)
+                    return
+                }
                 if (attempt.seq != activeConnSeq) return
                 clearPendingAssetChunks()
                 synchronized(connLock) {
-                    isConnecting = false
+                    handshakeJob?.cancel()
+                    handshakeJob = null
+                    setConnecting(false)
                     pingJob?.cancel()
                     if (ws === webSocket) ws = null
                 }
                 attempt.onAuthResult?.complete(false)
                 if (stopped) return
+                val isCertMismatch = !isPairing && isCertMismatchThrowable(t)
+                if (isCertMismatch) {
+                    _state.update {
+                        it.copy(
+                            isConnected = false,
+                            certMismatch = true,
+                            statusText = "PC identity changed — tap to re-pair",
+                            errorText = "PC identity changed — tap to re-pair",
+                            playback = it.playback.copy(state = "paused", rate = 0.0),
+                        )
+                    }
+                    return
+                }
                 _state.update {
                     it.copy(
                         isConnected = false,
@@ -1433,10 +1625,25 @@ class SolenneClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                val isStillUpgrade = synchronized(connLock) {
+                    attempt.isUpgradeCandidate && upgradeAttempt?.seq == attempt.seq && attempt.seq != activeConnSeq
+                }
+                if (isStillUpgrade) {
+                    synchronized(connLock) {
+                        upgradeHandshakeJob?.cancel()
+                        upgradeHandshakeJob = null
+                        if (upgradeWs === webSocket) upgradeWs = null
+                        if (upgradeAttempt?.seq == attempt.seq) upgradeAttempt = null
+                    }
+                    attempt.onAuthResult?.complete(false)
+                    return
+                }
                 if (attempt.seq != activeConnSeq) return
                 clearPendingAssetChunks()
                 synchronized(connLock) {
-                    isConnecting = false
+                    handshakeJob?.cancel()
+                    handshakeJob = null
+                    setConnecting(false)
                     pingJob?.cancel()
                     if (ws === webSocket) ws = null
                 }
@@ -1451,11 +1658,13 @@ class SolenneClient(
                     )
                 }
                 val hasPairing = synchronized(connLock) { currentPairing != null }
-                if (!manualDisconnect && hasPairing) scheduleReconnect()
+                if (!manualDisconnect && hasPairing && !_state.value.certMismatch) scheduleReconnect()
             }
         })
         synchronized(connLock) {
-            if (!stopped && attempt.seq == activeConnSeq) {
+            if (!stopped && useUpgrade && upgradeAttempt?.seq == attempt.seq) {
+                upgradeWs = socket
+            } else if (!stopped && !useUpgrade && attempt.seq == activeConnSeq) {
                 ws = socket
             } else {
                 socket.close(1000, "stale")
@@ -1616,14 +1825,36 @@ class SolenneClient(
                     }
                     attempt.authed.set(true)
                     val updatedPairing: SavedPairing?
+                    val evictedWifiWs: WebSocket?
                     synchronized(connLock) {
-                        isConnecting = false
+                        if (attempt.isUpgradeCandidate && upgradeAttempt?.seq == attempt.seq) {
+                            evictedWifiWs = ws
+                            ws = socket
+                            activeConnSeq = attempt.seq
+                            activeAttempt = attempt
+                            upgradeAttempt = null
+                            upgradeWs = null
+                            upgradeHandshakeJob?.cancel()
+                            upgradeHandshakeJob = null
+                            pingJob?.cancel()
+                        } else {
+                            evictedWifiWs = null
+                        }
+                        handshakeJob?.cancel()
+                        handshakeJob = null
+                        setConnecting(false)
                         val existing = currentPairing
                         if (existing != null) {
                             val ackDeviceId = obj.optString("device_id", "").ifBlank { existing.deviceId }
                             val ackExpires = if (obj.has("expires_at_ms")) obj.optLong("expires_at_ms", existing.expiresAtMs) else existing.expiresAtMs
+                            // Preserve saved Wi-Fi LAN IP when connected via USB loopback so unplugging falls back instantly
+                            val savedHost = if (attempt.host == "127.0.0.1" && existing.host.isNotBlank() && existing.host != "127.0.0.1") {
+                                existing.host
+                            } else {
+                                attempt.host
+                            }
                             val next = existing.copy(
-                                host = attempt.host,
+                                host = savedHost,
                                 deviceId = ackDeviceId,
                                 expiresAtMs = ackExpires,
                             )
@@ -1633,6 +1864,7 @@ class SolenneClient(
                             updatedPairing = null
                         }
                     }
+                    evictedWifiWs?.close(1000, "upgraded_to_usb")
                     if (updatedPairing != null) {
                         scope.launch { store.save(updatedPairing) }
                     }
@@ -1680,9 +1912,12 @@ class SolenneClient(
             "error" -> {
                 val code = obj.optString("code")
                 val msg = obj.optString("message", "Error")
+                val isDeckErr = code == "deck_error" || code == "approval_required"
                 _state.update {
                     it.copy(
                         errorText = msg,
+                        deckErrorText = if (isDeckErr) msg else it.deckErrorText,
+                        deckErrorSeq = if (isDeckErr) it.deckErrorSeq + 1 else it.deckErrorSeq,
                         pairPendingSas = if (code == "pair_failed") null else it.pairPendingSas,
                     )
                 }
@@ -1722,7 +1957,11 @@ class SolenneClient(
                 socket.close(1011, "storage_failed")
                 attempt.authed.set(false)
                 synchronized(connLock) {
-                    if (attempt.seq == activeConnSeq) isConnecting = false
+                    if (attempt.seq == activeConnSeq) {
+                        handshakeJob?.cancel()
+                        handshakeJob = null
+                        setConnecting(false)
+                    }
                 }
                 attempt.onAuthResult?.complete(false)
                 _state.update {
@@ -1740,8 +1979,10 @@ class SolenneClient(
             if (stopped || attempt.seq != activeConnSeq) return@launch
             attempt.authed.set(true)
             synchronized(connLock) {
+                handshakeJob?.cancel()
+                handshakeJob = null
                 currentPairing = saved
-                isConnecting = false
+                setConnecting(false)
             }
             attempt.onAuthResult?.complete(true)
             _state.update {
@@ -1787,9 +2028,11 @@ class SolenneClient(
         val attempt: ConnectionAttempt?
         val sock: WebSocket?
         synchronized(connLock) {
+            handshakeJob?.cancel()
+            handshakeJob = null
             attempt = activeAttempt
             sock = ws
-            isConnecting = false
+            setConnecting(false)
         }
         attempt?.sasVerified?.set(false)
         attempt?.pendingPairOk?.set(null)
@@ -2084,20 +2327,20 @@ class SolenneClient(
                         dockBgDimPct = s.optInt("dock_bg_dim_pct", 30).coerceIn(10, 60),
                         faceAutoCycleMin = s.optInt("face_auto_cycle_min", 0).coerceIn(0, 1440),
                         nightClockDelaySec = s.optInt("night_clock_delay_sec", 12).coerceIn(5, 300),
-                        dockIdleTimeoutSec = s.optInt("dock_idle_timeout_sec", 60).coerceIn(0, 600),
+                        dockIdleTimeoutSec = s.optInt("dock_idle_timeout_sec", 300).coerceIn(0, 1200),
                         clock24Hour = s.optBoolean("clock_24h", false),
                         faceNowPlayingLineEnabled = s.optBoolean("face_now_playing_line_enabled", true),
                         dockModeEnabled = s.optBoolean("dock_mode_enabled", true),
                         dockDimOnPcLock = s.optBoolean("dock_dim_on_pc_lock", true),
                         nightClockModeEnabled = s.optBoolean("night_clock_mode_enabled", true),
                         oledBurnInProtection = s.optBoolean("oled_burn_in_protection", true),
-                        autoSwitchToMusicOnPlay = s.optBoolean("auto_switch_to_music_on_play", true),
-                        autoEnterMusicOnPlay = s.optBoolean("auto_enter_music_on_play", true),
+                        autoSwitchToMusicOnPlay = s.optBoolean("auto_switch_to_music_on_play", false),
+                        autoEnterMusicOnPlay = s.optBoolean("auto_enter_music_on_play", false),
                         homeThemeMode = s.optString("home_theme_mode", "dark").ifBlank { "dark" },
                         defaultDockScreen = s.optString("default_dock_screen", "last").ifBlank { "last" },
                         keepScreenOnMode = s.optString("keep_screen_on_mode", "always").ifBlank { "always" },
                         doubleTapSeekSec = s.optInt("double_tap_seek_sec", 10).coerceIn(5, 30),
-                        autoStartOnPcConnect = s.optBoolean("auto_start_on_pc_connect", true),
+                        autoStartOnPcConnect = s.optBoolean("auto_start_on_pc_connect", false),
                         autoStartOnCharge = s.optBoolean("auto_start_on_charge", false),
                         hapticsEnabled = s.optBoolean("haptics_enabled", true),
                         artworkGesturesEnabled = s.optBoolean("artwork_gestures_enabled", true),
@@ -2898,21 +3141,59 @@ class SolenneClient(
         }
     }
 
+    private fun registerNetworkCallback() {
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (stopped || manualDisconnect || _state.value.certMismatch) return
+                    val p = synchronized(connLock) { currentPairing }
+                    if (p != null && !_state.value.isConnected && !isConnecting) {
+                        backoffMs = 0L
+                        scope.launch {
+                            stopMdnsDiscovery()
+                            startMdnsDiscovery()
+                            val targetHost = resolveTargetHost(p)
+                            if (!_state.value.isConnected && !isConnecting && !manualDisconnect) {
+                                connect(targetHost, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
+                            }
+                        }
+                    }
+                }
+            }
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        }
+    }
+
     private fun scheduleReconnect() {
-        if (manualDisconnect || stopped) return
+        if (manualDisconnect || stopped || _state.value.certMismatch) return
         synchronized(connLock) {
             reconnectJob?.cancel()
             reconnectJob = scope.launch {
-                delay(backoffMs)
-                if (manualDisconnect || stopped) return@launch
-                backoffMs = (backoffMs * 2).coerceAtMost(15_000)
+                val waitMs = backoffMs
+                if (waitMs > 0L) delay(waitMs)
+                if (manualDisconnect || stopped || _state.value.certMismatch) return@launch
+                backoffMs = (if (backoffMs <= 0L) 1000L else backoffMs * 2).coerceAtMost(5_000L)
                 val p = synchronized(connLock) { currentPairing } ?: return@launch
                 // If PC IP changed on DHCP or mDNS missed it, probe LAN in background while foregrounded
                 val scanActive = synchronized(connLock) { lanScanJob?.isActive == true }
-                if (appInForeground && backoffMs >= 4000L && !scanActive) {
+                if (appInForeground && backoffMs >= 2000L && !scanActive) {
                     startLanScan()
                 }
-                if (!manualDisconnect && !stopped) {
+                if (!manualDisconnect && !stopped && !_state.value.certMismatch) {
                     val targetHost = resolveTargetHost(p)
                     connect(targetHost, port = 9443, pinnedFp = p.certFp, pairCode = null, pairSecret = null)
                 }

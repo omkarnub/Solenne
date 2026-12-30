@@ -377,7 +377,112 @@
     });
 
     const delBtn = $("dsBtnDelProfile");
-    if (delBtn) delBtn.disabled = deckState.profiles.length <= 1;
+    if (delBtn) {
+      delBtn.disabled = deckState.profiles.length <= 1 || isProtectedHomeProfile(active);
+    }
+    syncAutoContextProfileOptions();
+  }
+
+  function isProtectedHomeProfile(p) {
+    if (!p) return true;
+    const isFirst = Array.isArray(deckState?.profiles) && deckState.profiles.length > 0 && deckState.profiles[0].id === p.id;
+    const isHomeName = String(p.name || "").trim().toLowerCase() === "home";
+    return isFirst || isHomeName;
+  }
+
+  let acConfig = { enabled: false, debounce_ms: 400, fullscreen_gaming: true, custom_rules: [] };
+  let acLoaded = false;
+
+  function syncAutoContextProfileOptions() {
+    const sel = $("acRuleProfile");
+    if (!sel || !Array.isArray(deckState?.profiles)) return;
+    const prev = sel.value;
+    sel.innerHTML = deckState.profiles
+      .map((p) => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`)
+      .join("");
+    if (prev && deckState.profiles.some((p) => p.name === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  function renderAutoContext() {
+    const pill = $("acStatusPill");
+    if (pill) pill.textContent = acConfig.enabled ? "ON" : "OFF";
+    const btn = $("dsBtnToggleAc");
+    if (btn) btn.classList.toggle("active", !!acConfig.enabled);
+    const togEn = $("toggleAcEnabled");
+    if (togEn) togEn.checked = !!acConfig.enabled;
+    const togFs = $("toggleAcFullscreen");
+    if (togFs) togFs.checked = acConfig.fullscreen_gaming !== false;
+    syncAutoContextProfileOptions();
+
+    const listEl = $("acRulesList");
+    if (!listEl) return;
+    const rules = Array.isArray(acConfig.custom_rules) ? acConfig.custom_rules : [];
+    if (!rules.length) {
+      listEl.innerHTML = `<div class="row-sub" style="padding:4px 0;">No custom .exe rules yet. Built-in app matching &amp; desktop snap-back still apply when enabled.</div>`;
+      return;
+    }
+    listEl.innerHTML = rules
+      .map(
+        (r, idx) => `
+      <div class="ac-rule-item" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);margin-bottom:6px;">
+        <span class="mono-num" style="font-size:12px;">${escapeHtml(r.process_contains || "")}</span>
+        <span class="row-sub" style="flex:1;text-align:right;">→ ${escapeHtml(r.profile_name || "")}</span>
+        <button type="button" class="ghost-btn sm" data-ac-del="${idx}" title="Remove rule">×</button>
+      </div>`
+      )
+      .join("");
+    listEl.querySelectorAll("[data-ac-del]").forEach((delBtnEl) => {
+      delBtnEl.addEventListener("click", () => {
+        const idx = Number(delBtnEl.dataset.acDel);
+        if (!Number.isInteger(idx) || idx < 0) return;
+        const nextRules = (acConfig.custom_rules || []).filter((_, i) => i !== idx);
+        saveAutoContextConfig({ ...acConfig, custom_rules: nextRules });
+      });
+    });
+  }
+
+  async function loadAutoContextConfig() {
+    if (!window.__TAURI__?.core?.invoke) return;
+    try {
+      const cfg = await window.__TAURI__.core.invoke("get_auto_context_config");
+      if (cfg && typeof cfg === "object") {
+        acConfig = {
+          enabled: !!cfg.enabled,
+          debounce_ms: 400,
+          fullscreen_gaming: cfg.fullscreen_gaming !== false,
+          custom_rules: Array.isArray(cfg.custom_rules) ? cfg.custom_rules : [],
+        };
+        acLoaded = true;
+        renderAutoContext();
+      }
+    } catch (_) {}
+  }
+
+  async function saveAutoContextConfig(next) {
+    acConfig = {
+      enabled: !!next.enabled,
+      debounce_ms: 400,
+      fullscreen_gaming: next.fullscreen_gaming !== false,
+      custom_rules: Array.isArray(next.custom_rules) ? next.custom_rules : [],
+    };
+    renderAutoContext();
+    if (!window.__TAURI__?.core?.invoke) return;
+    try {
+      const saved = await window.__TAURI__.core.invoke("save_auto_context_config", { config: acConfig });
+      if (saved && typeof saved === "object") {
+        acConfig = {
+          enabled: !!saved.enabled,
+          debounce_ms: 400,
+          fullscreen_gaming: saved.fullscreen_gaming !== false,
+          custom_rules: Array.isArray(saved.custom_rules) ? saved.custom_rules : [],
+        };
+        renderAutoContext();
+      }
+    } catch (err) {
+      showError?.(`Failed to save Auto-Context settings: ${err}`);
+    }
   }
 
   function renderPages() {
@@ -1025,7 +1130,7 @@
 
         const target = getTileAtCell(cell.col, cell.row);
         if (target && target.id !== btn.id) {
-          document.querySelector(`.ds-tile[data-tile-id="${target.id}"]`)?.classList.add("swap-target");
+          document.querySelector(`.ds-tile[data-tile-id="${CSS.escape(String(target.id))}"]`)?.classList.add("swap-target");
         } else {
           document.querySelector(`.ds-grid-slot[data-col="${cell.col}"][data-row="${cell.row}"]`)?.classList.add("drop-valid");
         }
@@ -1151,7 +1256,7 @@
 
   function positionPopover(tileId) {
     const pop = $("dsTilePopover");
-    const tileEl = document.querySelector(`.ds-tile[data-tile-id="${tileId}"]`);
+    const tileEl = document.querySelector(`.ds-tile[data-tile-id="${CSS.escape(String(tileId))}"]`);
     const libEl = document.querySelector(".ds-library");
     if (!pop || !tileEl) return;
 
@@ -1615,7 +1720,7 @@
     });
     $("dsBtnDelProfile")?.addEventListener("click", () => {
       const p = getActiveProfile();
-      if (!p) return;
+      if (!p || isProtectedHomeProfile(p)) return;
       openConfirmModal(`Delete "${p.name}"?`, "You can undo this with Ctrl+Z.", "Delete", () => {
         selectedTileId = null;
         closePopover();
@@ -1644,8 +1749,41 @@
     });
 
     $("dsBtnToggleAc")?.addEventListener("click", () => {
-      $("dsAutoContextDrawer")?.classList.toggle("hidden");
+      const drawer = $("dsAutoContextDrawer");
+      if (!drawer) return;
+      drawer.classList.toggle("hidden");
+      if (!drawer.classList.contains("hidden")) {
+        loadAutoContextConfig();
+      }
     });
+    $("toggleAcEnabled")?.addEventListener("change", (e) => {
+      saveAutoContextConfig({ ...acConfig, enabled: !!e.target.checked });
+    });
+    $("toggleAcFullscreen")?.addEventListener("change", (e) => {
+      saveAutoContextConfig({ ...acConfig, fullscreen_gaming: !!e.target.checked });
+    });
+    const addAcRule = () => {
+      const procInput = $("acRuleProc");
+      const profSel = $("acRuleProfile");
+      const rawProc = String(procInput?.value || "").trim().toLowerCase();
+      const proc = rawProc.replace(/\.exe$/i, "");
+      const prof = String(profSel?.value || "").trim();
+      if (!proc || !prof) return;
+      const existing = (acConfig.custom_rules || []).filter(
+        (r) => String(r.process_contains || "").trim().toLowerCase().replace(/\.exe$/i, "") !== proc
+      );
+      existing.push({ process_contains: proc, title_contains: "", profile_name: prof });
+      if (procInput) procInput.value = "";
+      saveAutoContextConfig({ ...acConfig, custom_rules: existing });
+    };
+    $("btnAcAddRule")?.addEventListener("click", addAcRule);
+    $("acRuleProc")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addAcRule();
+      }
+    });
+    if (!acLoaded) loadAutoContextConfig();
 
     const syncPower = () => {
       sendIntent({

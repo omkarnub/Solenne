@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
 
@@ -69,6 +70,7 @@ private data class NumKeySpec(
 fun SolenneNumpadScreen(
     ui: SolenneUiState,
     onSendKey: (String) -> Unit,
+    hapticsEnabled: Boolean = true,
 ) {
     val haptics = LocalHapticFeedback.current
     var echoTape by remember { mutableStateOf("") }
@@ -89,9 +91,11 @@ fun SolenneNumpadScreen(
     val livePreview = remember(echoTape) { evaluateSimpleMathPreview(echoTape) }
 
     fun fireKey(label: String, code: String, isStrong: Boolean = false) {
-        haptics.performHapticFeedback(
-            if (isStrong) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
-        )
+        if (hapticsEnabled) {
+            haptics.performHapticFeedback(
+                if (isStrong) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+            )
+        }
         onSendKey(code)
         when (code) {
             "backspace" -> {
@@ -217,7 +221,7 @@ fun SolenneNumpadScreen(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                     ) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         echoTape = ""
                                         lastActionLabel = "CLR"
                                     }
@@ -306,6 +310,7 @@ fun SolenneNumpadScreen(
                     spec = NumKeySpec("⌫", "backspace", NumKeyStyle.UTILITY),
                     compact = compact,
                     modifier = Modifier.fillMaxWidth().weight(0.92f),
+                    repeatOnHold = true,
                     onClick = { fireKey("⌫", "backspace") },
                 )
             }
@@ -352,10 +357,24 @@ private fun NumpadKeycap(
     spec: NumKeySpec,
     compact: Boolean,
     modifier: Modifier = Modifier,
+    repeatOnHold: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val currentOnClick by rememberUpdatedState(onClick)
+    var didRepeat by remember { mutableStateOf(false) }
+    LaunchedEffect(pressed, repeatOnHold) {
+        if (pressed && repeatOnHold) {
+            didRepeat = false
+            delay(380L)
+            while (true) {
+                didRepeat = true
+                currentOnClick()
+                delay(65L)
+            }
+        }
+    }
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.935f else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh),
@@ -411,7 +430,10 @@ private fun NumpadKeycap(
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                onClick = onClick,
+                onClick = {
+                    if (!didRepeat) currentOnClick()
+                    didRepeat = false
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {

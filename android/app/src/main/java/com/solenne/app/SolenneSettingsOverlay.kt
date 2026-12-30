@@ -6017,31 +6017,16 @@ private fun StandByAndPcTab(
 
     val setupCtx = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val hasDreamSettings = remember(setupCtx) {
-        runCatching {
-            android.content.Intent(Settings.ACTION_DREAM_SETTINGS).resolveActivity(setupCtx.packageManager) != null
-        }.getOrDefault(false)
-    }
-    fun readScreenSaverActive(): Boolean {
-        if (!hasDreamSettings) return false
-        return runCatching {
-            val enabled = Settings.Secure.getInt(setupCtx.contentResolver, "screensaver_enabled", 0) == 1
-            val comp = Settings.Secure.getString(setupCtx.contentResolver, "screensaver_components").orEmpty()
-            enabled && comp.contains("SolenneDreamService", ignoreCase = true)
-        }.getOrDefault(false)
-    }
     fun readBatteryUnrestricted(): Boolean = runCatching {
         val pm = setupCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
         pm?.isIgnoringBatteryOptimizations(setupCtx.packageName) == true
     }.getOrDefault(false)
     val canOverlay = remember { mutableStateOf(Settings.canDrawOverlays(setupCtx)) }
-    val screenSaverActive = remember { mutableStateOf(readScreenSaverActive()) }
     val batteryUnrestricted = remember { mutableStateOf(readBatteryUnrestricted()) }
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 canOverlay.value = Settings.canDrawOverlays(setupCtx)
-                screenSaverActive.value = readScreenSaverActive()
                 batteryUnrestricted.value = readBatteryUnrestricted()
             }
         }
@@ -6076,28 +6061,6 @@ private fun StandByAndPcTab(
             info = "Quietly listens on local Wi-Fi for your paired Windows PC turning on and launches straight into Dock Mode over the lock screen. When your PC turns off, Solenne smoothly fades out and lets the screen turn off.",
         ) { v ->
             onCommit(settings.copy(autoStartOnPcConnect = v))
-        }
-        SettingsHairline()
-        SettingsToggleItem(
-            title = "Android Screen Saver",
-            subtitle = when {
-                !hasDreamSettings -> "Not supported on this phone — Auto-Start on Charge above works instead"
-                screenSaverActive.value -> "Active — Solenne Dock launches natively while charging"
-                else -> "Tap to pick \"Solenne Dock\" in Android Screen Saver"
-            },
-            checked = screenSaverActive.value,
-            enabled = hasDreamSettings,
-            info = "Uses Android’s built-in Screen Saver (zero background battery). Some phones like Xiaomi MIUI/HyperOS hide Screen Saver — on those devices, Auto-Start on Charge handles charging wake automatically.",
-        ) { _ ->
-            if (hasDreamSettings) {
-                runCatching {
-                    setupCtx.startActivity(
-                        android.content.Intent(Settings.ACTION_DREAM_SETTINGS).apply {
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        },
-                    )
-                }
-            }
         }
         SettingsHairline()
         SettingsToggleItem(
@@ -6420,7 +6383,12 @@ private fun ScreensSettingsTab(
     }
 
     fun saveOrder(next: List<SolennePage>) {
-        val safe = if (next.isEmpty()) listOf(SolennePage.MUSIC) else next.distinct()
+        val distinct = next.distinct()
+        val safe = when {
+            distinct.isEmpty() -> listOf(SolennePage.CLOCK)
+            SolennePage.CLOCK !in distinct -> listOf(SolennePage.CLOCK) + distinct
+            else -> distinct
+        }
         val safeDefault = if (settings.defaultDockScreen == "last" || safe.any { it.id == settings.defaultDockScreen }) {
             settings.defaultDockScreen
         } else {
@@ -6669,11 +6637,12 @@ private fun ScreensSettingsTab(
 
                 Spacer(Modifier.width(10.dp))
 
+                val canHidePage = page != SolennePage.CLOCK && liveOrder.size > 1
                 ClaudeToggleSwitch(
                     checked = true,
-                    enabled = liveOrder.size > 1,
+                    enabled = canHidePage,
                     onCheckedChange = {
-                        if (liveOrder.size > 1) {
+                        if (canHidePage) {
                             if (settings.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             saveOrder(liveOrder.filter { it != page })
                         }
@@ -7822,7 +7791,6 @@ private val SOLENNE_SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry("Focus Style, Blur Inactive & Gap Dots", "Lyrics · Reading focus", HomeSettingsPage.LYRICS, "spotlight current line full blur tap to seek"),
     SettingsSearchEntry("Auto-Start on Charge", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "charger plug launch dock standby"),
     SettingsSearchEntry("Auto-Start on PC Connect", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "windows pc boot wake launch dock"),
-    SettingsSearchEntry("Android Screen Saver", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "dream service standby charging wake"),
     SettingsSearchEntry("Background Wake Permission", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "overlay permission display over apps"),
     SettingsSearchEntry("Unrestricted Battery", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "battery optimization saver background kill overnight"),
     SettingsSearchEntry("Keep Screen On", "Faces & StandBy · Screen & power", HomeSettingsPage.STANDBY, "awake sleep timeout charging always"),

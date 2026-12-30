@@ -24,8 +24,8 @@ use metrics::{ProcessMetricsSampler, ResourceUsage};
 use weather::{fetch_weather, WeatherData};
 use pc_settings::{
     add_windows_firewall_rule, check_windows_firewall, default_deck_profiles, lock_windows_workstation,
-    open_data_folder as open_solenne_folder, resolve_system_binary, run_adb_reverse,
-    set_windows_autostart, PcSettings,
+    open_data_folder as open_solenne_folder, resolve_system_binary, run_adb_launch_solenne,
+    run_adb_reverse, set_windows_autostart, PcSettings,
 };
 use deck_studio::actions::{TriggerOrigin, CONFIRM_PREFIX};
 use protocol::{AppAudioSession, ClipboardEntry, NotificationItem, ServerMessage};
@@ -201,7 +201,9 @@ pub(crate) struct AppState {
     media_cmd_tx: mpsc::Sender<MediaCommand>,
     audio_cmd_tx: std_mpsc::SyncSender<AudioCommand>,
     hotkey_ctrl: HotkeyController,
-    _mdns: Option<mdns_sd::ServiceDaemon>,
+    mdns: Arc<StdMutex<Option<mdns_sd::ServiceDaemon>>>,
+    cert_fp: String,
+    usb_wake_notify: Arc<Notify>,
 }
 
 fn now_unix_ms() -> i64 {
@@ -1786,6 +1788,53 @@ async fn bridge_usb_now(app: AppHandle, state: State<'_, AppState>) -> Result<Gu
 }
 
 #[tauri::command]
+async fn manual_reconnect(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
+    let adb_path = state
+        .settings
+        .read()
+        .map(|g| g.adb_path.clone())
+        .unwrap_or_else(|_| "adb".into());
+    let mdns_arc = state.mdns.clone();
+    let cert_fp = state.cert_fp.clone();
+
+    state.usb_wake_notify.notify_one();
+
+    let (adb_res, launch_res) = tokio::task::spawn_blocking(move || {
+        // Re-announce mDNS so phones on Wi-Fi rediscover immediately
+        if let Ok(mut guard) = mdns_arc.lock() {
+            *guard = None;
+            *guard = start_mdns(&cert_fp);
+        }
+        let rev = run_adb_reverse(&adb_path, WS_PORT);
+        let launch = if rev.is_ok() {
+            Some(run_adb_launch_solenne(&adb_path))
+        } else {
+            None
+        };
+        (rev, launch)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match adb_res {
+        Ok(msg) => {
+            if let Ok(mut g) = state.usb_status.write() { *g = msg.clone(); }
+            push_log(&state.logs, "info", format!("Manual reconnect: {msg}"));
+        }
+        Err(_) => {
+            push_log(&state.logs, "info", "Manual reconnect: refreshed Wi-Fi discovery");
+        }
+    }
+    if let Some(Ok(msg)) = launch_res {
+        push_log(&state.logs, "info", msg);
+    }
+
+    let gui = current_gui_from_state(&state).await;
+    let _ = app.emit("solenne://state", gui.clone());
+    Ok(gui)
+}
+
+#[tauri::command]
 async fn clear_logs(app: AppHandle, state: State<'_, AppState>) -> Result<GuiState, String> {
     if let Ok(mut g) = state.logs.write() {
         g.clear();
@@ -2232,6 +2281,10 @@ fn close_or_hide_window(app: AppHandle, state: State<'_, AppState>) {
 
 static PC_SHUTDOWN_TX: std::sync::OnceLock<broadcast::Sender<ServerMessage>> = std::sync::OnceLock::new();
 static PC_SHUTDOWN_SENT: AtomicBool = AtomicBool::new(false);
+static WND_AUDIO_CMD_TX: std::sync::OnceLock<std_mpsc::SyncSender<AudioCommand>> = std::sync::OnceLock::new();
+static WND_USB_WAKE: std::sync::OnceLock<Arc<Notify>> = std::sync::OnceLock::new();
+static WND_MDNS_REF: std::sync::OnceLock<(Arc<StdMutex<Option<mdns_sd::ServiceDaemon>>>, String)> =
+    std::sync::OnceLock::new();
 
 fn broadcast_pc_shutdown(broadcast_tx: &broadcast::Sender<ServerMessage>, reason: &str) {
     if !PC_SHUTDOWN_SENT.swap(true, Ordering::SeqCst) {
@@ -2250,6 +2303,18 @@ unsafe extern "system" fn pc_shutdown_wnd_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION};
+
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const PBT_APMSUSPEND: usize = 0x0004;
+    const PBT_APMRESUMESUSPEND: usize = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+    const WM_DEVICECHANGE: u32 = 0x0219;
+    const DBT_DEVICEARRIVAL: usize = 0x8000;
+    const DBT_DEVNODES_CHANGED: usize = 0x0007;
+    const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+    const WTS_SESSION_LOCK: usize = 0x7;
+    const WTS_SESSION_UNLOCK: usize = 0x8;
+
     if msg == WM_QUERYENDSESSION {
         if let Some(tx) = PC_SHUTDOWN_TX.get() {
             broadcast_pc_shutdown(tx, "windows_shutdown");
@@ -2266,6 +2331,54 @@ unsafe extern "system" fn pc_shutdown_wnd_proc(
         std::thread::sleep(std::time::Duration::from_millis(120));
         return LRESULT(0);
     }
+    if msg == WM_POWERBROADCAST {
+        if wparam.0 == PBT_APMSUSPEND {
+            if let Some(tx) = PC_SHUTDOWN_TX.get() {
+                broadcast_pc_shutdown(tx, "windows_sleep");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            return LRESULT(1);
+        }
+        if wparam.0 == PBT_APMRESUMEAUTOMATIC || wparam.0 == PBT_APMRESUMESUSPEND {
+            PC_SHUTDOWN_SENT.store(false, Ordering::SeqCst);
+            if let Some(wake) = WND_USB_WAKE.get() {
+                wake.notify_one();
+            }
+            if let Some(audio_tx) = WND_AUDIO_CMD_TX.get() {
+                let _ = audio_tx.try_send(AudioCommand::RefreshMicState);
+            }
+            if let Some((mdns_arc, cert_fp)) = WND_MDNS_REF.get() {
+                let mdns_c = mdns_arc.clone();
+                let fp_c = cert_fp.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    if let Ok(mut guard) = mdns_c.lock() {
+                        *guard = None;
+                        *guard = start_mdns(&fp_c);
+                    }
+                    if let Some(wake) = WND_USB_WAKE.get() {
+                        wake.notify_one();
+                    }
+                });
+            }
+            return LRESULT(1);
+        }
+    }
+    if msg == WM_WTSSESSION_CHANGE {
+        if wparam.0 == WTS_SESSION_LOCK || wparam.0 == WTS_SESSION_UNLOCK {
+            if let Some(audio_tx) = WND_AUDIO_CMD_TX.get() {
+                let _ = audio_tx.try_send(AudioCommand::RefreshMicState);
+            }
+            return LRESULT(0);
+        }
+    }
+    if msg == WM_DEVICECHANGE {
+        if wparam.0 == DBT_DEVICEARRIVAL || wparam.0 == DBT_DEVNODES_CHANGED {
+            if let Some(wake) = WND_USB_WAKE.get() {
+                wake.notify_one();
+            }
+        }
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -2274,10 +2387,17 @@ fn spawn_windows_shutdown_listener(broadcast_tx: broadcast::Sender<ServerMessage
     let _ = PC_SHUTDOWN_TX.set(broadcast_tx);
     std::thread::spawn(|| {
         use windows::core::w;
+        use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DispatchMessageW, GetMessageW, RegisterClassW, TranslateMessage, MSG,
             WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPED,
         };
+        #[link(name = "wtsapi32")]
+        extern "system" {
+            fn WTSRegisterSessionNotification(hwnd: HWND, dw_flags: u32) -> i32;
+        }
+        const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+
         unsafe {
             let class_name = w!("SolenneShutdownListenerClass");
             let wc = WNDCLASSW {
@@ -2286,7 +2406,7 @@ fn spawn_windows_shutdown_listener(broadcast_tx: broadcast::Sender<ServerMessage
                 ..Default::default()
             };
             let _ = RegisterClassW(&wc);
-            let _ = CreateWindowExW(
+            if let Ok(hwnd) = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class_name,
                 w!("SolenneShutdownListener"),
@@ -2299,7 +2419,9 @@ fn spawn_windows_shutdown_listener(broadcast_tx: broadcast::Sender<ServerMessage
                 None,
                 None,
                 None,
-            );
+            ) {
+                let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+            }
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -3742,7 +3864,10 @@ fn main() {
         }
     };
     let cert_fp = sec_state.cert_fp.clone();
-    let mdns_daemon = start_mdns(&cert_fp);
+    let mdns_daemon = Arc::new(StdMutex::new(start_mdns(&cert_fp)));
+    let usb_wake_notify = Arc::new(Notify::new());
+    let _ = WND_MDNS_REF.set((mdns_daemon.clone(), cert_fp.clone()));
+    let _ = WND_USB_WAKE.set(usb_wake_notify.clone());
 
     let security = Arc::new(Mutex::new(sec_state));
     let pending_pair_approvals: PendingApprovalsMap =
@@ -3781,7 +3906,7 @@ fn main() {
     push_log(&logs, "info", format!("Solenne PC v{} started", env!("CARGO_PKG_VERSION")));
 
     let (event_tx, mut event_rx) = mpsc::channel::<ServerMessage>(128);
-    let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(64);
+    let (broadcast_tx, _) = broadcast::channel::<ServerMessage>(256);
     #[cfg(target_os = "windows")]
     spawn_windows_shutdown_listener(broadcast_tx.clone());
     #[cfg(not(target_os = "windows"))]
@@ -3798,9 +3923,10 @@ fn main() {
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
-            // Zero-flash startup: when start_hidden is enabled, NEVER create or show the main window.
-            // The app boots silently into the <15 MB tray daemon with zero GUI flash.
-            if !loaded_settings.start_hidden {
+            // Zero-flash startup: when launched with --minimized (Windows startup) or start_hidden,
+            // NEVER create or show the main window.
+            let launched_minimized = std::env::args().any(|a| a.eq_ignore_ascii_case("--minimized"));
+            if !launched_minimized && !loaded_settings.start_hidden {
                 let _ = spawn_or_show_main_window(&app_handle, &settings);
             }
 
@@ -3873,6 +3999,7 @@ fn main() {
                 notify_ui.clone(),
                 audio_is_active,
             );
+            let _ = WND_AUDIO_CMD_TX.set(audio_cmd_tx.clone());
             obs_sync::spawn_obs_sync_task(client_active_rx.clone());
 
             let sec_tray = security.clone();
@@ -4051,24 +4178,26 @@ fn main() {
                         }
                         tick = tick.wrapping_add(1);
 
-                        if collector.is_none() {
-                            collector = tokio::task::spawn_blocking(system_telemetry::FullTelemetryCollector::new)
-                                .await
-                                .ok();
-                        }
+                        if server::is_stats_subscribed() {
+                            if collector.is_none() {
+                                collector = tokio::task::spawn_blocking(system_telemetry::FullTelemetryCollector::new)
+                                    .await
+                                    .ok();
+                            }
 
-                        // Sample CPU/GPU/RAM/Net/Drives/Monitors on blocking pool
-                        if let Some(mut col) = collector.take() {
-                            let (col_back, stats_msg) = tokio::task::spawn_blocking(move || {
-                                let msg = col.sample_message();
-                                (col, msg)
-                            })
-                            .await
-                            .unwrap_or_else(|_| (system_telemetry::FullTelemetryCollector::new(), ServerMessage::Pong { client_ts_ms: 0, server_ts_ms: 0 }));
-                            collector = Some(col_back);
-                            if matches!(stats_msg, ServerMessage::SystemStats { .. }) {
-                                snap_tel.write().await.system_stats = Some(stats_msg.clone());
-                                let _ = bcast_tel.send(stats_msg);
+                            // Sample CPU/GPU/RAM/Net/Drives/Monitors on blocking pool only while Stats page is open
+                            if let Some(mut col) = collector.take() {
+                                let (col_back, stats_msg) = tokio::task::spawn_blocking(move || {
+                                    let msg = col.sample_message();
+                                    (col, msg)
+                                })
+                                .await
+                                .unwrap_or_else(|_| (system_telemetry::FullTelemetryCollector::new(), ServerMessage::Pong { client_ts_ms: 0, server_ts_ms: 0 }));
+                                collector = Some(col_back);
+                                if matches!(stats_msg, ServerMessage::SystemStats { .. }) {
+                                    snap_tel.write().await.system_stats = Some(stats_msg.clone());
+                                    let _ = bcast_tel.send(stats_msg);
+                                }
                             }
                         }
 
@@ -4431,11 +4560,17 @@ fn main() {
                 let conn_usb = connected.clone();
                 let ustat_usb = usb_status.clone();
                 let notify_usb = notify_ui.clone();
+                let wake_usb = usb_wake_notify.clone();
                 tauri::async_runtime::spawn(async move {
                     let mut adb_missing_backoff = false;
                     loop {
                         let wait_secs = if adb_missing_backoff { 60 } else { 10 };
-                        tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(wait_secs)) => {}
+                            _ = wake_usb.notified() => {
+                                tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                            }
+                        }
                         // Skip spawning adb.exe if a phone is already connected via USB
                         if conn_usb.read().await.iter().any(|d| d.connection_type.eq_ignore_ascii_case("usb")) {
                             adb_missing_backoff = false;
@@ -4586,7 +4721,9 @@ fn main() {
                 media_cmd_tx: media_cmd_tx.clone(),
                 audio_cmd_tx: audio_cmd_tx.clone(),
                 hotkey_ctrl,
-                _mdns: mdns_daemon,
+                mdns: mdns_daemon,
+                cert_fp: cert_fp.clone(),
+                usb_wake_notify: usb_wake_notify.clone(),
             });
 
             // 0. Face Studio local loopback bridge (127.0.0.1:0, session-token authenticated)
@@ -4821,6 +4958,7 @@ fn main() {
             import_settings_json,
             reset_settings_defaults,
             bridge_usb_now,
+            manual_reconnect,
             clear_logs,
             media_command,
             set_volume,

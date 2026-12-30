@@ -13,7 +13,6 @@ Lcom/solenne/app/SolenneClient;
 Lcom/solenne/app/SolenneUiState;
 Lcom/solenne/app/FaceDeckItem;
 Lcom/solenne/app/SolenneAutoStartService;
-Lcom/solenne/app/SolenneDreamService;
 
 # Core Dock screens, Faces Gallery & Settings / Onboarding
 Lcom/solenne/app/SolenneFacesViewerKt;

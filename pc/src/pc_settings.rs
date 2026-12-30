@@ -224,7 +224,7 @@ fn default_lyrics_font_mode() -> String { "random".to_string() }
 fn default_lyrics_color_mode() -> String { "dynamic".to_string() }
 fn default_dock_bg_dim_pct() -> u16 { 30 }
 fn default_night_clock_delay_sec() -> u16 { 12 }
-fn default_dock_idle_timeout_sec() -> u16 { 60 }
+fn default_dock_idle_timeout_sec() -> u16 { 300 }
 fn default_home_theme_mode() -> String { "dark".to_string() }
 fn default_keep_screen_on() -> String { "always".to_string() }
 fn default_dock_screen() -> String { "last".to_string() }
@@ -346,7 +346,7 @@ pub struct PhoneDockSettings {
     pub night_clock_mode_enabled: bool,
     #[serde(default = "default_true")]
     pub oled_burn_in_protection: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_switch_to_music_on_play: bool,
 
     // Dock Behavior & Controls (Devices Tab)
@@ -358,7 +358,7 @@ pub struct PhoneDockSettings {
     pub keep_screen_on_mode: String,
     #[serde(default = "default_double_tap_seek_sec")]
     pub double_tap_seek_sec: u16,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_start_on_pc_connect: bool,
     #[serde(default)]
     pub auto_start_on_charge: bool,
@@ -433,12 +433,12 @@ impl Default for PhoneDockSettings {
             dock_dim_on_pc_lock: true,
             night_clock_mode_enabled: true,
             oled_burn_in_protection: true,
-            auto_switch_to_music_on_play: true,
+            auto_switch_to_music_on_play: false,
             home_theme_mode: default_home_theme_mode(),
             default_dock_screen: default_dock_screen(),
             keep_screen_on_mode: default_keep_screen_on(),
             double_tap_seek_sec: default_double_tap_seek_sec(),
-            auto_start_on_pc_connect: true,
+            auto_start_on_pc_connect: false,
             auto_start_on_charge: false,
             haptics_enabled: true,
             artwork_gestures_enabled: true,
@@ -750,7 +750,7 @@ pub fn set_windows_autostart(enabled: bool) {
     let reg_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
     if enabled {
         if let Ok(exe) = std::env::current_exe() {
-            let val = format!("\"{}\"", exe.display());
+            let val = format!("\"{}\" --minimized", exe.display());
             let _ = Command::new(reg_bin)
                 .args(["add", reg_key, "/v", "Solenne", "/t", "REG_SZ", "/d", &val, "/f"])
                 .creation_flags(CREATE_NO_WINDOW)
@@ -852,6 +852,21 @@ pub fn run_adb_reverse(adb_path: &str, port: u16) -> Result<String, String> {
         } else {
             Err(err)
         }
+    }
+}
+
+pub fn run_adb_launch_solenne(adb_path: &str) -> Result<String, String> {
+    let bin = resolve_adb_binary(adb_path)?;
+    let out = Command::new(&bin)
+        .args(["shell", "am", "start", "-n", "com.solenne.app/.MainActivity"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|_| "Failed to launch Solenne via ADB".to_string())?;
+    if out.status.success() {
+        Ok("Launched Solenne on USB device".into())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { "ADB launch failed".into() } else { err })
     }
 }
 

@@ -21,12 +21,21 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
+static STATS_SUBSCRIBED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_stats_subscribed() -> bool {
+    STATS_SUBSCRIBED.load(Ordering::Relaxed)
+}
+
+pub fn set_stats_subscribed(subscribed: bool) {
+    STATS_SUBSCRIBED.store(subscribed, Ordering::Relaxed);
+}
 
 pub const WS_PORT: u16 = 9443;
 const MAX_UNAUTHED_CONNS: usize = 16;
-const MAX_UNAUTHED_PER_IP: usize = 2;
-const MAX_AUTHED_CONNS: usize = 8;
-const MAX_AUTHED_PER_DEVICE: usize = 2;
+const MAX_UNAUTHED_PER_IP: usize = 6;
+const MAX_AUTHED_CONNS: usize = 1;
+const MAX_AUTHED_PER_DEVICE: usize = 1;
 const MAX_PENDING_APPROVALS: usize = 4;
 const MAX_MALFORMED_FRAMES: u32 = 3;
 const MAX_WS_MESSAGE_BYTES: usize = 256 * 1024;
@@ -36,7 +45,7 @@ const MAX_STRING_ARG_BYTES: usize = 256;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
 const PENDING_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
-const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone)]
 pub enum PhoneDeckCommand {
@@ -57,6 +66,7 @@ pub struct ConnectedDevice {
     #[serde(skip)]
     pub conn_id: u64,
     #[serde(skip)]
+    #[allow(dead_code)]
     pub device_id: String,
     pub name: String,
     pub ip: String,
@@ -88,9 +98,9 @@ struct RateLimiter {
 impl RateLimiter {
     fn new() -> Self {
         Self {
-            tokens: 30.0,
-            capacity: 30.0,
-            refill_per_sec: 20.0,
+            tokens: 120.0,
+            capacity: 120.0,
+            refill_per_sec: 60.0,
             last_refill: Instant::now(),
             last_top_procs: None,
             last_display_mode: None,
@@ -273,6 +283,7 @@ pub async fn run_ws_server(
     let acceptor = TlsAcceptor::from(tls_config);
     let unauthed_sem = Arc::new(tokio::sync::Semaphore::new(MAX_UNAUTHED_CONNS));
     let unauthed_per_ip: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let conn_evictors: Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>> = Arc::new(Mutex::new(HashMap::new()));
 
     println!("[Server] Listening on wss://{addr}");
 
@@ -284,6 +295,7 @@ pub async fn run_ws_server(
                 continue;
             }
         };
+        let _ = stream.set_nodelay(true);
 
         if !is_private_or_loopback(peer.ip()) {
             #[cfg(debug_assertions)]
@@ -319,6 +331,7 @@ pub async fn run_ws_server(
         let media_cmd_tx = media_cmd_tx.clone();
         let audio_cmd_tx = audio_cmd_tx.clone();
         let deck_cmd_tx = deck_cmd_tx.clone();
+        let conn_evictors = conn_evictors.clone();
 
         tokio::spawn(async move {
             let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
@@ -333,6 +346,7 @@ pub async fn run_ws_server(
                 pending_approvals.clone(),
                 snapshot,
                 connected.clone(),
+                conn_evictors.clone(),
                 sharing_paused,
                 share_song_info,
                 revoke_tx,
@@ -345,13 +359,19 @@ pub async fn run_ws_server(
             )
             .await;
 
+            conn_evictors.lock().await.remove(&conn_id);
+
             // Remove ONLY this specific socket's entry.
             {
                 let mut list = connected.write().await;
                 let before = list.len();
                 list.retain(|d| d.conn_id != conn_id);
                 if list.len() != before {
+                    let now_empty = list.is_empty();
                     drop(list);
+                    if now_empty {
+                        set_stats_subscribed(false);
+                    }
                     on_clients_changed();
                 }
             }
@@ -378,6 +398,7 @@ async fn handle_client(
     pending_approvals: PendingApprovalsMap,
     snapshot: Arc<RwLock<MediaSnapshot>>,
     connected: Arc<RwLock<Vec<ConnectedDevice>>>,
+    conn_evictors: Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>,
     sharing_paused: Arc<AtomicBool>,
     share_song_info: Arc<AtomicBool>,
     revoke_tx: watch::Sender<u64>,
@@ -417,6 +438,8 @@ async fn handle_client(
     .await?;
 
     let (reply_tx, mut reply_rx) = mpsc::channel::<ServerMessage>(8);
+    let (evict_tx, mut evict_rx) = oneshot::channel::<()>();
+    let mut evict_tx = Some(evict_tx);
     let mut authed = false;
     let mut device_id: Option<String> = None;
     let mut logged_lag = false;
@@ -435,33 +458,42 @@ async fn handle_client(
         "Wi-Fi".to_string()
     };
 
-    // Helper closure logic to admit authenticated connection respecting global/per-device caps.
+    // Admit authenticated connection under strict 1-phone <-> 1-PC model, evicting any stale socket.
     async fn admit_authed(
         connected: &Arc<RwLock<Vec<ConnectedDevice>>>,
+        conn_evictors: &Arc<Mutex<HashMap<u64, oneshot::Sender<()>>>>,
+        evict_tx: &mut Option<oneshot::Sender<()>>,
         conn_id: u64,
         dev_id: &str,
         dev_name: &str,
         peer_ip: &str,
         conn_type: &str,
     ) -> Result<(), &'static str> {
-        let mut list = connected.write().await;
-        if list.len() >= MAX_AUTHED_CONNS {
-            return Err("Maximum connected devices reached.");
+        let _ = (MAX_AUTHED_CONNS, MAX_AUTHED_PER_DEVICE);
+        let evicted_ids: Vec<u64> = {
+            let mut list = connected.write().await;
+            let old_ids: Vec<u64> = list.iter().map(|d| d.conn_id).filter(|&id| id != conn_id).collect();
+            list.clear();
+            list.push(ConnectedDevice {
+                conn_id,
+                device_id: dev_id.to_string(),
+                name: dev_name.to_string(),
+                ip: peer_ip.to_string(),
+                connection_type: conn_type.to_string(),
+                battery_pct: None,
+                battery_charging: None,
+            });
+            old_ids
+        };
+        let mut evictors = conn_evictors.lock().await;
+        for old_id in evicted_ids {
+            if let Some(tx) = evictors.remove(&old_id) {
+                let _ = tx.send(());
+            }
         }
-        let per_dev = list.iter().filter(|d| d.device_id == dev_id).count();
-        if per_dev >= MAX_AUTHED_PER_DEVICE {
-            return Err("Too many simultaneous sessions for this device.");
+        if let Some(tx) = evict_tx.take() {
+            evictors.insert(conn_id, tx);
         }
-        list.retain(|d| d.conn_id != conn_id);
-        list.push(ConnectedDevice {
-            conn_id,
-            device_id: dev_id.to_string(),
-            name: dev_name.to_string(),
-            ip: peer_ip.to_string(),
-            connection_type: conn_type.to_string(),
-            battery_pct: None,
-            battery_charging: None,
-        });
         Ok(())
     }
 
@@ -476,6 +508,10 @@ async fn handle_client(
         };
 
         tokio::select! {
+            _ = &mut evict_rx => {
+                let _ = ws.close(None).await;
+                break;
+            }
             _ = heartbeat.tick() => {
                 if !authed && !has_pending && Instant::now() >= auth_deadline {
                     let _ = ws.close(None).await;
@@ -502,7 +538,7 @@ async fn handle_client(
                         }
                     }
                 }
-                if last_seen.elapsed() > Duration::from_secs(12) {
+                if last_seen.elapsed() > Duration::from_secs(35) {
                     let _ = ws.close(None).await;
                     break;
                 }
@@ -523,7 +559,7 @@ async fn handle_client(
                                 .map(|d| d.name)
                                 .unwrap_or_else(|| "Android".into())
                         };
-                        if let Err(err_msg) = admit_authed(&connected, conn_id, &dev_id, &dev_name, &peer_ip, &conn_type).await {
+                        if let Err(err_msg) = admit_authed(&connected, &conn_evictors, &mut evict_tx, conn_id, &dev_id, &dev_name, &peer_ip, &conn_type).await {
                             let _ = send_ws_json(&mut ws, &ServerMessage::Error {
                                 code: "pair_failed".into(),
                                 message: err_msg.into(),
@@ -635,7 +671,7 @@ async fn handle_client(
                                     };
                                     match res {
                                         Ok((dev_id, token, expires_at_ms)) => {
-                                            if let Err(err_msg) = admit_authed(&connected, conn_id, &dev_id, &clean_name, &peer_ip, &conn_type).await {
+                                            if let Err(err_msg) = admit_authed(&connected, &conn_evictors, &mut evict_tx, conn_id, &dev_id, &clean_name, &peer_ip, &conn_type).await {
                                                 let _ = send_ws_json(&mut ws, &ServerMessage::Error {
                                                     code: "pair_failed".into(),
                                                     message: err_msg.into(),
@@ -664,6 +700,34 @@ async fn handle_client(
                                                 message: err_msg.into(),
                                             }).await;
                                         }
+                                    }
+                                } else if peer.ip().is_loopback() && code.trim().is_empty() {
+                                    // Path 1B: First-time USB (ADB loopback) auto-approve (physical cable = trusted).
+                                    let (dev_id, token, expires_at_ms) = {
+                                        let mut sec = security.lock().await;
+                                        sec.issue_device_token(&clean_name)
+                                    };
+                                    if let Err(err_msg) = admit_authed(&connected, &conn_evictors, &mut evict_tx, conn_id, &dev_id, &clean_name, &peer_ip, &conn_type).await {
+                                        let _ = send_ws_json(&mut ws, &ServerMessage::Error {
+                                            code: "pair_failed".into(),
+                                            message: err_msg.into(),
+                                        }).await;
+                                        break;
+                                    }
+                                    authed = true;
+                                    device_id = Some(dev_id.clone());
+                                    unauthed_permit.take();
+                                    if let Some(g) = ip_guard.take() {
+                                        g.release().await;
+                                    }
+                                    on_clients_changed();
+                                    send_ws_json(&mut ws, &ServerMessage::PairOk {
+                                        token,
+                                        device_id: dev_id,
+                                        expires_at_ms,
+                                    }).await?;
+                                    if !sharing_paused.load(Ordering::Relaxed) {
+                                        send_initial_snapshot(&mut ws, &snapshot, share_song_info.load(Ordering::Relaxed)).await?;
                                     }
                                 } else {
                                     // Path 2: Manual 6-digit pairing -> compute TLS-cert-bound SAS & require PC approval!
@@ -733,7 +797,7 @@ async fn handle_client(
                                     sec.authenticate_token(&token)
                                 };
                                 if let Some(info) = auth_res {
-                                    if let Err(err_msg) = admit_authed(&connected, conn_id, &info.device_id, &info.name, &peer_ip, &conn_type).await {
+                                    if let Err(err_msg) = admit_authed(&connected, &conn_evictors, &mut evict_tx, conn_id, &info.device_id, &info.name, &peer_ip, &conn_type).await {
                                         let _ = send_ws_json(&mut ws, &ServerMessage::Error {
                                             code: "pair_failed".into(),
                                             message: err_msg.into(),
@@ -1077,22 +1141,32 @@ async fn handle_client(
                                         }
                                         _ => false,
                                     },
+                                    "stats_subscribe" => {
+                                        let on = value.as_ref().and_then(|v| v.as_bool()).unwrap_or(false);
+                                        set_stats_subscribed(on);
+                                        true
+                                    }
+                                    "restore_starter_faces" => true,
                                     _ => false,
                                 };
 
-                                let reply = if handled {
-                                    ServerMessage::Ack {
-                                        ref_type: id,
-                                        device_id: None,
-                                        expires_at_ms: None,
-                                    }
-                                } else {
-                                    ServerMessage::Error {
-                                        code: "unknown_command".into(),
-                                        message: "Unknown or invalid command".into(),
-                                    }
-                                };
-                                send_ws_json(&mut ws, &reply).await?;
+                                // deck_trigger replies asynchronously via reply_tx with the
+                                // real execution result (Ack or Error), so skip the immediate Ack.
+                                if !(id == "deck_trigger" && handled) {
+                                    let reply = if handled {
+                                        ServerMessage::Ack {
+                                            ref_type: id,
+                                            device_id: None,
+                                            expires_at_ms: None,
+                                        }
+                                    } else {
+                                        ServerMessage::Error {
+                                            code: "unknown_command".into(),
+                                            message: "Unknown or invalid command".into(),
+                                        }
+                                    };
+                                    send_ws_json(&mut ws, &reply).await?;
+                                }
                             }
                             ClientMessage::DeviceStatus { battery_pct, charging } => {
                                 if !authed || !rate_limiter.allow_command() {
@@ -1128,23 +1202,6 @@ async fn handle_client(
                         }
                     }
                     Ok(server_msg) => {
-                        if matches!(&server_msg, ServerMessage::Error { code, .. } if code == "device_revoked") {
-                            let still_valid = if let Some(ref did) = device_id {
-                                let sec = security.lock().await;
-                                sec.is_valid_device_id(did)
-                            } else {
-                                false
-                            };
-                            if !still_valid {
-                                let _ = send_ws_json(&mut ws, &ServerMessage::Error {
-                                    code: "unauthorized".into(),
-                                    message: "Device unpaired from PC".into(),
-                                }).await;
-                                let _ = ws.close(None).await;
-                                break;
-                            }
-                            continue;
-                        }
                         let is_private_media = matches!(
                             &server_msg,
                             ServerMessage::Track { .. }

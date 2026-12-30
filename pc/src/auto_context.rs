@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     GWL_STYLE, SM_CXSCREEN, SM_CYSCREEN, WS_CAPTION,
 };
 
@@ -38,7 +38,7 @@ pub struct AutoContextRule {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutoContextConfig {
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_debounce_ms")]
     pub debounce_ms: u64,
@@ -53,14 +53,14 @@ fn default_true() -> bool {
 }
 
 fn default_debounce_ms() -> u64 {
-    650
+    400
 }
 
 impl Default for AutoContextConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            debounce_ms: 650,
+            enabled: false,
+            debounce_ms: 400,
             fullscreen_gaming: true,
             custom_rules: Vec::new(),
         }
@@ -101,7 +101,6 @@ pub struct AutoContextDecision {
 struct ForegroundInfo {
     process_stem: String,
     display_name: String,
-    title: String,
     is_fullscreen: bool,
 }
 
@@ -509,22 +508,18 @@ fn sample_foreground_window() -> Option<ForegroundInfo> {
             String::new()
         };
 
+        // Detect Windows Desktop (Progman / WorkerW) so Auto-Context snaps back to Home profile
+        if matches!(class_name.as_str(), "Progman" | "WorkerW") {
+            return Some(ForegroundInfo {
+                process_stem: "__desktop__".into(),
+                display_name: "Desktop".into(),
+                is_fullscreen: false,
+            });
+        }
+
         if is_ignored_shell_or_transient(&stem_lower, &class_name) {
             return None;
         }
-
-        let title_len = GetWindowTextLengthW(hwnd);
-        let title = if title_len > 0 {
-            let mut tbuf = vec![0u16; (title_len + 1) as usize];
-            let copied = GetWindowTextW(hwnd, &mut tbuf);
-            if copied > 0 {
-                String::from_utf16_lossy(&tbuf[..copied as usize]).trim().to_string()
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
 
         // Detect borderless or exclusive fullscreen across any monitor
         let mut rect = RECT::default();
@@ -545,7 +540,6 @@ fn sample_foreground_window() -> Option<ForegroundInfo> {
         Some(ForegroundInfo {
             process_stem: stem_lower,
             display_name,
-            title,
             is_fullscreen,
         })
     }
@@ -612,8 +606,6 @@ fn is_ignored_shell_or_transient(stem: &str, class_name: &str) -> bool {
             | "MultitaskingViewFrame"
             | "TaskListThumbnailWnd"
             | "Windows.UI.Core.CoreWindow"
-            | "Progman"
-            | "WorkerW"
             | "XamlExplorerHostIslandWindow"
     )
 }
@@ -629,85 +621,27 @@ fn classify_context(
     current_profile: &str,
 ) -> (String, String) {
     let proc = fg.process_stem.as_str();
-    let title_l = fg.title.to_lowercase();
 
-    // Tier 1: User Custom Rules (highest priority)
+    // Desktop snap-back -> return to Home / first profile
+    if proc == "__desktop__" {
+        let home = profiles
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case("home"))
+            .or_else(|| profiles.first())
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| current_profile.to_string());
+        return (home, "desktop".into());
+    }
+
+    // Tier 1: User Custom Rules (.exe-only matching, highest priority)
     for rule in &cfg.custom_rules {
-        let p_ok = rule.process_contains.trim().is_empty()
-            || proc.contains(&rule.process_contains.trim().to_lowercase());
-        let t_ok = rule.title_contains.trim().is_empty()
-            || title_l.contains(&rule.title_contains.trim().to_lowercase());
-        if p_ok && t_ok && !rule.profile_name.trim().is_empty() {
+        let raw_rule = rule.process_contains.trim().to_lowercase();
+        let norm_rule = raw_rule.strip_suffix(".exe").unwrap_or(&raw_rule);
+        if !norm_rule.is_empty() && proc.contains(norm_rule) && !rule.profile_name.trim().is_empty() {
             if let Some(matched) = resolve_exact_or_fuzzy_profile(profiles, &rule.profile_name) {
                 return (matched, "custom_rule".into());
             }
         }
-    }
-
-    // Tier 2: Browser & Multi-purpose App Window Title Intelligence
-    let is_browser = matches!(
-        proc,
-        "chrome" | "msedge" | "brave" | "firefox" | "opera" | "vivaldi" | "zen" | "arc" | "waterfox" | "thorium"
-    );
-    if is_browser {
-        if contains_any(
-            &title_l,
-            &[
-                "youtube music",
-                "spotify",
-                "soundcloud",
-                "apple music",
-                "tidal",
-                "netflix",
-                "prime video",
-                "hotstar",
-                "crunchyroll",
-                "twitch",
-            ],
-        ) {
-            return (
-                resolve_category_profile(profiles, "music", current_profile),
-                "title".into(),
-            );
-        }
-        if contains_any(
-            &title_l,
-            &[
-                "github",
-                "gitlab",
-                "stack overflow",
-                "leetcode",
-                "chatgpt",
-                "claude",
-                "gemini",
-                "notion",
-                "figma",
-                "localhost",
-                "127.0.0.1",
-                "coursera",
-                "udemy",
-                "colab",
-                "jupyter",
-                "overleaf",
-                "arxiv",
-                "documentation",
-                "mdn web docs",
-            ],
-        ) {
-            return (
-                resolve_category_profile(profiles, "study", current_profile),
-                "title".into(),
-            );
-        }
-        // Neutral browser tab -> keep current profile to avoid annoying flips
-        return (current_profile.to_string(), "neutral".into());
-    }
-
-    if (proc == "javaw" || proc == "java") && title_l.contains("minecraft") {
-        return (
-            resolve_category_profile(profiles, "gaming", current_profile),
-            "rule".into(),
-        );
     }
 
     // Tier 3: Built-in Process Rules
@@ -843,10 +777,6 @@ fn classify_context(
 
     // Unmapped neutral desktop app (e.g. File Explorer, Discord) -> keep current profile smoothly
     (current_profile.to_string(), "neutral".into())
-}
-
-fn contains_any(haystack: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|n| haystack.contains(n))
 }
 
 fn resolve_exact_or_fuzzy_profile(profiles: &[DeckProfile], name: &str) -> Option<String> {

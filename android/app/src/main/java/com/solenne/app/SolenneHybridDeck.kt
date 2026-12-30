@@ -258,6 +258,13 @@ fun SolenneHybridDeckScreen(
 
     var pendingPowerBtn by remember { mutableStateOf<DeckButtonInfo?>(null) }
     var showDisplayPopup by remember { mutableStateOf(false) }
+    val lastTileTapMs = remember { mutableMapOf<String, Long>() }
+    var lastOptimisticBtnId by remember { mutableStateOf<String?>(null) }
+    var lastOptimisticMode by remember { mutableStateOf<String?>(null) }
+    var lastOptimisticPrevRecMs by remember { mutableStateOf<Long?>(null) }
+    var lastOptimisticPrevToggle by remember { mutableStateOf<Boolean?>(null) }
+    var deckToastText by remember { mutableStateOf<String?>(null) }
+    var lastHandledDeckErrSeq by remember { mutableIntStateOf(ui.deckErrorSeq) }
     val recordingStartMsMap = SolenneDeckRuntimeState.recordingStartMsMap
     val customToggleActiveMap = SolenneDeckRuntimeState.customToggleActiveMap
     val obsLiveRec = ui.systemStats?.obsConnected == true && ui.systemStats.obsRecording
@@ -266,6 +273,32 @@ fun SolenneHybridDeckScreen(
         while (recordingStartMsMap.isNotEmpty() || obsLiveRec) {
             recNowMs = System.currentTimeMillis()
             delay(1000L)
+        }
+    }
+    LaunchedEffect(ui.deckErrorSeq) {
+        if (ui.deckErrorSeq > lastHandledDeckErrSeq) {
+            lastHandledDeckErrSeq = ui.deckErrorSeq
+            val rollId = lastOptimisticBtnId
+            if (rollId != null) {
+                when (lastOptimisticMode) {
+                    "recording" -> {
+                        val prev = lastOptimisticPrevRecMs
+                        if (prev != null) recordingStartMsMap[rollId] = prev else recordingStartMsMap.remove(rollId)
+                    }
+                    "toggle" -> {
+                        val prev = lastOptimisticPrevToggle
+                        if (prev != null) customToggleActiveMap[rollId] = prev else customToggleActiveMap.remove(rollId)
+                    }
+                }
+                lastOptimisticBtnId = null
+                lastOptimisticMode = null
+            }
+            val msg = ui.deckErrorText?.takeIf { it.isNotBlank() }
+            if (msg != null) {
+                deckToastText = msg
+                delay(2000L)
+                if (deckToastText == msg) deckToastText = null
+            }
         }
     }
     var showWindowsPopup by remember { mutableStateOf(false) }
@@ -308,12 +341,44 @@ fun SolenneHybridDeckScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Ultra-minimal top profile strip (zero "DECK" / "Page 1" clutter)
-            if (profiles.size > 1 || pages.size > 1) {
+            val showAutoCtxPill = ui.autoContextEnabled && (ui.autoContextLockedManual || ui.autoContextApp.isNotBlank())
+            if (profiles.size > 1 || pages.size > 1 || showAutoCtxPill) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(24.dp),
                 ) {
+                    if (showAutoCtxPill) {
+                        val isManual = ui.autoContextLockedManual
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .clip(CircleShape)
+                                .background(if (isManual) Color(0x28F5F5F7) else Color(0x14F5F5F7))
+                                .border(
+                                    0.6.dp,
+                                    if (isManual) Color(0x55F5F5F7) else Color(0x22F5F5F7),
+                                    CircleShape,
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (isManual) onResumeAutoContext() else onToggleAutoContext(false)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = if (isManual) "Manual · Resume Auto" else "Auto · ${ui.autoContextApp.take(14)}",
+                                color = if (isManual) DeckText else DeckTextMuted,
+                                fontSize = 9.5.sp,
+                                fontWeight = if (isManual) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (profiles.isNotEmpty()) {
                         Row(
                             modifier = Modifier
@@ -627,16 +692,29 @@ fun SolenneHybridDeckScreen(
                                     null
                                 },
                                 onClick = {
+                                    val tapNowMs = System.currentTimeMillis()
+                                    val prevTapMs = lastTileTapMs[btn.id] ?: 0L
+                                    if (tapNowMs - prevTapMs < 250L) return@DeckButtonTile
+                                    lastTileTapMs[btn.id] = tapNowMs
+
+                                    lastOptimisticBtnId = null
+                                    lastOptimisticMode = null
                                     if (btn.toggleMode == "recording" && !(obsConn && (isObsRecTile || isObsStmTile))) {
+                                        lastOptimisticBtnId = btn.id
+                                        lastOptimisticMode = "recording"
+                                        lastOptimisticPrevRecMs = recordingStartMsMap[btn.id]
                                         if (recordingStartMsMap.containsKey(btn.id)) {
                                             recordingStartMsMap.remove(btn.id)
                                         } else {
-                                            val now = System.currentTimeMillis()
-                                            recNowMs = now
-                                            recordingStartMsMap[btn.id] = now
+                                            recNowMs = tapNowMs
+                                            recordingStartMsMap[btn.id] = tapNowMs
                                         }
                                     } else if (btn.toggleMode == "toggle") {
-                                        customToggleActiveMap[btn.id] = !(customToggleActiveMap[btn.id] ?: false)
+                                        lastOptimisticBtnId = btn.id
+                                        lastOptimisticMode = "toggle"
+                                        val prev = customToggleActiveMap[btn.id]
+                                        lastOptimisticPrevToggle = prev
+                                        customToggleActiveMap[btn.id] = !(prev ?: false)
                                     }
                                     when (btn.action) {
                                         "display_mode" -> showDisplayPopup = true
@@ -660,6 +738,33 @@ fun SolenneHybridDeckScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Deck Error Toast (auto-dismisses after 2s, e.g., "OBS not running")
+        AnimatedVisibility(
+            visible = deckToastText != null,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xEE18181B))
+                    .border(0.8.dp, Color(0x33FFFFFF), CircleShape)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = deckToastText.orEmpty(),
+                    color = DeckText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 

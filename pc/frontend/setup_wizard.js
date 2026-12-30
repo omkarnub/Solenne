@@ -13,7 +13,7 @@
   let firewallBusy = false;
 
   // Preferences staged during first-time setup
-  let prefAutoStart = true;
+  let prefAutoStart = false;
   let prefUsbAutoBridge = true;
   let prefInitialized = false;
 
@@ -160,7 +160,7 @@
                 <div class="sw-row-sub">Launch quietly in the system tray when you sign in</div>
               </div>
               <label class="switch">
-                <input id="swToggleAutoStart" type="checkbox" checked />
+                <input id="swToggleAutoStart" type="checkbox" />
                 <span class="switch-track"></span>
               </label>
             </div>
@@ -409,6 +409,7 @@
   }
 
   async function triggerUsbBridge() {
+    if (document.hidden) return;
     const invoke = getInvoke();
     if (!invoke || !isOpen || currentStep !== "wired") return;
     try {
@@ -485,7 +486,7 @@
 
     // Sync initial toggles once
     if (!prefInitialized) {
-      prefAutoStart = s.auto_start ?? true;
+      prefAutoStart = s.auto_start ?? false;
       prefUsbAutoBridge = s.usb_auto_bridge ?? true;
       prefInitialized = true;
     }

@@ -489,7 +489,7 @@ pub fn spawn_audio_thread(
         let (init_nl, init_dnd, init_dark) = crate::deck_controls::read_windows_toggle_states();
         let init_locked = crate::deck_controls::is_pc_locked();
         let init_idle = crate::deck_controls::get_pc_idle_seconds();
-        let idle_bucket = |sec: u32| if sec < 10 { 0 } else { sec / 10 };
+        let idle_bucket = |sec: u32| if sec < 5 { 0 } else { sec / 10 };
         let mut last_toggles = (
             mic_muted.load(Ordering::Relaxed),
             init_nl,
@@ -546,9 +546,9 @@ pub fn spawn_audio_thread(
         loop {
             let active_now = is_active();
             let wait_dur = if active_now {
-                Duration::from_secs(2)
+                Duration::from_secs(1)
             } else {
-                Duration::from_secs(6)
+                Duration::from_secs(5)
             };
             match cmd_rx.recv_timeout(wait_dur) {
                 Ok(cmd) => match cmd {

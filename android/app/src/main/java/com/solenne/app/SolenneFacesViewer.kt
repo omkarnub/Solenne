@@ -14,6 +14,8 @@ import android.util.AttributeSet
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -560,6 +562,7 @@ private fun DirectBackgroundWebView(
     }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewFailed by remember(targetUrl, inlineHtml) { mutableStateOf(false) }
     val loadKey = remember(targetUrl, inlineHtml) {
         if (inlineHtml.isNotBlank()) "inline:${inlineHtml.hashCode()}:${inlineHtml.length}" else targetUrl
     }
@@ -610,8 +613,12 @@ private fun DirectBackgroundWebView(
         )
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(loadKey) {
+        SolenneFacesWebViewPool.onLoadError = { webViewFailed = true }
+        SolenneFacesWebViewPool.onLoadSuccess = { webViewFailed = false }
         onDispose {
+            SolenneFacesWebViewPool.onLoadError = null
+            SolenneFacesWebViewPool.onLoadSuccess = null
             // Pause and detach without destroying Chromium/WebGL so swiping back to Clock Faces is instant (0ms)
             webViewRef?.let { wv ->
                 wv.onPause()
@@ -619,6 +626,17 @@ private fun DirectBackgroundWebView(
             }
             webViewRef = null
         }
+    }
+
+    if (webViewFailed) {
+        Box(
+            modifier = modifier.background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(Color(0xFF0E1015), Color(0xFF050507)),
+                ),
+            ),
+        )
+        return
     }
 
     AndroidView(
@@ -1166,6 +1184,8 @@ private fun decodeBase64DataUrl(dataUrl: String): Bitmap? {
 private object SolenneFacesWebViewPool {
     @Volatile var latestWeatherCode: Int = 0
     @Volatile var lastLoadedKey: String = ""
+    @Volatile var onLoadError: (() -> Unit)? = null
+    @Volatile var onLoadSuccess: (() -> Unit)? = null
     private var cached: TouchPassthroughFacesWebView? = null
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1194,6 +1214,7 @@ private object SolenneFacesWebViewPool {
                 allowContentAccess = false
                 @Suppress("DEPRECATION")
                 allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
                 allowUniversalAccessFromFileURLs = false
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -1252,11 +1273,32 @@ private object SolenneFacesWebViewPool {
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    onLoadSuccess?.invoke()
                     view?.evaluateJavascript(HIDE_SCENE_HUD_JS, null)
                     view?.evaluateJavascript(
                         "window.postMessage({type:'solenne:weather',weatherCode:$latestWeatherCode},'*');",
                         null,
                     )
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                ) {
+                    if (request?.isForMainFrame == true) {
+                        onLoadError?.invoke()
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    cached = null
+                    lastLoadedKey = ""
+                    onLoadError?.invoke()
+                    return true
                 }
             }
             cached = this

@@ -173,6 +173,7 @@
             </div>
             <div class="hero-actions">
               <button id="btnHomePause" class="secondary-btn hidden" type="button">Pause</button>
+              <button id="btnHomeReconnect" class="primary-btn hidden" type="button">Reconnect</button>
               <button id="btnHomePair" class="primary-btn" type="button">Connect Device</button>
             </div>
           </div>
@@ -1130,7 +1131,7 @@
               <span id="dsSyncPill" class="micro-pill ds-sync-pill"><i class="ds-sync-dot"></i><span id="dsSyncText">Synced</span></span>
               <button id="dsBtnUndo" class="secondary-btn sm" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
               <button id="dsBtnRedo" class="secondary-btn sm" type="button" title="Redo (Ctrl+Y)" disabled>Redo</button>
-              <button id="dsBtnToggleAc" class="secondary-btn sm" type="button" hidden aria-hidden="true">Auto-Context · <span id="acStatusPill">Auto ON</span></button>
+              <button id="dsBtnToggleAc" class="secondary-btn sm" type="button">Auto-Context · <span id="acStatusPill">OFF</span></button>
               <button id="dsBtnResetDefault" class="ghost-btn" type="button">Reset Default</button>
             </div>
           </div>
@@ -1265,27 +1266,18 @@
             </div>
             <div class="ds-ac-toggles">
               <label class="ds-check-label">
-                <input id="toggleAcEnabled" type="checkbox" checked />
+                <input id="toggleAcEnabled" type="checkbox" />
                 <span>Auto-Context Enabled</span>
               </label>
               <label class="ds-check-label">
                 <input id="toggleAcFullscreen" type="checkbox" checked />
                 <span>Auto-detect fullscreen games</span>
               </label>
-              <div class="inline-actions">
-                <span class="row-sub">Debounce</span>
-                <select id="selectAcDebounce" class="glass-select" style="width:105px;">
-                  <option value="400">400 ms</option>
-                  <option value="650" selected>650 ms</option>
-                  <option value="1000">1000 ms</option>
-                </select>
-              </div>
             </div>
             <div class="hairline-sep" style="margin:10px 0;"></div>
             <div id="acRulesList" class="ac-rules-list"></div>
             <div class="ac-add-row">
-              <input id="acRuleProc" class="glass-input mono-num" type="text" placeholder="Process (e.g. code, blender)" autocomplete="off" />
-              <input id="acRuleTitle" class="glass-input" type="text" placeholder="Title contains (optional)" autocomplete="off" />
+              <input id="acRuleProc" class="glass-input mono-num" type="text" placeholder="App executable (e.g. code.exe, blender.exe)" autocomplete="off" />
               <select id="acRuleProfile" class="glass-select"></select>
               <button id="btnAcAddRule" class="secondary-btn sm" type="button">+ Rule</button>
             </div>
@@ -1548,22 +1540,11 @@
               <div class="section-label">STARTUP &amp; TRAY</div>
               <div class="setting-row">
                 <div>
-                  <div class="row-title">Start with Windows</div>
-                  <div class="row-sub">Launch Solenne automatically when you sign in</div>
+                  <div class="row-title">Start Solenne minimized in tray when Windows boots</div>
+                  <div class="row-sub">Launches quietly in the system tray at sign-in with zero window flash</div>
                 </div>
                 <label class="switch">
                   <input id="toggleAutostart" type="checkbox" />
-                  <span class="switch-track"></span>
-                </label>
-              </div>
-              <div class="hairline-sep"></div>
-              <div class="setting-row">
-                <div>
-                  <div class="row-title">Start minimized in tray</div>
-                  <div class="row-sub">Start quietly in the system tray</div>
-                </div>
-                <label class="switch">
-                  <input id="toggleStartHidden" type="checkbox" />
                   <span class="switch-track"></span>
                 </label>
               </div>

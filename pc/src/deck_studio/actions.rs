@@ -401,16 +401,24 @@ fn execute_single_action(
             let _ = audio_cmd_tx.try_send(AudioCommand::ToggleMicMute);
         }
         "night_light" | "night_light_toggle" => {
-            deck_controls::handle_deck_system_command("night_light_toggle");
+            if !deck_controls::handle_deck_system_command("night_light_toggle") {
+                return Err("Night Light toggle failed".into());
+            }
         }
         "dnd_toggle" | "dnd" => {
-            deck_controls::handle_deck_system_command("dnd_toggle");
+            if !deck_controls::handle_deck_system_command("dnd_toggle") {
+                return Err("Do Not Disturb toggle failed".into());
+            }
         }
         "screen_snip" | "snip" => {
-            deck_controls::handle_deck_system_command("screen_snip");
+            if !deck_controls::handle_deck_system_command("screen_snip") {
+                return Err("Screen Snip failed".into());
+            }
         }
         "audio_cycle" => {
-            deck_controls::handle_deck_system_command("audio_output_cycle");
+            if !deck_controls::handle_deck_system_command("audio_output_cycle") {
+                return Err("No other audio output found".into());
+            }
         }
         "hotkey" => {
             deck_controls::send_hotkey_combo(target)?;
@@ -589,8 +597,15 @@ pub async fn execute_button(
                 "hotkey" => {
                     let id_lc = btn.id.to_lowercase();
                     let nm_lc = btn.name.to_lowercase();
-                    let obs_handled = if crate::obs_sync::is_connected() {
-                        if id_lc == "str_obs_rec" || nm_lc.contains("obs record") {
+                    let is_obs_btn = id_lc.starts_with("str_obs_")
+                        || nm_lc.contains("obs record")
+                        || nm_lc.contains("obs stream")
+                        || nm_lc.contains("obs replay");
+                    if is_obs_btn {
+                        if !crate::obs_sync::is_connected() {
+                            return Err("OBS not running".into());
+                        }
+                        let obs_handled = if id_lc == "str_obs_rec" || nm_lc.contains("obs record") {
                             crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleRecord)
                         } else if id_lc == "str_obs_stm" || nm_lc.contains("obs stream") {
                             crate::obs_sync::send_command(crate::obs_sync::ObsCommand::ToggleStream)
@@ -604,11 +619,11 @@ pub async fn execute_button(
                             crate::obs_sync::send_command(crate::obs_sync::ObsCommand::SetSceneByIndex(2))
                         } else {
                             false
+                        };
+                        if !obs_handled {
+                            execute_single_action(&btn.action, &btn.target, &audio_c)?;
                         }
                     } else {
-                        false
-                    };
-                    if !obs_handled {
                         execute_single_action(&btn.action, &btn.target, &audio_c)?;
                     }
                 }

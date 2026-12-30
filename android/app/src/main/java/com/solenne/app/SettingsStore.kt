@@ -83,18 +83,18 @@ data class SolenneSettings(
     val nightClockDelaySec: Int = 12,             // 12, 30, 60, 120s
     val dockModeEnabled: Boolean = true,          // Gently dim clock + background when PC locks or idle
     val dockDimOnPcLock: Boolean = true,          // Dim immediately on Windows Lock (Win+L)
-    val dockIdleTimeoutSec: Int = 60,             // 0=Off, 30, 60, 120, 300s
+    val dockIdleTimeoutSec: Int = 300,            // 0=Off, 30, 60, 120, 300s
     val dockBgDimPct: Int = 30,                   // 10..60% background brightness during standby
     val faceAutoCycleMin: Int = 0,                // 0=Off, 15, 30, 60, 1440 (Daily)
     val faceNowPlayingLineEnabled: Boolean = true, // Bare Track · Artist caption on Clock Faces
-    val autoSwitchToMusicOnPlay: Boolean = true,  // Open Music at dock launch if playback is already active
-    val autoEnterMusicOnPlay: Boolean = true,     // Fade from Clock Faces to Music when playback starts
+    val autoSwitchToMusicOnPlay: Boolean = false, // Open Music at dock launch if playback is already active
+    val autoEnterMusicOnPlay: Boolean = false,    // Fade from Clock Faces to Music when playback starts
     val keepScreenOnUnplugged: Boolean = false,   // Only keep screen awake when charging unless user enables this
     val hapticsEnabled: Boolean = true,
     val homeThemeMode: String = "dark",
     val onboardingCompleted: Boolean = false,
     val autoStartOnCharge: Boolean = false,
-    val autoStartOnPcConnect: Boolean = true,
+    val autoStartOnPcConnect: Boolean = false,
     val keepScreenOnMode: String = "always",
     val connectionMode: String = "auto",
     val oledBurnInProtection: Boolean = true,
@@ -357,18 +357,18 @@ class SettingsStore(private val context: Context) {
             nightClockDelaySec = (p[Keys.NIGHT_CLOCK_DELAY_SEC] ?: 12).let { if (it in listOf(12, 30, 60, 120)) it else 12 },
             dockModeEnabled = p[Keys.DOCK_MODE_ENABLED] ?: true,
             dockDimOnPcLock = p[Keys.DOCK_DIM_ON_PC_LOCK] ?: true,
-            dockIdleTimeoutSec = (p[Keys.DOCK_IDLE_TIMEOUT_SEC] ?: 60).let { if (it in listOf(0, 30, 60, 120, 300)) it else 60 },
+            dockIdleTimeoutSec = (p[Keys.DOCK_IDLE_TIMEOUT_SEC] ?: 300).let { if (it in listOf(0, 30, 60, 120, 300, 600, 1200)) it else 300 },
             dockBgDimPct = (p[Keys.DOCK_BG_DIM_PCT] ?: 30).coerceIn(10, 60),
             faceAutoCycleMin = (p[Keys.FACE_AUTO_CYCLE_MIN] ?: 0).let { if (it in listOf(0, 15, 30, 60, 1440)) it else 0 },
             faceNowPlayingLineEnabled = p[Keys.FACE_NOW_PLAYING_LINE] ?: true,
-            autoSwitchToMusicOnPlay = p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] ?: true,
-            autoEnterMusicOnPlay = p[Keys.AUTO_ENTER_MUSIC_ON_PLAY] ?: true,
+            autoSwitchToMusicOnPlay = p[Keys.AUTO_SWITCH_TO_MUSIC_ON_PLAY] ?: false,
+            autoEnterMusicOnPlay = p[Keys.AUTO_ENTER_MUSIC_ON_PLAY] ?: false,
             keepScreenOnUnplugged = p[Keys.KEEP_SCREEN_ON_UNPLUGGED] ?: false,
             hapticsEnabled = p[Keys.HAPTICS_ENABLED] ?: true,
             homeThemeMode = p[Keys.HOME_THEME_MODE] ?: "dark",
             onboardingCompleted = p[Keys.ONBOARDING_COMPLETED] ?: false,
             autoStartOnCharge = p[Keys.AUTO_START_ON_CHARGE] ?: false,
-            autoStartOnPcConnect = p[Keys.AUTO_START_ON_PC_CONNECT] ?: true,
+            autoStartOnPcConnect = p[Keys.AUTO_START_ON_PC_CONNECT] ?: false,
             keepScreenOnMode = p[Keys.KEEP_SCREEN_ON_MODE] ?: "always",
             connectionMode = p[Keys.CONNECTION_MODE] ?: "auto",
             oledBurnInProtection = p[Keys.OLED_BURN_IN_PROTECTION] ?: true,

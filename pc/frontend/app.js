@@ -56,6 +56,7 @@ function isSafeImageDataUrl(url) {
   const homePhoneBattery = document.getElementById("homePhoneBattery");
   const btnHomePause = document.getElementById("btnHomePause");
   const btnHomePair = document.getElementById("btnHomePair");
+  const btnHomeReconnect = document.getElementById("btnHomeReconnect");
 
   const homePlayState = document.getElementById("homePlayState");
   const albumArt = document.getElementById("albumArt");
@@ -150,7 +151,6 @@ function isSafeImageDataUrl(url) {
 
   // Settings & Diagnostics refs
   const toggleAutostart = document.getElementById("toggleAutostart");
-  const toggleStartHidden = document.getElementById("toggleStartHidden");
   const toggleCloseToTray = document.getElementById("toggleCloseToTray");
   const settingsPortPill = document.getElementById("settingsPortPill");
   const inputAdbPath = document.getElementById("inputAdbPath");
@@ -751,7 +751,8 @@ function isSafeImageDataUrl(url) {
     if (settingsPortPill) settingsPortPill.textContent = `TLS :${state.ws_port}`;
 
     homeConnBadge?.classList.toggle("online", isOnline);
-    btnHomePair?.classList.toggle("hidden", isOnline);
+    const pairedDevices = Array.isArray(state.paired_devices) ? state.paired_devices : [];
+    const primaryPaired = pairedDevices[0] || null;
 
     const dockSvgWrap = document.getElementById("dockedPhoneIllustration");
     const discPhoneIcon = document.getElementById("disconnectedPhoneIcon");
@@ -784,6 +785,15 @@ function isSafeImageDataUrl(url) {
       if (dockSvgSub) {
         dockSvgSub.textContent = state.sharing_paused ? "PAUSED" : connLabel.toUpperCase();
       }
+    } else if (primaryPaired) {
+      if (homePhoneName) homePhoneName.textContent = primaryPaired.name || "Paired Phone";
+      if (homeConnBadge) {
+        homeConnBadge.textContent = isManualReconnecting ? "Reconnecting..." : "Offline";
+      }
+      if (homePhoneIp && !isManualReconnecting) {
+        homePhoneIp.textContent = "Paired device offline · Tap Reconnect or open Solenne on phone";
+      }
+      if (homePhoneBattery) homePhoneBattery.textContent = "Battery —";
     } else {
       if (homePhoneName) homePhoneName.textContent = "No device connected";
       if (homeConnBadge) homeConnBadge.textContent = "Disconnected";
@@ -791,6 +801,25 @@ function isSafeImageDataUrl(url) {
         homePhoneIp.textContent = "Open Solenne on your phone or connect a device";
       }
       if (homePhoneBattery) homePhoneBattery.textContent = "Battery —";
+    }
+
+    if (btnHomeReconnect) {
+      btnHomeReconnect.classList.toggle("hidden", isOnline || !primaryPaired);
+      if (isOnline && isManualReconnecting) {
+        isManualReconnecting = false;
+        if (manualReconnectTimer) {
+          clearTimeout(manualReconnectTimer);
+          manualReconnectTimer = null;
+        }
+        btnHomeReconnect.disabled = false;
+        btnHomeReconnect.textContent = "Reconnect";
+      }
+    }
+    if (btnHomePair) {
+      btnHomePair.classList.toggle("hidden", isOnline);
+      btnHomePair.textContent = primaryPaired ? "Pair New Device" : "Connect Device";
+      btnHomePair.classList.toggle("primary-btn", !primaryPaired);
+      btnHomePair.classList.toggle("secondary-btn", Boolean(primaryPaired));
     }
 
     if (btnHomePause) {
@@ -978,9 +1007,9 @@ function isSafeImageDataUrl(url) {
     setVal("pdHomeTheme", pd.home_theme_mode || "dark");
     setVal("pdDefaultScreen", pd.default_dock_screen || "last");
     setVal("pdKeepAwake", pd.keep_screen_on_mode || "always");
-    setChk("pdAutoStartPc", pd.auto_start_on_pc_connect ?? true);
+    setChk("pdAutoStartPc", pd.auto_start_on_pc_connect ?? false);
     setChk("pdAutoStartCharge", pd.auto_start_on_charge ?? false);
-    setChk("pdAutoSwitchMusic", pd.auto_switch_to_music_on_play ?? true);
+    setChk("pdAutoSwitchMusic", pd.auto_switch_to_music_on_play ?? false);
     setChk("pdHaptics", pd.haptics_enabled ?? true);
     setChk("pdArtworkGestures", pd.artwork_gestures_enabled ?? true);
     setChk("pdEdgeVolume", pd.edge_volume_gesture_enabled ?? true);
@@ -1036,7 +1065,7 @@ function isSafeImageDataUrl(url) {
     setSlider("pdDockBgDimPct", "pdDockBgDimPctVal", pd.dock_bg_dim_pct ?? 30, (v) => `${Math.round(v)}%`);
     setVal("pdFaceAutoCycleMin", pd.face_auto_cycle_min ?? 0);
     setVal("pdNightClockDelaySec", pd.night_clock_delay_sec ?? 12);
-    setVal("pdDockIdleTimeoutSec", pd.dock_idle_timeout_sec ?? 60);
+    setVal("pdDockIdleTimeoutSec", pd.dock_idle_timeout_sec ?? 300);
     setChk("pdClock24h", pd.clock_24h ?? false);
     setChk("pdDockShowClock", pd.dock_show_clock ?? false);
     setChk("pdFaceNowPlaying", pd.face_now_playing_line_enabled ?? true);
@@ -1202,7 +1231,6 @@ function isSafeImageDataUrl(url) {
 
     // 9. Settings, Firewall, Server Errors & Hotkey Warnings
     if (toggleAutostart) toggleAutostart.checked = Boolean(s.auto_start);
-    if (toggleStartHidden) toggleStartHidden.checked = Boolean(s.start_hidden);
     if (toggleCloseToTray) toggleCloseToTray.checked = s.close_to_tray !== false;
     if (inputAdbPath && document.activeElement !== inputAdbPath) {
       inputAdbPath.value = s.adb_path || "adb";
@@ -1358,6 +1386,39 @@ function isSafeImageDataUrl(url) {
     const next = await invoke("generate_pair_code");
     renderState(next);
   }
+  let isManualReconnecting = false;
+  let manualReconnectTimer = null;
+  btnHomeReconnect?.addEventListener("click", async () => {
+    if (!invoke || isManualReconnecting) return;
+    isManualReconnecting = true;
+    btnHomeReconnect.disabled = true;
+    btnHomeReconnect.textContent = "Reconnecting...";
+    if (homeConnBadge) homeConnBadge.textContent = "Reconnecting...";
+    if (homePhoneIp) homePhoneIp.textContent = "Waking USB bridge & Wi-Fi discovery...";
+    try {
+      const next = await invoke("manual_reconnect");
+      renderState(next);
+    } catch (err) {
+      showAppToast(String(err));
+    }
+    if (manualReconnectTimer) clearTimeout(manualReconnectTimer);
+    manualReconnectTimer = setTimeout(() => {
+      manualReconnectTimer = null;
+      if (!isManualReconnecting) return;
+      isManualReconnecting = false;
+      if (btnHomeReconnect) {
+        btnHomeReconnect.disabled = false;
+        btnHomeReconnect.textContent = "Reconnect";
+      }
+      const onlineNow = (currentState?.connected_devices || []).length > 0;
+      if (!onlineNow) {
+        if (homeConnBadge) homeConnBadge.textContent = "Offline";
+        if (homePhoneIp) {
+          homePhoneIp.textContent = "Phone didn't reply — open Solenne on your phone or check USB/Wi-Fi";
+        }
+      }
+    }, 8000);
+  });
   btnHomePair?.addEventListener("click", triggerPairAndOpenDevices);
 
   btnHomeLyrics?.addEventListener("click", () => navigateTo("music"));
@@ -1637,10 +1698,10 @@ function isSafeImageDataUrl(url) {
 
   // Settings actions
   toggleAutostart?.addEventListener("change", () =>
-    saveSettingsPatch({ auto_start: toggleAutostart.checked }),
-  );
-  toggleStartHidden?.addEventListener("change", () =>
-    saveSettingsPatch({ start_hidden: toggleStartHidden.checked }),
+    saveSettingsPatch({
+      auto_start: toggleAutostart.checked,
+      start_hidden: false,
+    }),
   );
   toggleCloseToTray?.addEventListener("change", () =>
     saveSettingsPatch({ close_to_tray: toggleCloseToTray.checked }),
@@ -2010,6 +2071,7 @@ function isSafeImageDataUrl(url) {
 
   // Lightweight tick — only updates active scrubber, sleep countdown, or docked clock
   setInterval(() => {
+    if (document.hidden) return;
     if (isHomeActive()) {
       if (currentState?.playback?.state === "playing" && !isDraggingScrub) {
         renderScrubber();

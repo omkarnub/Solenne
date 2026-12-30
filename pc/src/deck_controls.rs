@@ -2124,8 +2124,30 @@ pub fn is_pc_locked() -> bool {
     }
 }
 
-/// Returns seconds since last keyboard or mouse input on Windows.
+/// Returns true when a fullscreen game, video, or presentation is active on Windows.
+pub fn is_fullscreen_app_active() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn SHQueryUserNotificationState(pquns: *mut i32) -> i32;
+        }
+        let mut state: i32 = 0;
+        let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+        // QUNS_BUSY = 2, QUNS_RUNNING_D3D_FULL_SCREEN = 3, QUNS_PRESENTATION_MODE = 4
+        hr == 0 && matches!(state, 2 | 3 | 4)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Returns seconds since last keyboard or mouse input on Windows (suppressed during fullscreen video/games).
 pub fn get_pc_idle_seconds() -> u32 {
+    if is_fullscreen_app_active() {
+        return 0;
+    }
     unsafe {
         let mut lii = LastInputInfo {
             cb_size: std::mem::size_of::<LastInputInfo>() as u32,
