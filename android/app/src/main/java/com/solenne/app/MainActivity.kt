@@ -1459,7 +1459,12 @@ fun SolennePagedWorkspace(
                         PcStatsPage(
                             isLandscape = isLandscape,
                             ui = ui,
-                            onRequestTopProcesses = { metric -> client.requestTopProcesses(metric) },
+                            // The pager keeps neighbour pages composed; only poll while Stats is on screen.
+                            onRequestTopProcesses = { metric ->
+                                if (enabledPages.getOrNull(pagerState.currentPage) == SolennePage.STATS) {
+                                    client.requestTopProcesses(metric)
+                                }
+                            },
                             homeThemeMode = settings.homeThemeMode,
                             onOpenSettings = { showQuickSettings = true },
                         )
@@ -1497,7 +1502,8 @@ fun SolennePagedWorkspace(
 
         // Visibility-gated PC telemetry: only sample CPU/GPU/RAM while Stats page is visible
         val isStatsPageVisible = inDockMode && ui.isConnected && enabledPages.getOrNull(pagerState.currentPage) == SolennePage.STATS
-        LaunchedEffect(isStatsPageVisible) {
+        // connectedHost key: a Wi-Fi -> USB upgrade swaps sockets and the new one must re-subscribe.
+        LaunchedEffect(isStatsPageVisible, ui.connectedHost) {
             if (ui.isConnected) {
                 client.sendStatsSubscribe(isStatsPageVisible)
             }
