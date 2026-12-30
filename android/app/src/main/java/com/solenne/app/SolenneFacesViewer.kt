@@ -135,6 +135,17 @@ fun SolenneFacesPage(
         val idx = if (savedId != null) deck.indexOfFirst { it.id == savedId } else -1
         currentIndex = if (idx >= 0) idx else currentIndex.coerceIn(0, deck.lastIndex)
     }
+    // Follow a face picked in the gallery while this screen is still composed.
+    DisposableEffect(prefs, deckIds) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+            if (key == "selected_face_id") {
+                val idx = deckIds.indexOf(p.getString(key, null))
+                if (idx >= 0) currentIndex = idx
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val safeIndex = if (deck.isEmpty()) 0 else currentIndex.coerceIn(0, deck.lastIndex)
     val currentItem = deck.getOrNull(safeIndex)
 

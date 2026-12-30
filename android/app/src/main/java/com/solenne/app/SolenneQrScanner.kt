@@ -163,8 +163,10 @@ fun SolenneQrScannerOverlay(
 
     BackHandler(onBack = onClose)
 
+    val disposed = remember { AtomicBoolean(false) }
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
             runCatching {
                 val providerFuture = ProcessCameraProvider.getInstance(context)
                 if (providerFuture.isDone) {
@@ -192,6 +194,8 @@ fun SolenneQrScannerOverlay(
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                 cameraProviderFuture.addListener(
                     {
+                        // Scanner was closed before the camera was ready: don't bind it.
+                        if (disposed.get()) return@addListener
                         try {
                             val cameraProvider = cameraProviderFuture.get()
                             val preview = Preview.Builder().build().also {

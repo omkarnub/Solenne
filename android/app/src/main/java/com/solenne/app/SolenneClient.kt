@@ -606,7 +606,8 @@ class SolenneClient(
             }
             loadCachedFacesDeck().let { cachedDeck ->
                 if (cachedDeck.isNotEmpty()) {
-                    _state.update { it.copy(facesDeck = cachedDeck) }
+                    val savedFaceId = facesPrefs.getString("selected_face_id", null).orEmpty()
+                    _state.update { it.copy(facesDeck = cachedDeck, selectedFaceId = savedFaceId) }
                 }
             }
             _state.update {
@@ -616,6 +617,7 @@ class SolenneClient(
                 )
             }
             if (stopped) return@launch
+            facesPrefs.registerOnSharedPreferenceChangeListener(facesPrefsListener)
             registerBatteryMonitor()
             registerNetworkCallback()
             startMdnsDiscovery()
@@ -853,8 +855,22 @@ class SolenneClient(
         }
     }
 
+    private val facesPrefs by lazy {
+        context.getSharedPreferences("solenne_faces_prefs", Context.MODE_PRIVATE)
+    }
+
+    // Keeps the gallery highlight in step with swipes made on the Clock Faces screen.
+    private val facesPrefsListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
+        if (key == "selected_face_id") {
+            val id = p.getString(key, null)
+            if (id != null) _state.update { it.copy(selectedFaceId = id) }
+        }
+    }
+
     fun selectFace(faceId: String) {
         _state.update { it.copy(selectedFaceId = faceId) }
+        // The Clock Faces screen reads the selection from prefs, so it must be written here.
+        facesPrefs.edit().putString("selected_face_id", faceId).apply()
     }
 
     fun deleteFace(faceId: String) {
@@ -862,6 +878,14 @@ class SolenneClient(
             val next = st.facesDeck.filterNot { it.id == faceId }
             val nextSel = if (st.selectedFaceId == faceId) next.firstOrNull()?.id.orEmpty() else st.selectedFaceId
             st.copy(facesDeck = next, selectedFaceId = nextSel)
+        }
+        // Persist, otherwise the deleted face comes back on next launch.
+        scope.launch(Dispatchers.IO) {
+            val arr = JSONArray()
+            for (item in _state.value.facesDeck) {
+                runCatching { JSONObject(item.presetJson) }.getOrNull()?.let { arr.put(it) }
+            }
+            saveCachedFacesDeck(arr.toString())
         }
     }
 
@@ -1302,6 +1326,7 @@ class SolenneClient(
             setConnecting(false)
         }
         oldWs?.close(1000, "stop")
+        facesPrefs.unregisterOnSharedPreferenceChangeListener(facesPrefsListener)
         unregisterBatteryMonitor()
         unregisterNetworkCallback()
         stopMdnsDiscovery()
