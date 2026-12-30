@@ -168,7 +168,7 @@ pub fn apply_intent(
                 .find(|p| p.name == profile_name)
                 .ok_or_else(|| format!("Profile '{profile_name}' not found"))?;
             settings.active_profile = prof.name.clone();
-            history.active_page_id = prof.pages[0].id.clone();
+            history.active_page_id = prof.pages.first().map(|pg| pg.id.clone()).unwrap_or_default();
             Ok(false)
         }
         DeckIntent::AddProfile { name } => {

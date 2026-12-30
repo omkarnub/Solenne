@@ -297,8 +297,13 @@ class MainActivity : ComponentActivity() {
                                 val updated = applyRemoteTo(liveSettings, r)
                                 liveSettings = updated
                                 settingsWriteMutex.withLock {
-                                    settingsStore.update { cur -> applyRemoteTo(cur, r) }
-                                    if (seq > settingsPersistedSeq) settingsPersistedSeq = seq
+                                    try {
+                                        runCatching {
+                                            settingsStore.update { cur -> applyRemoteTo(cur, r) }
+                                        }
+                                    } finally {
+                                        if (seq > settingsPersistedSeq) settingsPersistedSeq = seq
+                                    }
                                 }
                             }
 
@@ -368,8 +373,13 @@ class MainActivity : ComponentActivity() {
                                         liveSettings = next
                                         scope.launch {
                                             settingsWriteMutex.withLock {
-                                                settingsStore.update { next }
-                                                if (seq > settingsPersistedSeq) settingsPersistedSeq = seq
+                                                try {
+                                                    runCatching {
+                                                        settingsStore.update { next }
+                                                    }
+                                                } finally {
+                                                    if (seq > settingsPersistedSeq) settingsPersistedSeq = seq
+                                                }
                                             }
                                         }
                                         client.sendPhoneSettings(next)

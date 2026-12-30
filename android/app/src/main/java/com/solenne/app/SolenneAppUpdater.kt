@@ -118,11 +118,11 @@ internal object SolenneAppUpdater {
     fun getInstalledVersion(context: Context): Pair<String, Long> {
         return try {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            val vName = info.versionName?.ifBlank { "1.0.0" } ?: "1.0.0"
+            val vName = info.versionName?.ifBlank { "2.0.0" } ?: "2.0.0"
             val vCode = PackageInfoCompat.getLongVersionCode(info)
             vName to vCode
         } catch (_: Throwable) {
-            "1.0.0" to 1L
+            "2.0.0" to 2L
         }
     }
 

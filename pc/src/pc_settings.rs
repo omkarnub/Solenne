@@ -747,6 +747,21 @@ pub fn resolve_powershell_binary() -> PathBuf {
     resolve_system_binary(r"WindowsPowerShell\v1.0\powershell.exe")
 }
 
+pub fn is_packaged_msix() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentPackageFullName(
+            package_full_name_length: *mut u32,
+            package_full_name: *mut u16,
+        ) -> i32;
+    }
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const APPMODEL_ERROR_NO_PACKAGE: i32 = 15700;
+    let mut len: u32 = 0;
+    let rc = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
+    rc != APPMODEL_ERROR_NO_PACKAGE && (rc == 0 || rc == ERROR_INSUFFICIENT_BUFFER)
+}
+
 /// Registers or removes Solenne Windows startup.
 /// - Non-MSIX installs use `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 /// - MSIX installs skip versioned `WindowsApps\...\solenne-pc.exe` registry paths and
@@ -754,34 +769,57 @@ pub fn resolve_powershell_binary() -> PathBuf {
 pub fn set_windows_autostart(enabled: bool) {
     let reg_bin = resolve_system_binary("reg.exe");
     let reg_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    if let Ok(exe) = std::env::current_exe() {
-        let exe_str = exe.to_string_lossy();
-        let is_msix = exe_str.to_ascii_lowercase().contains(r"\windowsapps\");
-        if is_msix {
-            // Remove any stale legacy HKCU\Run entry pointing into WindowsApps.
-            let _ = Command::new(&reg_bin)
-                .args(["delete", reg_key, "/v", "Solenne", "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-            let ps_bin = resolve_powershell_binary();
-            let action = if enabled {
-                "$null = $t.RequestEnableAsync().GetAwaiter().GetResult()"
-            } else {
-                "$t.Disable()"
-            };
-            let script = format!(
-                "try {{ \
-                    [void][Windows.ApplicationModel.StartupTask, Windows.ApplicationModel, ContentType=WindowsRuntime]; \
-                    $t = [Windows.ApplicationModel.StartupTask]::GetAsync('SolenneDeckStartup').GetAwaiter().GetResult(); \
-                    if ($t) {{ {action} }} \
-                }} catch {{}}"
-            );
-            let _ = Command::new(ps_bin)
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-            return;
+    if is_packaged_msix() {
+        // Remove any stale legacy HKCU\Run entry pointing into WindowsApps.
+        let _ = Command::new(&reg_bin)
+            .args(["delete", reg_key, "/v", "Solenne", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        let ps_bin = resolve_powershell_binary();
+        let action = if enabled {
+            "$null = Await-WinRt ($t.RequestEnableAsync()) ([Windows.ApplicationModel.StartupTaskState])"
+        } else {
+            "$t.Disable()"
+        };
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+            Add-Type -AssemblyName System.Runtime.WindowsRuntime; \
+            $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ \
+                $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' \
+            }})[0]; \
+            function Await-WinRt($op, $resultType) {{ \
+                $asTask = $asTaskGeneric.MakeGenericMethod($resultType); \
+                $task = $asTask.Invoke($null, @($op)); \
+                $task.Wait(-1) | Out-Null; \
+                return $task.Result \
+            }}; \
+            [void][Windows.ApplicationModel.StartupTask, Windows.ApplicationModel, ContentType=WindowsRuntime]; \
+            [void][Windows.ApplicationModel.StartupTaskState, Windows.ApplicationModel, ContentType=WindowsRuntime]; \
+            $t = Await-WinRt ([Windows.ApplicationModel.StartupTask]::GetAsync('SolenneDeckStartup')) ([Windows.ApplicationModel.StartupTask]); \
+            if ($t) {{ {action} }}"
+        );
+        match Command::new(ps_bin)
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            Ok(out) if !out.status.success() => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let detail = if !stderr.is_empty() { stderr } else { stdout };
+                eprintln!(
+                    "[Settings] MSIX StartupTask toggle (enabled={enabled}) failed ({}): {detail}",
+                    out.status
+                );
+            }
+            Err(e) => {
+                eprintln!("[Settings] Failed to launch PowerShell for MSIX StartupTask: {e}");
+            }
+            Ok(_) => {}
         }
+        return;
+    }
+    if let Ok(exe) = std::env::current_exe() {
         if enabled {
             let val = format!("\"{}\" --minimized", exe.display());
             let _ = Command::new(reg_bin)

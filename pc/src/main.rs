@@ -23,9 +23,9 @@ use hotkeys::{spawn_hotkey_thread, HotkeyAction, HotkeyConfig, HotkeyController}
 use metrics::{ProcessMetricsSampler, ResourceUsage};
 use weather::{fetch_weather, WeatherData};
 use pc_settings::{
-    add_windows_firewall_rule, check_windows_firewall, default_deck_profiles, lock_windows_workstation,
-    open_data_folder as open_solenne_folder, resolve_system_binary, run_adb_launch_solenne,
-    run_adb_reverse, set_windows_autostart, PcSettings,
+    add_windows_firewall_rule, check_windows_firewall, default_deck_profiles, is_packaged_msix,
+    lock_windows_workstation, open_data_folder as open_solenne_folder, resolve_system_binary,
+    run_adb_launch_solenne, run_adb_reverse, set_windows_autostart, PcSettings,
 };
 use deck_studio::actions::{TriggerOrigin, CONFIRM_PREFIX};
 use protocol::{AppAudioSession, ClipboardEntry, NotificationItem, ServerMessage};
@@ -149,25 +149,10 @@ fn generate_bridge_token() -> String {
     hex::encode(bytes)
 }
 
-pub(crate) fn is_packaged_msix() -> bool {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetCurrentPackageFullName(
-            package_full_name_length: *mut u32,
-            package_full_name: *mut u16,
-        ) -> i32;
-    }
-    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
-    const APPMODEL_ERROR_NO_PACKAGE: i32 = 15700;
-    let mut len: u32 = 0;
-    let rc = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
-    rc != APPMODEL_ERROR_NO_PACKAGE && (rc == 0 || rc == ERROR_INSUFFICIENT_BUFFER)
-}
-
 struct TrayHandles {
     status_item: MenuItem<tauri::Wry>,
     pause_item: MenuItem<tauri::Wry>,
-    prof_music: CheckMenuItem<tauri::Wry>,
+    prof_general: CheckMenuItem<tauri::Wry>,
     prof_study: CheckMenuItem<tauri::Wry>,
     prof_gaming: CheckMenuItem<tauri::Wry>,
 }
@@ -700,7 +685,7 @@ fn sync_tray_labels(
     } else {
         "Pause Sharing"
     });
-    let _ = tray.prof_music.set_checked(active_profile == "General");
+    let _ = tray.prof_general.set_checked(active_profile == "General");
     let _ = tray.prof_study.set_checked(active_profile == "Study");
     let _ = tray.prof_gaming.set_checked(active_profile == "Gaming");
 }
@@ -1576,7 +1561,7 @@ async fn run_uninstall_wizard(
     let is_store_msix = state.runtime_status.is_store_msix;
 
     // 1. Always remove Windows startup entry
-    let _ = set_windows_autostart(false);
+    set_windows_autostart(false);
 
     let pid = std::process::id();
     let (nsis_path, _is_dev) = detect_nsis_uninstaller();
@@ -2026,7 +2011,7 @@ async fn update_pc_settings(
         next.adb_path.trim().to_string()
     };
 
-    let (folders_changed, theme_changed, filter_changed, share_changed, clipboard_changed, hotkeys_changed, weather_city_changed) = state
+    let (folders_changed, theme_changed, filter_changed, share_changed, clipboard_changed, hotkeys_changed, weather_city_changed, auto_start_changed) = state
         .settings
         .read()
         .map(|g| {
@@ -2040,15 +2025,19 @@ async fn update_pc_settings(
                     || g.hotkey_pair != next.hotkey_pair
                     || g.hotkey_pause != next.hotkey_pause,
                 g.weather_city.trim() != next.weather_city.trim(),
+                g.auto_start != next.auto_start,
             )
         })
-        .unwrap_or((true, false, true, false, false, true, false));
+        .unwrap_or((true, false, true, false, false, true, false, false));
 
     if let Ok(mut g) = state.settings.write() {
         *g = next.clone();
     }
     next.save();
-    set_windows_autostart(next.auto_start);
+    if auto_start_changed {
+        let auto_start = next.auto_start;
+        let _ = tokio::task::spawn_blocking(move || set_windows_autostart(auto_start));
+    }
 
     // Sync updated Deck & Clock/Weather prefs live to connected phones
     {
@@ -3935,10 +3924,10 @@ fn main() {
             let show_item = MenuItem::with_id(app, "show", "Open Solenne", true, None::<&str>)?;
             let studio_item = MenuItem::with_id(app, "face_studio", "Face Studio", true, None::<&str>)?;
             let pair_item = MenuItem::with_id(app, "pair", "Pair Device", true, None::<&str>)?;
-            let prof_music = CheckMenuItem::with_id(app, "prof_music", "General", true, loaded_settings.active_profile == "General", None::<&str>)?;
+            let prof_general = CheckMenuItem::with_id(app, "prof_general", "General", true, loaded_settings.active_profile == "General", None::<&str>)?;
             let prof_study = CheckMenuItem::with_id(app, "prof_study", "Study", true, loaded_settings.active_profile == "Study", None::<&str>)?;
             let prof_gaming = CheckMenuItem::with_id(app, "prof_gaming", "Gaming", true, loaded_settings.active_profile == "Gaming", None::<&str>)?;
-            let profile_submenu = Submenu::with_items(app, "Switch Profile", true, &[&prof_music, &prof_study, &prof_gaming])?;
+            let profile_submenu = Submenu::with_items(app, "Switch Profile", true, &[&prof_general, &prof_study, &prof_gaming])?;
             let pause_item = MenuItem::with_id(app, "pause", "Pause Sharing", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Solenne", true, None::<&str>)?;
@@ -3950,7 +3939,7 @@ fn main() {
             let tray_handles = Arc::new(TrayHandles {
                 status_item,
                 pause_item,
-                prof_music,
+                prof_general,
                 prof_study,
                 prof_gaming,
             });
@@ -4036,7 +4025,7 @@ fn main() {
                         });
                         let _ = spawn_or_show_main_window(app, &set_tray);
                     }
-                    "prof_music" | "prof_study" | "prof_gaming" => {
+                    "prof_general" | "prof_study" | "prof_gaming" => {
                         let next_prof = match event.id.as_ref() {
                             "prof_study" => "Study",
                             "prof_gaming" => "Gaming",

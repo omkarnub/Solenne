@@ -1962,9 +1962,9 @@ function isSafeImageDataUrl(url) {
         latestAssetName = "";
         latestVersionStr = "";
         if (updateStatusText) {
-          updateStatusText.textContent = `You're up to date (v${info?.current_version || "1.0.0"}).`;
+          updateStatusText.textContent = `You're up to date (v${info?.current_version || "2.0.0"}).`;
         }
-        if (notifyToast) showAppToast(`Up to date · v${info?.current_version || "1.0.0"}`);
+        if (notifyToast) showAppToast(`Up to date · v${info?.current_version || "2.0.0"}`);
         btnInstallUpdate?.classList.add("hidden");
         btnOpenRelease?.classList.add("hidden");
         updateNotesBox?.classList.add("hidden");

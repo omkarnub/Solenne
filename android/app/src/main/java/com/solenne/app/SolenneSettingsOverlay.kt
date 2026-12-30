@@ -4616,7 +4616,7 @@ private fun ConnectionSettingsTab(
                 if (settings.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val appVersionDiag = runCatching {
                     context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.0"
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.0.0"
                 val summary = buildString {
                     appendLine("Solenne Diagnostics")
                     appendLine("App Version: $appVersionDiag")
@@ -4668,7 +4668,7 @@ private fun AboutAndSupportTab(
         val appVersion = remember(context) {
             runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.0"
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "2.0.0"
         }
         SettingsActionRow(
             title = "Suggest a Feature",

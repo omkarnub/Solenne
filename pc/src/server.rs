@@ -1393,14 +1393,14 @@ mod tests {
     fn rate_limiter_enforces_burst_and_cooldowns() {
         let mut rl = RateLimiter::new();
         let mut allowed = 0;
-        for _ in 0..50 {
+        for _ in 0..150 {
             if rl.allow_command() {
                 allowed += 1;
             }
         }
         assert!(
-            (30..=32).contains(&allowed),
-            "expected burst ~30, got {allowed}"
+            (120..=125).contains(&allowed),
+            "expected burst ~120, got {allowed}"
         );
         assert!(!rl.allow_command());
         assert!(rl.allow_top_processes());
