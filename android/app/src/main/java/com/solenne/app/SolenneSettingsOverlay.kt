@@ -5270,6 +5270,33 @@ private fun LookAndLayoutsTab(
         ) { v ->
             onCommit(settings.copy(highResArtEnabled = v))
         }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "Online Lyrics",
+            subtitle = "Send track details to lyrics services",
+            checked = settings.onlineLyricsEnabled,
+            info = "When off, Solenne does not query online lyrics providers. Applies from the next track.",
+        ) { v ->
+            onCommit(settings.copy(onlineLyricsEnabled = v))
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "Music Video Lookup",
+            subtitle = "Search YouTube for official videos",
+            checked = settings.mvLookupEnabled,
+            info = "When off, Solenne does not search for new music videos. Applies from the next track.",
+        ) { v ->
+            onCommit(settings.copy(mvLookupEnabled = v))
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "SponsorBlock",
+            subtitle = "Skip non-music parts of videos",
+            checked = settings.sponsorBlockEnabled,
+            info = "When off, Solenne does not contact SponsorBlock. Applies from the next track.",
+        ) { v ->
+            onCommit(settings.copy(sponsorBlockEnabled = v))
+        }
     }
 
     SettingsSectionHeader("Backdrop & display")

@@ -133,6 +133,10 @@ data class MatchedMusicVideo(
 // ── 1. Fast Parallel 3-Tier Music Video Matcher + Strict Anti-Lyric Gate ─────
 
 object SolenneMusicVideoMatcher {
+    // Privacy switches, mirrored from settings.
+    @Volatile var lookupEnabled: Boolean = true
+    @Volatile var sponsorEnabled: Boolean = true
+
     private const val MUSIC_VIDEO_FILTER = "EgWKAQIQAWoMEA4QChADEAQQCRAF"
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -212,6 +216,7 @@ object SolenneMusicVideoMatcher {
 
         val cacheKey = "${cleanArtist.lowercase(Locale.US)}|${cleanTitle.lowercase(Locale.US)}"
         videoCache[cacheKey]?.let { if (it.isNotEmpty()) return it }
+        if (!lookupEnabled) return emptyList()
 
         val results = withContext(Dispatchers.IO) {
             coroutineScope {
@@ -258,6 +263,7 @@ object SolenneMusicVideoMatcher {
     suspend fun fetchSponsorSkipSegments(videoId: String): List<SponsorSkipSegment> {
         if (!videoId.matches(Regex("^[\\w-]{11}$"))) return emptyList()
         sponsorSegmentsCache[videoId]?.let { return it }
+        if (!sponsorEnabled) return emptyList()
 
         val segments = withContext(Dispatchers.IO) {
             runCatching {

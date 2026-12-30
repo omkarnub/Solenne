@@ -307,7 +307,14 @@ class MainActivity : ComponentActivity() {
                                 liveSettings.hwVolumeKeysEnabled,
                                 liveSettings.softVolumeFadeEnabled,
                                 liveSettings.connectionMode,
+                                liveSettings.onlineLyricsEnabled,
+                                liveSettings.sponsorBlockEnabled,
+                                liveSettings.mvLookupEnabled,
                             ) {
+                                client.onlineLyricsEnabled = liveSettings.onlineLyricsEnabled
+                                client.sponsorBlockEnabled = liveSettings.sponsorBlockEnabled
+                                SolenneMusicVideoMatcher.sponsorEnabled = liveSettings.sponsorBlockEnabled
+                                SolenneMusicVideoMatcher.lookupEnabled = liveSettings.mvLookupEnabled
                                 client.highResEnabled = liveSettings.highResArtEnabled
                                 client.animatedArtEnabled = liveSettings.animatedArtEnabled
                                 client.softVolumeFadeEnabled = liveSettings.softVolumeFadeEnabled
