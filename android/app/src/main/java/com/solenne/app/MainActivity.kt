@@ -93,12 +93,21 @@ class MainActivity : ComponentActivity() {
     private var hwVolumeEnabled: Boolean = true
     private var userBrightness: Float? = null
     private var isIdleDimmedState: Boolean = false
+    private var dismissedToSleep: Boolean = false
     private val externalDockLaunchNonce = mutableIntStateOf(0)
     private val externalDockLaunchReason = mutableStateOf("")
 
     private fun applyLockScreenWake(enabled: Boolean) {
         setShowWhenLocked(enabled)
         setTurnScreenOn(enabled)
+        @Suppress("DEPRECATION")
+        val legacyFlags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+            WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        if (enabled) {
+            window.addFlags(legacyFlags)
+        } else {
+            window.clearFlags(legacyFlags)
+        }
     }
 
     fun releaseLockScreenWake() {
@@ -126,6 +135,7 @@ class MainActivity : ComponentActivity() {
     }
 
     fun sleepAndDismissDock() {
+        dismissedToSleep = true
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val lp = window.attributes
         lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -450,6 +460,8 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_START_DOCK, false)) {
+            dismissedToSleep = false
+            SolenneAutoStartService.cancelWakeNotification(this)
             applyLockScreenWake(true)
             applySmoothWindowFade()
             externalDockLaunchReason.value = intent.getStringExtra(EXTRA_START_REASON).orEmpty()
@@ -459,12 +471,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        dismissedToSleep = false
+        SolenneAutoStartService.cancelWakeNotification(this)
         SolenneAppLifecycle.isForeground = true
     }
 
     override fun onPause() {
         SolenneAppLifecycle.isForeground = false
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (dismissedToSleep && !isFinishing) {
+            // Finish dismissed activity so the next lock-screen Auto-Start creates a fresh Activity with showWhenLocked=true
+            finish()
+        }
     }
 
     override fun onDestroy() {

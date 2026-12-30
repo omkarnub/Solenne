@@ -1,5 +1,6 @@
 package com.solenne.app
 
+import android.app.ActivityOptions
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -147,9 +148,12 @@ class SolenneAutoStartService : Service() {
                 serviceScope.launch {
                     // Let SystemUI finish USB/charging/ADB handshake before touching Activity/WindowManager
                     delay(900L)
-                    if (SolenneAppLifecycle.isForeground || SolenneAppLifecycle.isInDockMode) return@launch
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    val screenInteractive = pm?.isInteractive != false
+                    if (SolenneAppLifecycle.isForeground && screenInteractive) return@launch
                     val s = runCatching { SettingsStore(applicationContext).flow.first() }.getOrNull() ?: return@launch
-                    if (s.autoStartOnCharge && !SolenneAppLifecycle.isForeground && !SolenneAppLifecycle.isInDockMode) {
+                    val stillVisible = SolenneAppLifecycle.isForeground && (pm?.isInteractive != false)
+                    if (s.autoStartOnCharge && !stillVisible) {
                         launchDockMode("charge")
                     }
                 }
@@ -161,7 +165,8 @@ class SolenneAutoStartService : Service() {
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                // System broadcast ACTION_POWER_CONNECTED needs RECEIVER_EXPORTED on Android 13-15 / OEM ROMs
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 registerReceiver(receiver, filter)
@@ -269,15 +274,30 @@ class SolenneAutoStartService : Service() {
                 if (expectedFp.isBlank()) continue
 
                 val checkUsb = s.connectionMode != "wireless"
-                val reachable = (checkUsb && probePcHost("127.0.0.1", expectedFp)) ||
-                    (host.isNotBlank() && host != "127.0.0.1" && probePcHost(host, expectedFp))
-                if (reachable && !pcWasReachable) {
-                    pcWasReachable = true
-                    savePcWasReachable(true)
-                    launchDockMode("pc_connect")
-                } else if (!reachable && pcWasReachable) {
-                    pcWasReachable = false
-                    savePcWasReachable(false)
+                val probeWakeLock = if (pm != null && !pm.isInteractive) {
+                    runCatching {
+                        pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "solenne:pc_probe").apply {
+                            acquire(4_000L)
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                try {
+                    val reachable = (checkUsb && probePcHost("127.0.0.1", expectedFp)) ||
+                        (host.isNotBlank() && host != "127.0.0.1" && probePcHost(host, expectedFp))
+                    if (reachable && !pcWasReachable) {
+                        pcWasReachable = true
+                        savePcWasReachable(true)
+                        launchDockMode("pc_connect")
+                    } else if (!reachable && pcWasReachable) {
+                        pcWasReachable = false
+                        savePcWasReachable(false)
+                    }
+                } finally {
+                    runCatching {
+                        if (probeWakeLock?.isHeld == true) probeWakeLock.release()
+                    }
                 }
             }
         }
@@ -313,28 +333,27 @@ class SolenneAutoStartService : Service() {
 
     private fun launchDockMode(reason: String) {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        runCatching {
-            // Wake display when sleeping so Full-Screen Intent & showWhenLocked display cleanly over lock screen
-            if (pm != null && !pm.isInteractive) {
-                @Suppress("DEPRECATION")
-                val wl = pm.newWakeLock(
-                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                    "solenne:dock_wake",
-                )
-                wl.acquire(4_000L)
-            }
-        }
         val launchIntent = Intent(applicationContext, MainActivity::class.java).apply {
             putExtra(EXTRA_START_DOCK, true)
             putExtra(EXTRA_START_REASON, reason)
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
             )
         }
+        val balOptions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                )
+                .toBundle()
+        } else {
+            null
+        }
 
-        // High-priority Full-Screen Intent notification wakes & launches MainActivity over lock screen on Android 12-15 / XOS
+        // Post Full-Screen Intent FIRST while screen is still off/locked; waking display beforehand causes Android to demote FSI to a banner
         runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val fsiChannel = NotificationChannel(
@@ -349,29 +368,50 @@ class SolenneAutoStartService : Service() {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             nm.createNotificationChannel(fsiChannel)
+            nm.cancel(FSI_NOTIF_ID)
 
             val fullScreenPi = PendingIntent.getActivity(
                 applicationContext,
                 FSI_REQ_CODE,
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                balOptions,
             )
+            val fsiText = if (reason == "charge") {
+                "Charger connected — launching Dock Mode"
+            } else {
+                "Connected to your Windows PC"
+            }
             val fsiNotif = Notification.Builder(this, FSI_CHANNEL_ID)
                 .setContentTitle("Solenne Dock")
-                .setContentText("Connected to your Windows PC")
+                .setContentText(fsiText)
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setFullScreenIntent(fullScreenPi, true)
                 .setAutoCancel(true)
-                .setTimeoutAfter(4_000L)
+                .setTimeoutAfter(5_000L)
                 .build()
             nm.notify(FSI_NOTIF_ID, fsiNotif)
         }
 
-        // Direct activity launch as well when unlocked or permitted
+        // Wake screen after FSI dispatch and also invoke direct startActivity (succeeds when Overlay/BAL permission is granted)
         runCatching {
-            startActivity(launchIntent)
+            if (pm != null && !pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "solenne:dock_wake",
+                )
+                wl.acquire(4_000L)
+            }
+        }
+        runCatching {
+            if (balOptions != null) {
+                startActivity(launchIntent, balOptions)
+            } else {
+                startActivity(launchIntent)
+            }
         }
     }
 
@@ -384,6 +424,13 @@ class SolenneAutoStartService : Service() {
         private const val PREFS_NAME = "solenne_autostart_prefs"
         private const val KEY_PC_WAS_REACHABLE = "pc_was_reachable"
         private const val ACTION_DOZE_PROBE = "com.solenne.app.DOZE_PROBE_TICK"
+
+        fun cancelWakeNotification(context: Context) {
+            runCatching {
+                val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(FSI_NOTIF_ID)
+            }
+        }
 
         fun sync(context: Context, enabled: Boolean) {
             val appCtx = context.applicationContext

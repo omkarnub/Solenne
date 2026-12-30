@@ -6021,13 +6021,51 @@ private fun StandByAndPcTab(
         val pm = setupCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
         pm?.isIgnoringBatteryOptimizations(setupCtx.packageName) == true
     }.getOrDefault(false)
+    fun readNotificationsAllowed(): Boolean = runCatching {
+        val nm = setupCtx.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+        val channelOk = nm?.areNotificationsEnabled() != false
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            channelOk && androidx.core.content.ContextCompat.checkSelfPermission(
+                setupCtx,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            channelOk
+        }
+    }.getOrDefault(false)
+    fun readFullScreenIntentAllowed(): Boolean = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = setupCtx.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            nm?.canUseFullScreenIntent() == true
+        } else {
+            true
+        }
+    }.getOrDefault(false)
     val canOverlay = remember { mutableStateOf(Settings.canDrawOverlays(setupCtx)) }
     val batteryUnrestricted = remember { mutableStateOf(readBatteryUnrestricted()) }
+    val canNotify = remember { mutableStateOf(readNotificationsAllowed()) }
+    val canFullScreen = remember { mutableStateOf(readFullScreenIntentAllowed()) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        canNotify.value = readNotificationsAllowed()
+        if (!granted && !canNotify.value) {
+            runCatching {
+                val intent = android.content.Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, setupCtx.packageName)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                setupCtx.startActivity(intent)
+            }
+        }
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 canOverlay.value = Settings.canDrawOverlays(setupCtx)
                 batteryUnrestricted.value = readBatteryUnrestricted()
+                canNotify.value = readNotificationsAllowed()
+                canFullScreen.value = readFullScreenIntentAllowed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -6077,6 +6115,44 @@ private fun StandByAndPcTab(
                     addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 setupCtx.startActivity(intent)
+            }
+        }
+        SettingsHairline()
+        SettingsToggleItem(
+            title = "Lock-Screen Notifications",
+            subtitle = if (canNotify.value) "Allowed — full-screen wake notifications can fire" else "Tap to allow notifications required for screen-off Auto-Start",
+            checked = canNotify.value,
+            info = "Android 13+ requires notification permission so Solenne can dispatch its silent full-screen wake trigger when your screen is off or locked.",
+        ) { _ ->
+            if (!canNotify.value && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                runCatching {
+                    val intent = android.content.Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, setupCtx.packageName)
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    setupCtx.startActivity(intent)
+                }
+            }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            SettingsHairline()
+            SettingsToggleItem(
+                title = "Lock-Screen Wake (Full-Screen)",
+                subtitle = if (canFullScreen.value) "Allowed — Dock can open over your lock screen" else "Tap to allow full-screen wake over the lock screen",
+                checked = canFullScreen.value,
+                info = "Android 14+ disables full-screen lock-screen launch by default. Allow this permission so Solenne can wake your screen automatically.",
+            ) { _ ->
+                runCatching {
+                    val intent = android.content.Intent(
+                        Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                        android.net.Uri.parse("package:${setupCtx.packageName}"),
+                    ).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    setupCtx.startActivity(intent)
+                }
             }
         }
         SettingsHairline()
@@ -7792,6 +7868,8 @@ private val SOLENNE_SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry("Auto-Start on Charge", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "charger plug launch dock standby"),
     SettingsSearchEntry("Auto-Start on PC Connect", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "windows pc boot wake launch dock"),
     SettingsSearchEntry("Background Wake Permission", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "overlay permission display over apps"),
+    SettingsSearchEntry("Lock-Screen Notifications", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "notification permission screen off wake auto start"),
+    SettingsSearchEntry("Lock-Screen Wake (Full-Screen)", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "full screen intent lock screen wake android 14"),
     SettingsSearchEntry("Unrestricted Battery", "Faces & StandBy · Auto-start", HomeSettingsPage.STANDBY, "battery optimization saver background kill overnight"),
     SettingsSearchEntry("Keep Screen On", "Faces & StandBy · Screen & power", HomeSettingsPage.STANDBY, "awake sleep timeout charging always"),
     SettingsSearchEntry("AMOLED Burn-In Protection", "Faces & StandBy · Screen & power", HomeSettingsPage.STANDBY, "oled pixel shift screen protection"),
