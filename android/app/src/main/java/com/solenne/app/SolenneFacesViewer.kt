@@ -238,6 +238,14 @@ fun SolenneFacesPage(
                 }
             }
 
+            // Arriving on this page counts as activity; a stale timestamp dimmed it immediately.
+            LaunchedEffect(isActivePage) {
+                if (isActivePage) {
+                    lastTouchMs = System.currentTimeMillis()
+                    nowMs = lastTouchMs
+                }
+            }
+
             val wakeOverride = nowMs < tapWakeUntilMs
             val lockedTrigger = settings.dockDimOnPcLock && ui.isConnected && ui.pcLocked && !wakeOverride
             val phoneIdleSec = ((nowMs - lastTouchMs).coerceAtLeast(0L) / 1000L).toInt()
@@ -302,8 +310,13 @@ fun SolenneFacesPage(
             // Standalone live Open-Meteo fallback so weather widgets work even when PC isn't connected
             var standaloneWeather by remember { mutableStateOf<SyncedWeatherInfo?>(null) }
             LaunchedEffect(isActivePage, ui.syncedWeather?.hasWeather) {
-                if (!isActivePage || ui.syncedWeather?.hasWeather == true || standaloneWeather != null) return@LaunchedEffect
-                standaloneWeather = withContext(Dispatchers.IO) { fetchStandaloneOpenMeteoWeather() }
+                if (!isActivePage || ui.syncedWeather?.hasWeather == true) return@LaunchedEffect
+                while (true) {
+                    val fresh = withContext(Dispatchers.IO) { fetchStandaloneOpenMeteoWeather() }
+                    if (fresh != null) standaloneWeather = fresh
+                    // Refresh every 30 min so an all-day dock doesn't show old weather; retry sooner on failure.
+                    delay(if (fresh != null) 30L * 60_000L else 60_000L)
+                }
             }
             val effectiveUi = remember(ui, standaloneWeather) {
                 if (ui.syncedWeather?.hasWeather == true || standaloneWeather == null) ui
@@ -1305,6 +1318,8 @@ private object SolenneFacesWebViewPool {
                     error: WebResourceError?,
                 ) {
                     if (request?.isForMainFrame == true) {
+                        // Forget the failed page so returning to this face retries instead of staying blank.
+                        lastLoadedKey = ""
                         onLoadError?.invoke()
                     }
                 }
