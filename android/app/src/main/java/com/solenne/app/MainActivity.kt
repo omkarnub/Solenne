@@ -551,7 +551,15 @@ private fun SolennePcDisconnectedFrame(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(veilColor),
+                    .background(veilColor)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                ev.changes.forEach { it.consume() }
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Column(

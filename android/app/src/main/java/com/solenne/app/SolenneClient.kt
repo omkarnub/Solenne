@@ -2130,20 +2130,51 @@ class SolenneClient(
                     }
                     if (durationUpdated) {
                         fetchSponsorBlockForTrack(track)
+                        if (localLyricsTrackId != track.id) {
+                            fetchLyricsForTrack(track)
+                        }
                     }
                 }
             }
             "playback" -> {
-                val pb = PlaybackInfo(
-                    state = obj.optString("state", "stopped"),
-                    positionMs = obj.optLong("position_ms", 0L),
-                    rate = obj.optDouble("rate", 0.0),
-                    updatedAtMs = obj.optLong("updated_at_ms", System.currentTimeMillis()),
-                    shuffle = obj.optBoolean("shuffle", false),
-                    repeat = obj.optString("repeat", "none"),
-                    receivedAtElapsedMs = SystemClock.elapsedRealtime(),
-                )
-                _state.update { it.copy(playback = pb) }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val nextState = obj.optString("state", "stopped")
+                val nextPosMs = obj.optLong("position_ms", 0L).coerceAtLeast(0L)
+                val nextRate = obj.optDouble("rate", 0.0)
+                val nextUpdatedAt = obj.optLong("updated_at_ms", System.currentTimeMillis())
+                val nextShuffle = obj.optBoolean("shuffle", false)
+                val nextRepeat = obj.optString("repeat", "none")
+
+                _state.update { cur ->
+                    val prev = cur.playback
+                    // Avoid micro-jitter on periodic 5s SMTC heartbeats when local clock is already within 250ms
+                    val keepSmoothAnchor = nextState == "playing" &&
+                        prev.state == "playing" &&
+                        kotlin.math.abs(nextRate - prev.rate) < 0.01 &&
+                        prev.receivedAtElapsedMs > 0L && run {
+                            val effRate = if (prev.rate > 0.0) prev.rate else 1.0
+                            val localEst = prev.positionMs + ((nowElapsed - prev.receivedAtElapsedMs).coerceAtLeast(0L) * effRate).toLong()
+                            kotlin.math.abs(nextPosMs - localEst) < 250L
+                        }
+                    val pb = if (keepSmoothAnchor) {
+                        prev.copy(
+                            updatedAtMs = nextUpdatedAt,
+                            shuffle = nextShuffle,
+                            repeat = nextRepeat,
+                        )
+                    } else {
+                        PlaybackInfo(
+                            state = nextState,
+                            positionMs = nextPosMs,
+                            rate = nextRate,
+                            updatedAtMs = nextUpdatedAt,
+                            shuffle = nextShuffle,
+                            repeat = nextRepeat,
+                            receivedAtElapsedMs = nowElapsed,
+                        )
+                    }
+                    cur.copy(playback = pb)
+                }
             }
             "volume" -> {
                 val master = obj.optInt("master", 50).coerceIn(0, 100)
@@ -3106,6 +3137,11 @@ class SolenneClient(
     private fun fetchSponsorBlockForTrack(track: TrackInfo) {
         sponsorBlockJob?.cancel()
         if (!sponsorBlockEnabled) return
+        val src = track.source.lowercase(Locale.ROOT)
+        // Only apply YouTube SponsorBlock off-topic adjustments to browser/YouTube sessions, never pure audio apps
+        val isPureAudioApp = src.contains("spotify") || src.contains("applemusic") || src.contains("tidal") ||
+            src.contains("musicbee") || src.contains("foobar") || src.contains("vlc") || src.contains("aimp")
+        if (isPureAudioApp) return
         sponsorBlockJob = scope.launch {
             val segments = sponsorBlockProvider.fetchOfftopicSegments(track)
             if (segments.isEmpty()) return@launch

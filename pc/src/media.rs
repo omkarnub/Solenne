@@ -574,10 +574,15 @@ fn build_playback_msg(session: &MediaSession) -> Option<(ServerMessage, bool, bo
     // send "paused" so the seekbar holds steady without flashing "Nothing playing".
     let state = if is_playing { "playing" } else { "paused" }.to_string();
 
-    let rate = info
+    let raw_rate = info
         .PlaybackRate()
         .and_then(|r| r.Value())
         .unwrap_or(1.0);
+    let rate = if raw_rate.is_finite() && raw_rate > 0.0 {
+        raw_rate.clamp(0.25, 4.0)
+    } else {
+        1.0
+    };
 
     let now = now_ms();
     let position_ms = if let Ok(tl) = session.GetTimelineProperties() {
@@ -594,13 +599,20 @@ fn build_playback_msg(session: &MediaSession) -> Option<(ServerMessage, bool, bo
             if let Ok(dt) = tl.LastUpdatedTime() {
                 // Windows FILETIME (100ns ticks since 1601-01-01) -> Unix ms
                 const FILETIME_EPOCH_DIFF_MS: i64 = 11_644_473_600_000;
+                const MIN_VALID_UNIX_MS: i64 = 1_577_836_800_000; // 2020-01-01
                 let updated_unix_ms = (dt.UniversalTime / 10_000) - FILETIME_EPOCH_DIFF_MS;
-                if updated_unix_ms > 0 && now > updated_unix_ms {
-                    let delta_ms = (now - updated_unix_ms) as f64;
-                    let eff_rate = if rate > 0.0 { rate } else { 1.0 };
-                    extrapolated = raw_pos.saturating_add((delta_ms * eff_rate).round() as u64);
-                    if end_ms > 0 && extrapolated > end_ms {
-                        extrapolated = end_ms;
+                let max_delta_ms = if end_ms > raw_pos {
+                    ((end_ms - raw_pos) as i64).saturating_add(5_000)
+                } else {
+                    3_600_000
+                };
+                if updated_unix_ms >= MIN_VALID_UNIX_MS && now > updated_unix_ms {
+                    let delta_ms = now - updated_unix_ms;
+                    if delta_ms <= max_delta_ms {
+                        extrapolated = raw_pos.saturating_add(((delta_ms as f64) * rate).round() as u64);
+                        if end_ms > 0 && extrapolated > end_ms {
+                            extrapolated = end_ms;
+                        }
                     }
                 }
             }
@@ -857,6 +869,7 @@ pub async fn run_media_loop(
     let mut is_playing = false;
     let mut stopped_sent = true;
     let mut closing_since: Option<Instant> = None;
+    let mut last_pb_sync: Option<(u64, f64, Instant)> = None;
 
     if let Some(session) = pick_best_session(&manager, &filter_cfg.read().map(|g| g.clone()).unwrap_or_default()) {
         let _ = publish_session_state(
@@ -923,12 +936,32 @@ pub async fn run_media_loop(
                         if let Some((pb, playing, is_closed)) = build_playback_msg(&cur.session) {
                             if is_closed {
                                 is_playing = false;
+                                last_pb_sync = None;
                                 closing_since.get_or_insert_with(Instant::now);
                             } else if !playing {
                                 is_playing = false;
+                                last_pb_sync = None;
                                 let mut st = shared_state.write().await;
                                 st.playback = Some(pb.clone());
                                 let _ = out_tx.try_send(pb);
+                            } else if let ServerMessage::Playback { position_ms, rate, .. } = &pb {
+                                // Resync Android if SMTC position drifted >= 600ms (seek/buffer) or every 5s
+                                let should_resync = match last_pb_sync {
+                                    None => true,
+                                    Some((prev_pos, prev_rate, prev_at)) => {
+                                        let elapsed_ms = prev_at.elapsed().as_millis() as f64;
+                                        let eff_r = if prev_rate > 0.0 { prev_rate } else { 1.0 };
+                                        let expected = prev_pos.saturating_add((elapsed_ms * eff_r).round() as u64);
+                                        let drift = (*position_ms).abs_diff(expected);
+                                        drift >= 600 || prev_at.elapsed() >= Duration::from_secs(5)
+                                    }
+                                };
+                                if should_resync {
+                                    last_pb_sync = Some((*position_ms, *rate, Instant::now()));
+                                    let mut st = shared_state.write().await;
+                                    st.playback = Some(pb.clone());
+                                    let _ = out_tx.try_send(pb);
+                                }
                             }
                         }
                     }
