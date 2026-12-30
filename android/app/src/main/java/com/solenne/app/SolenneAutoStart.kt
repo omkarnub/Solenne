@@ -254,15 +254,9 @@ class SolenneAutoStartService : Service() {
                     return@launch
                 }
                 if (!s.autoStartOnPcConnect) continue
-                if (SolenneAppLifecycle.isForeground) {
-                    // User is actively using Solenne; don't re-trigger while PC stays online
-                    if (!pcWasReachable) {
-                        pcWasReachable = true
-                        savePcWasReachable(true)
-                    }
-                    continue
-                }
-                if (SolenneAppLifecycle.pendingPcReconnectWake) {
+                // Keep probing while Solenne is open (without launching) so the saved state matches
+                // the real PC. Assuming "online" here swallowed the wake when the PC booted later.
+                if (!SolenneAppLifecycle.isForeground && SolenneAppLifecycle.pendingPcReconnectWake) {
                     // PC explicitly shut down or disconnected — treat as offline so even a fast PC restart wakes Dock
                     pcWasReachable = false
                     savePcWasReachable(false)
@@ -289,7 +283,7 @@ class SolenneAutoStartService : Service() {
                     if (reachable && !pcWasReachable) {
                         pcWasReachable = true
                         savePcWasReachable(true)
-                        launchDockMode("pc_connect")
+                        if (!SolenneAppLifecycle.isForeground) launchDockMode("pc_connect")
                     } else if (!reachable && pcWasReachable) {
                         pcWasReachable = false
                         savePcWasReachable(false)
