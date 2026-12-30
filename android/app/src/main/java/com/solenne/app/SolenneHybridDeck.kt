@@ -2304,7 +2304,7 @@ private fun DeckModalOverlay(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        enabled = false,
+                        enabled = true,
                     ) {}
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),

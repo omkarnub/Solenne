@@ -332,7 +332,7 @@ class SettingsStore(private val context: Context) {
             lyricsFontMode = (p[Keys.LYRICS_FONT_MODE] ?: "random").let { if (it in listOf("single", "random", "custom")) it else "random" },
             lyricsCustomFont = p[Keys.LYRICS_CUSTOM_FONT]?.takeIf { it.isNotBlank() } ?: "poppins",
             lyricsCustomFontName = p[Keys.LYRICS_CUSTOM_FONT_NAME] ?: "",
-            lyricsColorMode = "dynamic",
+            lyricsColorMode = (p[Keys.LYRICS_COLOR_MODE] ?: "dynamic").let { if (it in listOf("dynamic", "static")) it else "dynamic" },
             lyricsSingleColorHex = p[Keys.LYRICS_SINGLE_COLOR] ?: 0xFFFFFFFFL,
             lyricsCustomColorHex = p[Keys.LYRICS_CUSTOM_COLOR] ?: 0xFF5EEAD4L,
 
@@ -458,7 +458,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.LYRICS_FONT_MODE] = s.lyricsFontMode
             p[Keys.LYRICS_CUSTOM_FONT] = s.lyricsCustomFont
             p[Keys.LYRICS_CUSTOM_FONT_NAME] = s.lyricsCustomFontName
-            p[Keys.LYRICS_COLOR_MODE] = "dynamic"
+            p[Keys.LYRICS_COLOR_MODE] = s.lyricsColorMode
             p[Keys.LYRICS_SINGLE_COLOR] = s.lyricsSingleColorHex
             p[Keys.LYRICS_CUSTOM_COLOR] = s.lyricsCustomColorHex
 

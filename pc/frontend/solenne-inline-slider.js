@@ -53,11 +53,28 @@
       labelText = "Tint";
       compact = true;
       const pct = document.getElementById("glassTintPct");
-      if (pct) externalReadout = pct;
+      if (pct) {
+        externalReadout = pct;
+        pct.classList.add("sol-islider-absorbed");
+      }
       const wrap = input.closest(".tint-slider-wrap");
       if (wrap) {
         wrap.querySelectorAll(".tint-end").forEach((el) => el.classList.add("sol-islider-absorbed"));
       }
+    }
+
+    // PC Phone Dock .pd-slider-wrap rows
+    const pdWrap = input.closest(".pd-slider-wrap");
+    if (pdWrap) {
+      compact = true;
+      const valEl = pdWrap.querySelector(".pd-slider-val");
+      if (valEl) {
+        externalReadout = valEl;
+        valEl.classList.add("sol-islider-absorbed");
+      }
+      const pdRow = pdWrap.closest(".pd-row");
+      const titleEl = pdRow?.querySelector(".row-title");
+      if (titleEl && !labelText) labelText = titleEl.textContent.trim();
     }
 
     // PC Dynamic Per-App Audio Mixer rows

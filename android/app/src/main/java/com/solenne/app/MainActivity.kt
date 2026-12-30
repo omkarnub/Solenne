@@ -589,12 +589,8 @@ private fun SolennePcDisconnectedFrame(
                     .fillMaxSize()
                     .background(veilColor)
                     .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                ev.changes.forEach { it.consume() }
-                            }
-                        }
+                        // Consume taps so underlying controls stay disabled while horizontal pager swipes still work
+                        detectTapGestures { }
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -626,7 +622,7 @@ private fun SolennePcDisconnectedFrame(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .height(36.dp)
+                                .height(44.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .border(1.dp, outlineColor, RoundedCornerShape(10.dp))
                                 .clickable(
@@ -1423,11 +1419,10 @@ fun SolennePagedWorkspace(
                     onEditModeChanged = { isFacesEditing = it },
                 )
                 SolennePage.DECK -> {
-                    val deckIsLight = !rememberHomePalette(settings.homeThemeMode).isDark
                     SolennePcDisconnectedFrame(
                         isConnected = ui.isConnected,
                         isConnecting = ui.isConnecting,
-                        isLightTheme = deckIsLight,
+                        isLightTheme = false,
                         onReconnect = { client.reconnectNow() },
                     ) {
                         MonochromeDeckPage(
@@ -1456,11 +1451,10 @@ fun SolennePagedWorkspace(
                     }
                 }
                 SolennePage.STATS -> {
-                    val statsIsLight = !rememberHomePalette(settings.homeThemeMode).isDark
                     SolennePcDisconnectedFrame(
                         isConnected = ui.isConnected,
                         isConnecting = ui.isConnecting,
-                        isLightTheme = statsIsLight,
+                        isLightTheme = false,
                         onReconnect = { client.reconnectNow() },
                     ) {
                         PcStatsPage(
@@ -1486,11 +1480,10 @@ fun SolennePagedWorkspace(
                     onOpenSettings = { showQuickSettings = true },
                 )
                 SolennePage.NUMPAD -> {
-                    val numpadIsLight = !rememberHomePalette(settings.homeThemeMode).isDark
                     SolennePcDisconnectedFrame(
                         isConnected = ui.isConnected,
                         isConnecting = ui.isConnecting,
-                        isLightTheme = numpadIsLight,
+                        isLightTheme = false,
                         onReconnect = { client.reconnectNow() },
                     ) {
                         QuickNumpadPage(
@@ -1777,9 +1770,11 @@ fun SolennePagedWorkspace(
             }
         }
 
-        // Tappable bottom-center reconnect / cert-mismatch pill in Dock Mode (only when paired; avoids top clock/date overlap)
+        // Tappable bottom-center reconnect / cert-mismatch pill in Dock Mode (only when paired; avoids duplicating center scrim)
+        val curDockPage = enabledPages.getOrNull(pagerState.currentPage)
+        val pageHasDisconnectedScrim = curDockPage == SolennePage.DECK || curDockPage == SolennePage.STATS || curDockPage == SolennePage.NUMPAD
         AnimatedVisibility(
-            visible = inDockMode && ui.isPaired && !ui.isConnected && !showQuickSettings,
+            visible = inDockMode && ui.isPaired && !ui.isConnected && !showQuickSettings && (ui.certMismatch || !pageHasDisconnectedScrim),
             enter = fadeIn(tween(220, easing = AppleFluidEasing)),
             exit = fadeOut(tween(180, easing = AppleFluidEasing)),
             modifier = Modifier
@@ -2289,7 +2284,7 @@ fun MusicScreen(
         onChromeVisibilityChanged(!isPosterMode)
     }
 
-    // Smart Idle Auto-Dim (strictly PC Lock / PC Idle driven; never dims while music is playing)
+    // Smart Idle Auto-Dim local visual state (window brightness is owned solely by SolennePagedWorkspace)
     LaunchedEffect(
         isPlaying,
         showSettings,
@@ -2302,23 +2297,17 @@ fun MusicScreen(
     ) {
         if (!settings.dockModeEnabled || showSettings) {
             isIdleDimmed = false
-            onSetIdleDimmed(false)
             return@LaunchedEffect
         }
         if (settings.dockDimOnPcLock && ui.isConnected && ui.pcLocked) {
             isIdleDimmed = true
-            onSetIdleDimmed(true)
             return@LaunchedEffect
         }
-        val pcIdle = !isPlaying &&
+        isIdleDimmed = !isPlaying &&
             settings.dockIdleTimeoutSec > 0 &&
             ui.isConnected &&
             ui.pcIdleSec >= settings.dockIdleTimeoutSec
-        isIdleDimmed = pcIdle
-        onSetIdleDimmed(pcIdle)
     }
-
-    DisposableEffect(Unit) { onDispose { onSetIdleDimmed(false) } }
 
     // Gentle Pixel Shift in Poster Mode (every 45s when AMOLED protection is on)
     var shiftStep by remember { mutableIntStateOf(0) }

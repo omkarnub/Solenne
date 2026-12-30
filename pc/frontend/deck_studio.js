@@ -392,6 +392,7 @@
 
   let acConfig = { enabled: false, debounce_ms: 400, fullscreen_gaming: true, custom_rules: [] };
   let acLoaded = false;
+  let isDraggingTile = false;
 
   function syncAutoContextProfileOptions() {
     const sel = $("acRuleProfile");
@@ -426,9 +427,11 @@
     listEl.innerHTML = rules
       .map(
         (r, idx) => `
-      <div class="ac-rule-item" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04);margin-bottom:6px;">
-        <span class="mono-num" style="font-size:12px;">${escapeHtml(r.process_contains || "")}</span>
-        <span class="row-sub" style="flex:1;text-align:right;">→ ${escapeHtml(r.profile_name || "")}</span>
+      <div class="ac-rule-row">
+        <div class="ac-rule-meta">
+          <span class="ac-rule-tag">${escapeHtml(r.process_contains || "")}</span>
+          <span class="row-sub">→ ${escapeHtml(r.profile_name || "")}</span>
+        </div>
         <button type="button" class="ghost-btn sm" data-ac-del="${idx}" title="Remove rule">×</button>
       </div>`
       )
@@ -1038,6 +1041,7 @@
       const onMove = (ev) => {
         if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
           dragging = true;
+          isDraggingTile = true;
           ghost.innerHTML = `<span>${escapeHtml(spec.name)}</span>`;
           ghost.classList.remove("hidden", "removing");
         }
@@ -1053,6 +1057,7 @@
       };
 
       const cleanupLibDrag = () => {
+        isDraggingTile = false;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
@@ -1110,6 +1115,7 @@
       const onMove = (ev) => {
         if (!dragging && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 6) {
           dragging = true;
+          isDraggingTile = true;
           closePopover();
           el.classList.add("dragging-source");
           ghost.classList.remove("hidden");
@@ -1137,6 +1143,7 @@
       };
 
       const cleanupTileDrag = () => {
+        isDraggingTile = false;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onCancel);
@@ -1185,6 +1192,7 @@
     const page = getActivePage();
     const layer = $("dsTilesLayer");
     if (!page || !layer) return;
+    isDraggingTile = true;
     closePopover();
 
     const [origCS, origRS] = parseSize(btn.size);
@@ -1219,6 +1227,7 @@
     };
 
     const cleanupResize = () => {
+      isDraggingTile = false;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -1913,7 +1922,7 @@
       // Only re-render when the Deck view is visible and not mid-drag
       const deckView = document.getElementById("view-deck");
       const isHidden = !deckView || deckView.classList.contains("hidden") || deckView.offsetParent === null;
-      if (!isHidden && !dragCtx) {
+      if (!isHidden && !isDraggingTile) {
         renderGrid();
       }
     }

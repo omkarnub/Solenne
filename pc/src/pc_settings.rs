@@ -348,6 +348,8 @@ pub struct PhoneDockSettings {
     pub oled_burn_in_protection: bool,
     #[serde(default)]
     pub auto_switch_to_music_on_play: bool,
+    #[serde(default)]
+    pub auto_enter_music_on_play: bool,
 
     // Dock Behavior & Controls (Devices Tab)
     #[serde(default = "default_home_theme_mode")]
@@ -434,6 +436,7 @@ impl Default for PhoneDockSettings {
             night_clock_mode_enabled: true,
             oled_burn_in_protection: true,
             auto_switch_to_music_on_play: false,
+            auto_enter_music_on_play: false,
             home_theme_mode: default_home_theme_mode(),
             default_dock_screen: default_dock_screen(),
             keep_screen_on_mode: default_keep_screen_on(),
@@ -581,7 +584,7 @@ fn default_auto() -> String { "auto".to_string() }
 fn default_theme_mode() -> String { "blurred_glass".to_string() }
 fn default_accent_color() -> String { "cream".to_string() }
 fn default_glass_tint() -> u8 { 35 }
-fn default_profile() -> String { "Music".to_string() }
+fn default_profile() -> String { "General".to_string() }
 fn default_adb_path() -> String { "adb".to_string() }
 fn default_action_none() -> String { "none".to_string() }
 pub fn default_hotkey_open() -> String { "Ctrl+Alt+S".to_string() }

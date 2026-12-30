@@ -8,7 +8,7 @@
   <Identity
     Name="OmkarSingh.SolenneDeck"
     Publisher="CN=01595108-EC30-449C-8C58-2CAD3C47D82E"
-    Version="1.0.0.0"
+    Version="2.0.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>

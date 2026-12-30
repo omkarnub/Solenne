@@ -251,12 +251,14 @@ class LyricsProvider(
                 if (durationSec > 0) sb.append("&duration=").append(durationSec)
                 sb.append("&source=apple,lyricsplus,musixmatch,spotify,musixmatch-word")
 
-                val body = httpGet(
+                val (body, isHttpNotFound) = httpGetWithStatus(
                     sb.toString(),
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 )
                 if (body == null) {
-                    deadHostUntilMs[host] = System.currentTimeMillis() + 5L * 60_000L
+                    if (!isHttpNotFound) {
+                        deadHostUntilMs[host] = System.currentTimeMillis() + 5L * 60_000L
+                    }
                     ch.send(false to null)
                 } else {
                     val parsed = parseLyricsPlusJson(body)
@@ -1090,9 +1092,14 @@ class LyricsProvider(
 
     private fun httpGet(
         url: String,
-        userAgent: String = "Solenne/1.0.0",
-    ): String? {
-        if (!SolenneSecurityUtils.isSafeHttpsUrl(url, allowedLyricsHosts)) return null
+        userAgent: String = "Solenne/2.0.0",
+    ): String? = httpGetWithStatus(url, userAgent).first
+
+    private fun httpGetWithStatus(
+        url: String,
+        userAgent: String = "Solenne/2.0.0",
+    ): Pair<String?, Boolean> {
+        if (!SolenneSecurityUtils.isSafeHttpsUrl(url, allowedLyricsHosts)) return null to false
         return runCatching {
             val req = Request.Builder()
                 .url(url)
@@ -1100,11 +1107,13 @@ class LyricsProvider(
                 .header("Accept", "application/json")
                 .build()
             SolenneSecurityUtils.executeWithSafeRedirects(http, req, allowedLyricsHosts, maxRedirects = 3)?.use { resp ->
-                if (resp.isSuccessful) {
-                    SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES)
-                } else null
-            }
-        }.getOrNull()
+                when {
+                    resp.isSuccessful -> SolenneSecurityUtils.readBoundedString(resp, SolenneSecurityUtils.MAX_JSON_BYTES) to false
+                    resp.code == 404 -> null to true
+                    else -> null to false
+                }
+            } ?: (null to false)
+        }.getOrDefault(null to false)
     }
 
     private val allowedLyricsHosts = setOf(

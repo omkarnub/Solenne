@@ -283,10 +283,14 @@ function isSafeImageDataUrl(url) {
   function applyGlassTintDom(tint) {
     const t = Math.max(0, Math.min(100, Number(tint ?? 35)));
     // Balanced smoked Windows 11 glass: crisp readability over both bright and dark wallpapers
-    const shellAlpha = (0.14 + (t / 100) * 0.34).toFixed(3);
-    const sideAlpha = (0.22 + (t / 100) * 0.30).toFixed(3);
+    const shellAlpha = (0.10 + (t / 100) * 0.38).toFixed(3);
+    const sideAlpha = (0.18 + (t / 100) * 0.34).toFixed(3);
+    const cardAlpha = (0.28 + (t / 100) * 0.44).toFixed(3);
+    const recAlpha = (0.22 + (t / 100) * 0.36).toFixed(3);
     document.documentElement.style.setProperty("--glass-alpha", shellAlpha);
     document.documentElement.style.setProperty("--glass-sidebar-alpha", sideAlpha);
+    document.documentElement.style.setProperty("--glass-card-alpha", cardAlpha);
+    document.documentElement.style.setProperty("--glass-recessed-alpha", recAlpha);
     if (!isDraggingTint && glassTintSlider) {
       glassTintSlider.value = String(t);
     }
@@ -1010,6 +1014,7 @@ function isSafeImageDataUrl(url) {
     setChk("pdAutoStartPc", pd.auto_start_on_pc_connect ?? false);
     setChk("pdAutoStartCharge", pd.auto_start_on_charge ?? false);
     setChk("pdAutoSwitchMusic", pd.auto_switch_to_music_on_play ?? false);
+    setChk("pdAutoEnterMusic", pd.auto_enter_music_on_play ?? false);
     setChk("pdHaptics", pd.haptics_enabled ?? true);
     setChk("pdArtworkGestures", pd.artwork_gestures_enabled ?? true);
     setChk("pdEdgeVolume", pd.edge_volume_gesture_enabled ?? true);
@@ -1579,6 +1584,7 @@ function isSafeImageDataUrl(url) {
   bindPdToggle("pdAutoStartPc", "auto_start_on_pc_connect");
   bindPdToggle("pdAutoStartCharge", "auto_start_on_charge");
   bindPdToggle("pdAutoSwitchMusic", "auto_switch_to_music_on_play");
+  bindPdToggle("pdAutoEnterMusic", "auto_enter_music_on_play");
   bindPdToggle("pdHaptics", "haptics_enabled");
   bindPdToggle("pdArtworkGestures", "artwork_gestures_enabled");
   bindPdToggle("pdEdgeVolume", "edge_volume_gesture_enabled");

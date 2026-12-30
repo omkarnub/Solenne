@@ -867,6 +867,8 @@ class SolenneClient(
         }
     }
 
+    @Volatile private var unpairInProgress: Boolean = false
+
     fun selectFace(faceId: String) {
         _state.update { it.copy(selectedFaceId = faceId) }
         // The Clock Faces screen reads the selection from prefs, so it must be written here.
@@ -874,11 +876,14 @@ class SolenneClient(
     }
 
     fun deleteFace(faceId: String) {
+        var nextSelId = ""
         _state.update { st ->
             val next = st.facesDeck.filterNot { it.id == faceId }
             val nextSel = if (st.selectedFaceId == faceId) next.firstOrNull()?.id.orEmpty() else st.selectedFaceId
+            nextSelId = nextSel
             st.copy(facesDeck = next, selectedFaceId = nextSel)
         }
+        facesPrefs.edit().putString("selected_face_id", nextSelId).apply()
         // Persist, otherwise the deleted face comes back on next launch.
         scope.launch(Dispatchers.IO) {
             val arr = JSONArray()
@@ -893,8 +898,19 @@ class SolenneClient(
         scope.launch(Dispatchers.IO) {
             val bundled = loadBundledFacesDeck()
             val bundledIds = bundled.map { it.id }.toHashSet()
-            val existingCustom = _state.value.facesDeck.filterNot { it.id in bundledIds }
-            val merged = bundled + existingCustom
+            var merged: List<FaceDeckItem> = bundled
+            var nextSelId = ""
+            _state.update { st ->
+                val existingCustom = st.facesDeck.filterNot { it.id in bundledIds }
+                merged = bundled + existingCustom
+                val keepSel = merged.any { it.id == st.selectedFaceId }
+                nextSelId = if (keepSel) st.selectedFaceId else merged.firstOrNull()?.id.orEmpty()
+                st.copy(
+                    facesDeck = merged,
+                    selectedFaceId = nextSelId,
+                )
+            }
+            facesPrefs.edit().putString("selected_face_id", nextSelId).apply()
             val arr = JSONArray()
             for (item in merged) {
                 if (item.presetJson.isNotBlank()) {
@@ -905,13 +921,6 @@ class SolenneClient(
                 saveCachedFacesDeck(arr.toString())
             } else {
                 runCatching { facesDeckCacheFile().delete() }
-            }
-            _state.update { st ->
-                val keepSel = merged.any { it.id == st.selectedFaceId }
-                st.copy(
-                    facesDeck = merged,
-                    selectedFaceId = if (keepSel) st.selectedFaceId else merged.firstOrNull()?.id.orEmpty(),
-                )
             }
         }
         sendCommand("restore_starter_faces")
@@ -980,59 +989,72 @@ class SolenneClient(
         }
     }
 
-    fun unpair() {
+    fun unpair(fromRemote: Boolean = false, reason: String? = null) {
+        if (stopped || unpairInProgress) return
+        unpairInProgress = true
         scope.launch {
-            manualDisconnect = false
-            cancelActiveFade(restoreTarget = true)
-            clearPendingAssetChunks()
-            val oldWs: WebSocket?
-            val wasAuthed: Boolean
-            val lastHost: String
-            synchronized(connLock) {
-                reconnectJob?.cancel()
-                pingJob?.cancel()
-                thumbJob?.cancel()
-                artworkJob?.cancel()
-                animatedJob?.cancel()
-                lyricsJob?.cancel()
-                sponsorBlockJob?.cancel()
-                wasAuthed = activeAttempt?.authed?.get() == true
-                activeAttempt?.onAuthResult?.complete(false)
-                activeAttempt = null
-                connSeqGen.incrementAndGet().also { activeConnSeq = it }
-                handshakeJob?.cancel()
-                handshakeJob = null
-                upgradeHandshakeJob?.cancel()
-                upgradeHandshakeJob = null
-                upgradeAttempt = null
-                upgradeWs?.close(1000, "unpair")
-                upgradeWs = null
-                oldWs = ws
-                ws = null
-                setConnecting(false)
-                lastHost = _state.value.discoveredHost.ifBlank { currentPairing?.host.orEmpty() }
-                currentPairing = null
-            }
-            artworkProvider.cancelInFlight()
-            sponsorBlockProvider.cancelInFlight()
-            if (oldWs != null) {
-                if (wasAuthed) {
-                    runCatching {
-                        oldWs.send(JSONObject().put("type", "command").put("id", "unpair_self").toString())
-                    }
+            try {
+                manualDisconnect = false
+                cancelActiveFade(restoreTarget = true)
+                clearPendingAssetChunks()
+                val oldWs: WebSocket?
+                val oldUpgradeWs: WebSocket?
+                val wasAuthed: Boolean
+                val lastHost: String
+                synchronized(connLock) {
+                    reconnectJob?.cancel()
+                    pingJob?.cancel()
+                    thumbJob?.cancel()
+                    artworkJob?.cancel()
+                    animatedJob?.cancel()
+                    lyricsJob?.cancel()
+                    sponsorBlockJob?.cancel()
+                    wasAuthed = activeAttempt?.authed?.get() == true
+                    activeAttempt?.onAuthResult?.complete(false)
+                    activeAttempt = null
+                    connSeqGen.incrementAndGet().also { activeConnSeq = it }
+                    handshakeJob?.cancel()
+                    handshakeJob = null
+                    upgradeHandshakeJob?.cancel()
+                    upgradeHandshakeJob = null
+                    upgradeAttempt = null
+                    oldUpgradeWs = upgradeWs
+                    upgradeWs = null
+                    oldWs = ws
+                    ws = null
+                    lastHost = _state.value.discoveredHost.ifBlank { currentPairing?.host.orEmpty() }
+                    currentPairing = null
                 }
-                oldWs.close(1000, "unpair")
-            }
-            store.clear()
-            _state.value = SolenneUiState(
-                isPaired = false,
-                statusText = "Scanning Wi-Fi for PC...",
-                discoveredHost = lastHost,
-            )
-            if (!stopped) {
-                stopMdnsDiscovery()
-                startMdnsDiscovery()
-                startLanScan()
+                setConnecting(false)
+                oldUpgradeWs?.close(1000, "unpair")
+                artworkProvider.cancelInFlight()
+                sponsorBlockProvider.cancelInFlight()
+                if (oldWs != null) {
+                    if (wasAuthed && !fromRemote) {
+                        runCatching {
+                            oldWs.send(JSONObject().put("type", "command").put("id", "unpair_self").toString())
+                        }
+                    }
+                    oldWs.close(1000, "unpair")
+                }
+                store.clear()
+                _state.update { prev ->
+                    SolenneUiState(
+                        isPaired = false,
+                        statusText = "Scanning Wi-Fi for PC...",
+                        errorText = if (fromRemote) reason else null,
+                        discoveredHost = lastHost,
+                        facesDeck = prev.facesDeck,
+                        selectedFaceId = prev.selectedFaceId,
+                    )
+                }
+                if (!stopped && appInForeground) {
+                    stopMdnsDiscovery()
+                    startMdnsDiscovery()
+                    startLanScan()
+                }
+            } finally {
+                unpairInProgress = false
             }
         }
     }
@@ -1968,7 +1990,7 @@ class SolenneClient(
                     )
                 }
                 if (code == "unauthorized" && attempt.pairCode == null && attempt.pairSecret == null) {
-                    unpair()
+                    unpair(fromRemote = true, reason = msg)
                 }
             }
             else -> {

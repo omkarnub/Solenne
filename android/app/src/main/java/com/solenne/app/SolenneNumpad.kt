@@ -365,8 +365,9 @@ private fun NumpadKeycap(
     val currentOnClick by rememberUpdatedState(onClick)
     var didRepeat by remember { mutableStateOf(false) }
     LaunchedEffect(pressed, repeatOnHold) {
-        if (pressed && repeatOnHold) {
-            didRepeat = false
+        if (!pressed) return@LaunchedEffect
+        didRepeat = false
+        if (repeatOnHold) {
             delay(380L)
             while (true) {
                 didRepeat = true

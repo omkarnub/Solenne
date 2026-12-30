@@ -1,5 +1,5 @@
 # Solenne Deck — Microsoft Store MSIX Builder (OmkarSingh.SolenneDeck / 9NN7L4MWN5ZV)
-# Output: pc\target\SolenneDeck_1.0.0.0_x64.msix (unsigned — Microsoft Store signs automatically on upload)
+# Output: pc\target\SolenneDeck_2.0.0.0_x64.msix (unsigned — Microsoft Store signs automatically on upload)
 $ErrorActionPreference = "Stop"
 
 $PcDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -9,10 +9,10 @@ $FacesCoreFonts = Join-Path $RootDir "faces-core\fonts"
 $BundleDir = Join-Path $PcDir "bundle-resources"
 $FsOutDir = Join-Path $BundleDir "face-studio"
 $StageDir = Join-Path $PcDir "target\msix-stage"
-$OutMsix = Join-Path $PcDir "target\SolenneDeck_1.0.0.0_x64.msix"
+$OutMsix = Join-Path $PcDir "target\SolenneDeck_2.0.0.0_x64.msix"
 
-# Stop running processes so Windows doesn't hit os error 32 file locks
-Get-Process solenne*, adb -ErrorAction SilentlyContinue | Stop-Process -Force
+# Stop running Solenne processes so Windows doesn't hit os error 32 file locks
+Get-Process solenne-pc, solenne-face-studio -ErrorAction SilentlyContinue | Stop-Process -Force
 
 Write-Host "[1/4] Building standalone Face Studio (--release)..." -ForegroundColor Cyan
 Push-Location $FaceStudioDir

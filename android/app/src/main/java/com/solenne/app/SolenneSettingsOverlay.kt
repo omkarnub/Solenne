@@ -136,7 +136,7 @@ internal val ClaudeDarkPalette = SolenneHomePalette(
     outline = Color(0xFF565656),
     textPrimary = Color(0xFFFAF9F5),
     textSecondary = Color(0xFFB0B0AC),
-    textMuted = Color(0xFF8E8E8A),
+    textMuted = Color(0xFF9D9D98),
     primaryCtaBg = Color(0xFFFAF9F5),
     primaryCtaText = Color(0xFF262626),
     accent = Color(0xFFFAF9F5),
@@ -159,12 +159,12 @@ internal val ClaudeLightPalette = SolenneHomePalette(
     outline = Color(0xFFCBBFA9),      // Warm taupe outline
     textPrimary = Color(0xFF231F1B),  // Deep warm espresso-charcoal ink
     textSecondary = Color(0xFF665F56),
-    textMuted = Color(0xFF8E8579),
+    textMuted = Color(0xFF6B6359),
     primaryCtaBg = Color(0xFF231F1B),
     primaryCtaText = Color(0xFFFAF6EE),
     accent = Color(0xFF231F1B),
     statusGreen = Color(0xFF248A3D),
-    statusAmber = Color(0xFFC97A00),
+    statusAmber = Color(0xFF9E5E00),
     statusGrey = Color(0xFF8E8579),
     destructive = Color(0xFFD93025),
     rowPressed = Color(0x0A231F1B),
@@ -5304,9 +5304,9 @@ private fun LookAndLayoutsTab(
         SettingsSliderItem(
             label = "Background Dim",
             valueLabel = "${(settings.bgDimAlpha * 100).toInt()}%",
-            fraction = ((settings.bgDimAlpha - 0.08f) / (0.65f - 0.08f)).coerceIn(0f, 1f),
+            fraction = ((settings.bgDimAlpha - 0.35f) / (0.92f - 0.35f)).coerceIn(0f, 1f),
             info = "Adjusts how dark the scrim over the blurred album backdrop is. Higher values increase text and lyrics contrast.",
-            onChange = { f -> onPreview(settings.copy(bgDimAlpha = (0.08f + f * (0.65f - 0.08f)).coerceIn(0.08f, 0.65f))) },
+            onChange = { f -> onPreview(settings.copy(bgDimAlpha = (0.35f + f * (0.92f - 0.35f)).coerceIn(0.35f, 0.92f))) },
             onFinish = { onCommit(settings) },
         )
         SettingsHairline()
@@ -7729,6 +7729,7 @@ private fun SettingsToggleItem(
         }
         ClaudeToggleSwitch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = { next ->
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCheckedChange(next)
@@ -7881,6 +7882,9 @@ private val SOLENNE_SETTINGS_SEARCH_INDEX = listOf(
     SettingsSearchEntry("Art Size & Corner Radius", "Music & artwork · Artwork", HomeSettingsPage.LOOK, "album art size corners radius"),
     SettingsSearchEntry("Animated Covers & High-Res Art", "Music & artwork · Artwork", HomeSettingsPage.LOOK, "motion apple music hd artwork"),
     SettingsSearchEntry("Background Dim & Accent Tint", "Music & artwork · Backdrop & display", HomeSettingsPage.LOOK, "scrim blur glow color tint"),
+    SettingsSearchEntry("Online Lyrics", "Music & artwork · Privacy", HomeSettingsPage.LOOK, "privacy network fetch lrclib lyricsplus online"),
+    SettingsSearchEntry("Music Video Lookup", "Music & artwork · Privacy", HomeSettingsPage.LOOK, "privacy youtube mv video lookup online"),
+    SettingsSearchEntry("SponsorBlock", "Music & artwork · Privacy", HomeSettingsPage.LOOK, "privacy skip intro outro sponsor segment"),
     SettingsSearchEntry("Show Remaining Time", "Music & artwork · Backdrop & display", HomeSettingsPage.LOOK, "countdown time left duration progress"),
     SettingsSearchEntry("Live Waveform & Lite Visuals", "Music & artwork · Backdrop & display", HomeSettingsPage.LOOK, "visualizer equalizer battery shader"),
     SettingsSearchEntry("Theme (Dark / Light / System)", "Themes · Appearance", HomeSettingsPage.THEMES, "dark light creamy white appearance system"),

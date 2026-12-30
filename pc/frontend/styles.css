@@ -35,7 +35,7 @@
 
   --text-primary: #F2F0EC;
   --text-secondary: #A8A5A0;
-  --text-muted: #75736F;
+  --text-muted: #9A9792;
 
   --btn-primary-bg: #F2F0EC;
   --btn-primary-ink: #1F1F1F;
@@ -65,7 +65,7 @@
 
   --text-primary: #231F1B;
   --text-secondary: #6B655E;
-  --text-muted: #8E877D;
+  --text-muted: #6F685F;
 
   --btn-primary-bg: #231F1B;
   --btn-primary-ink: #FAF6EE;
@@ -87,11 +87,13 @@
   /* Smooth-inspired Windows 11 smoked frosted glass with specular rim lighting */
   --glass-alpha: 0.26;
   --glass-sidebar-alpha: 0.32;
+  --glass-card-alpha: 0.44;
+  --glass-recessed-alpha: 0.34;
   --shell-bg: rgba(16, 18, 22, var(--glass-alpha));
   --sidebar-bg: rgba(12, 14, 18, var(--glass-sidebar-alpha));
-  --surface: rgba(24, 26, 32, 0.56);
+  --surface: rgba(24, 26, 32, var(--glass-card-alpha));
   --surface-hover: rgba(255, 255, 255, 0.10);
-  --surface-recessed: rgba(10, 12, 16, 0.42);
+  --surface-recessed: rgba(10, 12, 16, var(--glass-recessed-alpha));
   --border: rgba(255, 255, 255, 0.13);
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-focus: rgba(255, 255, 255, 0.42);
@@ -448,11 +450,16 @@ body {
   padding: 18px 22px 22px;
 }
 
-.main-pane::-webkit-scrollbar {
+::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 
-.main-pane::-webkit-scrollbar-thumb {
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 4px;
 }
@@ -1494,8 +1501,13 @@ body {
 }
 
 .preview-glass {
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05));
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0.06));
   border-color: rgba(255, 255, 255, 0.28);
+}
+
+[data-theme="creamy_white"] .preview-glass {
+  background: linear-gradient(135deg, rgba(42, 48, 60, 0.26), rgba(90, 98, 114, 0.12));
+  border-color: rgba(42, 48, 60, 0.24);
 }
 
 .tp-bar {
@@ -1995,7 +2007,7 @@ body {
 
 .ac-add-row {
   display: grid;
-  grid-template-columns: 1.2fr 1.2fr 0.9fr auto;
+  grid-template-columns: 1.4fr 1fr auto;
   gap: 8px;
   align-items: center;
 }
@@ -3651,7 +3663,15 @@ body {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+.sol-islider:focus-visible,
+#scrubTrack:focus-visible,
+.ds-rec-box:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.switch input:focus-visible + .switch-track {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
 }

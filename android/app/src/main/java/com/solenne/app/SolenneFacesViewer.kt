@@ -119,7 +119,6 @@ fun SolenneFacesPage(
 ) {
     LaunchedEffect(Unit) {
         onEditModeChanged(false)
-        onSetNightDimmed(false)
     }
 
     val deck = ui.facesDeck
@@ -129,11 +128,13 @@ fun SolenneFacesPage(
     }
     val deckIds = remember(deck) { deck.map { it.id } }
     var currentIndex by remember { mutableIntStateOf(0) }
+    var restoredFromPrefs by remember { mutableStateOf(false) }
     LaunchedEffect(deckIds) {
         if (deck.isEmpty()) return@LaunchedEffect
         val savedId = prefs.getString("selected_face_id", null)
         val idx = if (savedId != null) deck.indexOfFirst { it.id == savedId } else -1
         currentIndex = if (idx >= 0) idx else currentIndex.coerceIn(0, deck.lastIndex)
+        restoredFromPrefs = true
     }
     // Follow a face picked in the gallery while this screen is still composed.
     DisposableEffect(prefs, deckIds) {
@@ -149,7 +150,8 @@ fun SolenneFacesPage(
     val safeIndex = if (deck.isEmpty()) 0 else currentIndex.coerceIn(0, deck.lastIndex)
     val currentItem = deck.getOrNull(safeIndex)
 
-    LaunchedEffect(currentItem?.id) {
+    LaunchedEffect(currentItem?.id, restoredFromPrefs) {
+        if (!restoredFromPrefs) return@LaunchedEffect
         val id = currentItem?.id ?: return@LaunchedEffect
         prefs.edit().putString("selected_face_id", id).apply()
     }
@@ -1408,21 +1410,13 @@ internal fun computeSunProgress(sunrise: String, sunset: String, isDay: Boolean)
 }
 
 private fun fetchStandaloneOpenMeteoWeather(): SyncedWeatherInfo? {
+    // Do not hardcode any user's city/coordinates when the PC is disconnected.
+    return null
+}
+
+@Suppress("unused")
+private fun parseOpenMeteoResponse(body: String): SyncedWeatherInfo? {
     return runCatching {
-        val url = java.net.URL(
-            "https://api.open-meteo.com/v1/forecast?latitude=18.5204&longitude=73.8567" +
-                "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,is_day" +
-                "&hourly=temperature_2m,weather_code,is_day" +
-                "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset" +
-                "&timezone=auto&forecast_days=1",
-        )
-        val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
-            connectTimeout = 5000
-            readTimeout = 5000
-            requestMethod = "GET"
-        }
-        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        conn.disconnect()
         val root = JSONObject(body)
         val cur = root.optJSONObject("current") ?: return null
         val tempC = cur.optDouble("temperature_2m", Double.NaN)

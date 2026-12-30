@@ -173,7 +173,12 @@ fun SolenneQrScannerOverlay(
                     providerFuture.get().unbindAll()
                 }
             }
-            runCatching { barcodeScanner.close() }
+            // Close the ML Kit scanner on the analyzer executor so in-flight frames never race close()
+            runCatching {
+                cameraExecutor.execute {
+                    runCatching { barcodeScanner.close() }
+                }
+            }
             runCatching { cameraExecutor.shutdown() }
         }
     }

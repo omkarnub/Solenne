@@ -615,8 +615,7 @@ fn get_apk_download_qr_svg() -> Option<String> {
 fn apply_window_theme(window: &WebviewWindow, theme_mode: &str, glass_tint: u8) {
     match theme_mode {
         "blurred_glass" | "glass" => {
-            // Pure crystal-clear Windows 11 frosted glass at 0% (alpha=1, zero white/color washout),
-            // gently deepening neutral translucency (alpha 1..88) as Glass Clarity slider increases.
+            // Balanced smoked Windows 11 frosted glass (alpha 24..118) as Glass Clarity slider increases.
             let pct = glass_tint.min(100) as u32;
             let alpha = (24 + (pct * 94) / 100) as u8;
             if apply_acrylic(window, Some((16, 18, 22, alpha))).is_err() {
@@ -701,7 +700,7 @@ fn sync_tray_labels(
     } else {
         "Pause Sharing"
     });
-    let _ = tray.prof_music.set_checked(active_profile == "Music");
+    let _ = tray.prof_music.set_checked(active_profile == "General");
     let _ = tray.prof_study.set_checked(active_profile == "Study");
     let _ = tray.prof_gaming.set_checked(active_profile == "Gaming");
 }
@@ -945,7 +944,7 @@ fn emit_state_async(
             let active_prof = settings
                 .read()
                 .map(|g| g.active_profile.clone())
-                .unwrap_or_else(|_| "Music".into());
+                .unwrap_or_else(|_| "General".into());
             sync_tray_labels(&tray, &connected_devices, paused, &active_prof);
             return;
         }
@@ -1327,7 +1326,7 @@ async fn set_active_profile(
 ) -> Result<GuiState, String> {
     let trimmed = profile.trim().to_string();
     let clean = if trimmed.is_empty() {
-        "Music".to_string()
+        "General".to_string()
     } else {
         trimmed
     };
@@ -3936,7 +3935,7 @@ fn main() {
             let show_item = MenuItem::with_id(app, "show", "Open Solenne", true, None::<&str>)?;
             let studio_item = MenuItem::with_id(app, "face_studio", "Face Studio", true, None::<&str>)?;
             let pair_item = MenuItem::with_id(app, "pair", "Pair Device", true, None::<&str>)?;
-            let prof_music = CheckMenuItem::with_id(app, "prof_music", "Music", true, loaded_settings.active_profile == "Music", None::<&str>)?;
+            let prof_music = CheckMenuItem::with_id(app, "prof_music", "General", true, loaded_settings.active_profile == "General", None::<&str>)?;
             let prof_study = CheckMenuItem::with_id(app, "prof_study", "Study", true, loaded_settings.active_profile == "Study", None::<&str>)?;
             let prof_gaming = CheckMenuItem::with_id(app, "prof_gaming", "Gaming", true, loaded_settings.active_profile == "Gaming", None::<&str>)?;
             let profile_submenu = Submenu::with_items(app, "Switch Profile", true, &[&prof_music, &prof_study, &prof_gaming])?;
@@ -4041,7 +4040,7 @@ fn main() {
                         let next_prof = match event.id.as_ref() {
                             "prof_study" => "Study",
                             "prof_gaming" => "Gaming",
-                            _ => "Music",
+                            _ => "General",
                         };
                         let deck_msg = if let Ok(mut g) = set_tray.write() {
                             g.active_profile = next_prof.to_string();
@@ -4505,7 +4504,7 @@ fn main() {
                         let (cur_prof, profiles) = set_ac
                             .read()
                             .map(|g| (g.active_profile.clone(), g.deck_profiles.clone()))
-                            .unwrap_or_else(|_| ("Music".into(), Vec::new()));
+                            .unwrap_or_else(|_| ("General".into(), Vec::new()));
                         if profiles.is_empty() {
                             continue;
                         }
@@ -4866,7 +4865,7 @@ fn main() {
                                         let prof = match cur.on_connect_action.as_str() {
                                             "profile_study" => "Study",
                                             "profile_gaming" => "Gaming",
-                                            _ => "Music",
+                                            _ => "General",
                                         };
                                         if let Ok(mut g) = set_inner.write() {
                                             g.active_profile = prof.into();

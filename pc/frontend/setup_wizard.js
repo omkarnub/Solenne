@@ -496,7 +496,7 @@
     if (usbEl) usbEl.checked = prefUsbAutoBridge;
 
     // Step 2: Highlight active theme card
-    const activeTheme = s.theme_mode || "greyish_black";
+    const activeTheme = s.theme_mode || "blurred_glass";
     overlay.querySelectorAll(".sw-theme-card").forEach((card) => {
       card.classList.toggle("active", card.dataset.swTheme === activeTheme);
     });

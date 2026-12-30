@@ -153,7 +153,7 @@ class SolenneAutoStartService : Service() {
                     if (SolenneAppLifecycle.isForeground && screenInteractive) return@launch
                     val s = runCatching { SettingsStore(applicationContext).flow.first() }.getOrNull() ?: return@launch
                     val stillVisible = SolenneAppLifecycle.isForeground && (pm?.isInteractive != false)
-                    if (s.autoStartOnCharge && !stillVisible) {
+                    if (s.onboardingCompleted && s.autoStartOnCharge && !stillVisible) {
                         launchDockMode("charge")
                     }
                 }
@@ -265,7 +265,13 @@ class SolenneAutoStartService : Service() {
                 val pairing = runCatching { authStore.load() }.getOrNull()
                 val host = pairing?.host.orEmpty()
                 val expectedFp = pairing?.certFp?.lowercase(Locale.ROOT).orEmpty()
-                if (expectedFp.isBlank()) continue
+                if (expectedFp.isBlank()) {
+                    if (pcWasReachable) {
+                        pcWasReachable = false
+                        savePcWasReachable(false)
+                    }
+                    continue
+                }
 
                 val checkUsb = s.connectionMode != "wireless"
                 val probeWakeLock = if (pm != null && !pm.isInteractive) {

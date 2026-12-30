@@ -214,9 +214,9 @@ object SolenneMusicVideoMatcher {
         val cleanArtist = cleanQueryPart(artist)
         if (cleanTitle.isBlank()) return emptyList()
 
+        if (!lookupEnabled) return emptyList()
         val cacheKey = "${cleanArtist.lowercase(Locale.US)}|${cleanTitle.lowercase(Locale.US)}"
         videoCache[cacheKey]?.let { if (it.isNotEmpty()) return it }
-        if (!lookupEnabled) return emptyList()
 
         val results = withContext(Dispatchers.IO) {
             coroutineScope {
@@ -262,8 +262,8 @@ object SolenneMusicVideoMatcher {
 
     suspend fun fetchSponsorSkipSegments(videoId: String): List<SponsorSkipSegment> {
         if (!videoId.matches(Regex("^[\\w-]{11}$"))) return emptyList()
-        sponsorSegmentsCache[videoId]?.let { return it }
         if (!sponsorEnabled) return emptyList()
+        sponsorSegmentsCache[videoId]?.let { return it }
 
         val segments = withContext(Dispatchers.IO) {
             runCatching {
@@ -2990,11 +2990,11 @@ fun LyricFlowTypographyStage(
 ) {
     val isMjTrack = remember(trackArtist, trackTitle) { isMichaelJacksonTrack(trackArtist, trackTitle) }
     val synced = lyrics?.synced.orEmpty()
-    // Quantize livePosMsProvider to 50ms steps via derivedStateOf (cuts MV overlay recompositions 3x!)
-    val quantizedPosMs by remember(livePosMsProvider, livePosMs) {
+    // Quantize livePosMsProvider to ~60Hz (16ms) steps via derivedStateOf without recreating on every tick
+    val quantizedPosMs by remember(livePosMsProvider) {
         derivedStateOf {
             val raw = livePosMsProvider?.invoke() ?: livePosMs
-            (raw / 50L) * 50L
+            (raw / 16L) * 16L
         }
     }
     // Subtle +55ms perceptual lead compensates for visual reaction + display frame latency
