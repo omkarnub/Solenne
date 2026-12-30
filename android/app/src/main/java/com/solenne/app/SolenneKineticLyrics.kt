@@ -277,8 +277,11 @@ object SolenneMusicVideoMatcher {
                     setRequestProperty("User-Agent", BROWSER_UA)
                 }
                 val body = try {
-                    if (conn.responseCode !in 200..299) return@runCatching emptyList()
-                    SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return@runCatching emptyList()
+                    val status = conn.responseCode
+                    // 404 is SponsorBlock's "no segments"; other failures must not be cached.
+                    if (status == 404) return@runCatching emptyList()
+                    if (status !in 200..299) return@runCatching null
+                    SolenneSecurityUtils.readBoundedString(conn, SolenneSecurityUtils.MAX_JSON_BYTES) ?: return@runCatching null
                 } finally {
                     conn.disconnect()
                 }
@@ -306,8 +309,8 @@ object SolenneMusicVideoMatcher {
                     }
                 }
                 merged
-            }.getOrDefault(emptyList())
-        }
+            }.getOrNull()
+        } ?: return emptyList()
 
         sponsorSegmentsCache[videoId] = segments
         return segments

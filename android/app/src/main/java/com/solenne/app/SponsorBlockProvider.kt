@@ -125,7 +125,8 @@ class SponsorBlockProvider {
             }
         }
 
-        synchronized(cache) { cache[cacheKey] = emptyList() }
+        // No videos found at all usually means the search failed (offline), so retry next time.
+        if (tried.isNotEmpty()) synchronized(cache) { cache[cacheKey] = emptyList() }
         emptyList()
     }
 
