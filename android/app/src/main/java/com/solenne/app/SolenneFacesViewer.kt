@@ -630,6 +630,13 @@ private fun DirectBackgroundWebView(
         onDispose {
             SolenneFacesWebViewPool.onLoadError = null
             SolenneFacesWebViewPool.onLoadSuccess = null
+        }
+    }
+
+    // Detach only when this background leaves the screen. Doing it on every loadKey change removed
+    // the WebView on the first face switch, and AndroidView never re-attaches it: clock, no background.
+    DisposableEffect(Unit) {
+        onDispose {
             // Pause and detach without destroying Chromium/WebGL so swiping back to Clock Faces is instant (0ms)
             webViewRef?.let { wv ->
                 wv.onPause()
