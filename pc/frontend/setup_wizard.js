@@ -784,9 +784,5 @@
         window.SolenneSetupWizard.open("mode", { walkthrough: false }),
       );
     }
-    const replayBtn = document.getElementById("btnReplayOnboarding");
-    if (replayBtn) {
-      replayBtn.addEventListener("click", () => window.SolenneSetupWizard.openFull());
-    }
   });
 })();

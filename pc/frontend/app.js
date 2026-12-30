@@ -42,11 +42,6 @@ function isSafeImageDataUrl(url) {
   const btnMaximize = document.getElementById("btnMaximize");
   const btnClose = document.getElementById("btnClose");
 
-  // Resource Graph refs
-  const resCpuVal = document.getElementById("resCpuVal");
-  const resRamVal = document.getElementById("resRamVal");
-  const resourceCanvas = document.getElementById("resourceCanvas");
-
   // Home refs
   const btnCopyIp = document.getElementById("btnCopyIp");
   const pcAddress = document.getElementById("pcAddress");
@@ -93,7 +88,6 @@ function isSafeImageDataUrl(url) {
   const homeSleepVal = document.getElementById("homeSleepVal");
 
   // Devices refs
-  const devicesPcAddr = document.getElementById("devicesPcAddr");
   const pairedCountPill = document.getElementById("pairedCountPill");
   const pairedEmpty = document.getElementById("pairedEmpty");
   const pairedList = document.getElementById("pairedList");
@@ -152,29 +146,14 @@ function isSafeImageDataUrl(url) {
   // Settings & Diagnostics refs
   const toggleAutostart = document.getElementById("toggleAutostart");
   const toggleCloseToTray = document.getElementById("toggleCloseToTray");
-  const settingsPortPill = document.getElementById("settingsPortPill");
-  const inputAdbPath = document.getElementById("inputAdbPath");
-  const btnSaveAdb = document.getElementById("btnSaveAdb");
-  const btnTestAdb = document.getElementById("btnTestAdb");
-  const settingsAdbStatus = document.getElementById("settingsAdbStatus");
   const firewallStatusText = document.getElementById("firewallStatusText");
   const btnAllowFirewall = document.getElementById("btnAllowFirewall");
   const btnCheckFirewall = document.getElementById("btnCheckFirewall");
   const backupFeedback = document.getElementById("backupFeedback");
-  const btnExportSettings = document.getElementById("btnExportSettings");
-  const btnToggleImport = document.getElementById("btnToggleImport");
   const btnResetSettings = document.getElementById("btnResetSettings");
-  const importBox = document.getElementById("importBox");
-  const importTextarea = document.getElementById("importTextarea");
-  const btnApplyImport = document.getElementById("btnApplyImport");
-  const btnCancelImport = document.getElementById("btnCancelImport");
 
   // Logs refs
-  const btnOpenDataFolder = document.getElementById("btnOpenDataFolder");
-  const btnCopyLogs = document.getElementById("btnCopyLogs");
-  const btnClearLogs = document.getElementById("btnClearLogs");
   const logFilterButtons = document.querySelectorAll("[data-log-filter]");
-  const logsList = document.getElementById("logsList");
 
   let currentState = null;
   let isDraggingScrub = false;
@@ -519,48 +498,7 @@ function isSafeImageDataUrl(url) {
     }
   }
 
-  function renderLogsList(logs) {
-    if (!logsList) return;
-    logsList.innerHTML = "";
-    const filtered = (logs || []).filter((e) => {
-      if (activeLogFilter === "all") return true;
-      return (e.level || "info").toLowerCase() === activeLogFilter;
-    });
-
-    if (filtered.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-note";
-      empty.textContent =
-        activeLogFilter === "all"
-          ? "No recent log entries."
-          : `No ${activeLogFilter} log entries.`;
-      logsList.appendChild(empty);
-      return;
-    }
-
-    for (const entry of [...filtered].reverse()) {
-      const row = document.createElement("div");
-      row.className = "log-row";
-      const dt = new Date(entry.ts_ms || Date.now());
-      const tEl = document.createElement("span");
-      tEl.className = "log-time";
-      tEl.textContent = dt.toTimeString().slice(0, 8);
-
-      const lvl = (entry.level || "info").toLowerCase();
-      const lEl = document.createElement("span");
-      lEl.className = `log-level lvl-${lvl}`;
-      lEl.textContent = lvl.toUpperCase();
-
-      const mEl = document.createElement("span");
-      mEl.className = "log-msg";
-      mEl.textContent = entry.message || "";
-
-      row.appendChild(tEl);
-      row.appendChild(lEl);
-      row.appendChild(mEl);
-      logsList.appendChild(row);
-    }
-  }
+  function renderLogsList(_logs) {}
 
   let modalHideTimer = null;
   let toastHideTimer = null;
@@ -751,8 +689,6 @@ function isSafeImageDataUrl(url) {
 
     const addrStr = `${state.pc_ip}:${state.ws_port}`;
     if (pcAddress && pcAddress.textContent !== "Copied") pcAddress.textContent = addrStr;
-    if (devicesPcAddr) devicesPcAddr.textContent = addrStr;
-    if (settingsPortPill) settingsPortPill.textContent = `TLS :${state.ws_port}`;
 
     homeConnBadge?.classList.toggle("online", isOnline);
     const pairedDevices = Array.isArray(state.paired_devices) ? state.paired_devices : [];
@@ -986,7 +922,6 @@ function isSafeImageDataUrl(url) {
     // 7. USB & Dock Automations
     const usbStatus = state.usb_status || "Idle";
     if (usbStatusPill) usbStatusPill.textContent = usbStatus;
-    if (settingsAdbStatus) settingsAdbStatus.textContent = usbStatus;
     if (toggleUsbBridge) toggleUsbBridge.checked = Boolean(s.usb_auto_bridge);
     if (selectOnConnect) selectOnConnect.value = s.on_connect_action || "none";
     if (selectOnDisconnect) selectOnDisconnect.value = s.on_disconnect_action || "none";
@@ -1237,9 +1172,6 @@ function isSafeImageDataUrl(url) {
     // 9. Settings, Firewall, Server Errors & Hotkey Warnings
     if (toggleAutostart) toggleAutostart.checked = Boolean(s.auto_start);
     if (toggleCloseToTray) toggleCloseToTray.checked = s.close_to_tray !== false;
-    if (inputAdbPath && document.activeElement !== inputAdbPath) {
-      inputAdbPath.value = s.adb_path || "adb";
-    }
     const fwText = state.firewall_status || "Not checked yet";
     if (firewallStatusText) {
       firewallStatusText.textContent = fwText;
@@ -1522,12 +1454,10 @@ function isSafeImageDataUrl(url) {
   async function runUsbBridge() {
     if (!invoke) return;
     if (usbStatusPill) usbStatusPill.textContent = "Bridging...";
-    if (settingsAdbStatus) settingsAdbStatus.textContent = "Bridging...";
     const next = await invoke("bridge_usb_now");
     renderState(next);
   }
   btnBridgeUsb?.addEventListener("click", runUsbBridge);
-  btnTestAdb?.addEventListener("click", runUsbBridge);
   toggleUsbBridge?.addEventListener("change", () =>
     saveSettingsPatch({ usb_auto_bridge: toggleUsbBridge.checked }),
   );
@@ -1712,9 +1642,6 @@ function isSafeImageDataUrl(url) {
   toggleCloseToTray?.addEventListener("change", () =>
     saveSettingsPatch({ close_to_tray: toggleCloseToTray.checked }),
   );
-  btnSaveAdb?.addEventListener("click", () =>
-    saveSettingsPatch({ adb_path: inputAdbPath?.value.trim() || "adb" }),
-  );
   btnCheckFirewall?.addEventListener("click", async () => {
     if (!invoke) return;
     if (firewallStatusText) firewallStatusText.textContent = "Checking Windows Firewall...";
@@ -1734,45 +1661,6 @@ function isSafeImageDataUrl(url) {
       if (next) renderState(next);
     } finally {
       btnAllowFirewall.disabled = false;
-    }
-  });
-  btnExportSettings?.addEventListener("click", async () => {
-    if (!invoke) return;
-    try {
-      const jsonStr = await invoke("export_settings_json");
-      await navigator.clipboard.writeText(jsonStr);
-      showBackupFeedback("Copied JSON");
-    } catch (err) {
-      showBackupFeedback("Export failed");
-      console.error(err);
-    }
-  });
-  btnToggleImport?.addEventListener("click", () => {
-    if (!importBox) return;
-    importBox.classList.toggle("hidden");
-    if (!importBox.classList.contains("hidden")) importTextarea?.focus();
-  });
-  btnCancelImport?.addEventListener("click", () => {
-    importBox?.classList.add("hidden");
-    if (importTextarea) importTextarea.value = "";
-  });
-  btnApplyImport?.addEventListener("click", async () => {
-    if (!invoke || !importTextarea) return;
-    const rawJson = importTextarea.value.trim();
-    if (!rawJson) return;
-    if (rawJson.length > 512 * 1024) {
-      showBackupFeedback("JSON too large (max 512 KB)");
-      return;
-    }
-    try {
-      const next = await invoke("import_settings_json", { rawJson });
-      renderState(next);
-      importBox?.classList.add("hidden");
-      importTextarea.value = "";
-      showBackupFeedback("Imported");
-    } catch (err) {
-      showBackupFeedback("Invalid JSON");
-      console.error(err);
     }
   });
   btnResetSettings?.addEventListener("click", () => {
@@ -1795,27 +1683,6 @@ function isSafeImageDataUrl(url) {
       logFilterButtons.forEach((b) => b.classList.toggle("active", b === btn));
       renderLogsList(currentState?.logs || []);
     });
-  });
-  btnOpenDataFolder?.addEventListener("click", () => invoke?.("open_data_folder"));
-  btnCopyLogs?.addEventListener("click", async () => {
-    const lines = (currentState?.logs || [])
-      .filter((e) => activeLogFilter === "all" || (e.level || "info").toLowerCase() === activeLogFilter)
-      .map(
-        (e) =>
-          `${new Date(e.ts_ms).toISOString()} [${(e.level || "info").toUpperCase()}] ${e.message}`,
-      );
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      btnCopyLogs.textContent = "Copied";
-      setTimeout(() => {
-        btnCopyLogs.textContent = "Copy";
-      }, 1100);
-    } catch (_) {}
-  });
-  btnClearLogs?.addEventListener("click", async () => {
-    if (!invoke) return;
-    const next = await invoke("clear_logs");
-    renderState(next);
   });
 
   // Confirmation modal
@@ -1947,8 +1814,6 @@ function isSafeImageDataUrl(url) {
   // Live Resource Graph — animates only when visible and updating (0 idle RAF!)
   function ingestMetrics(usage) {
     if (!usage) return;
-    if (resCpuVal) resCpuVal.textContent = `${Number(usage.cpu_pct || 0).toFixed(1)}%`;
-    if (resRamVal) resRamVal.textContent = `${Number(usage.ram_mb || 0).toFixed(1)} MB`;
     if (Array.isArray(usage.history) && usage.history.length > 0) {
       metricsHistory = usage.history.slice(-40);
       metricsAnimStartMs = performance.now();
@@ -1956,110 +1821,8 @@ function isSafeImageDataUrl(url) {
     }
   }
 
-  function drawResourceGraph(nowTs) {
-    if (!resourceCanvas || !isHomeActive()) return false;
-    const rect = resourceCanvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return false;
-
-    const dpr = window.devicePixelRatio || 1;
-    const w = Math.round(rect.width * dpr);
-    const h = Math.round(rect.height * dpr);
-    if (resourceCanvas.width !== w || resourceCanvas.height !== h) {
-      resourceCanvas.width = w;
-      resourceCanvas.height = h;
-    }
-
-    const ctx = resourceCanvas.getContext("2d");
-    if (!ctx) return false;
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    const cw = rect.width;
-    const ch = rect.height;
-    ctx.clearRect(0, 0, cw, ch);
-
-    const style = getComputedStyle(document.documentElement);
-    const accent = style.getPropertyValue("--track-fill").trim() || "#F2F0EC";
-    const mutedLine = style.getPropertyValue("--border").trim() || "rgba(255,255,255,0.12)";
-    const secInk = style.getPropertyValue("--text-secondary").trim() || "rgba(255,255,255,0.55)";
-
-    ctx.strokeStyle = mutedLine;
-    ctx.lineWidth = 1;
-    for (const frac of [0.25, 0.5, 0.75]) {
-      const y = Math.round(ch * frac) + 0.5;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(cw, y);
-      ctx.stroke();
-    }
-
-    if (metricsHistory.length < 2) {
-      ctx.restore();
-      return false;
-    }
-
-    const rawProgress = Math.min(1, Math.max(0, (nowTs - metricsAnimStartMs) / 650));
-    const eased = 1 - Math.pow(1 - rawProgress, 3);
-    const maxPts = 40;
-    const padY = 6;
-    const plotH = ch - padY * 2;
-    const stepX = cw / (maxPts - 1);
-    const shiftX = (1 - eased) * stepX;
-
-    const cpuCeiling = Math.max(
-      15,
-      Math.ceil(Math.max(...metricsHistory.map((p) => p.cpu_pct || 0)) * 1.3),
-    );
-    const ramVals = metricsHistory.map((p) => p.ram_mb || 0);
-    const ramMin = Math.max(0, Math.min(...ramVals) - 12);
-    const ramMax = Math.max(ramMin + 24, Math.max(...ramVals) + 12);
-
-    const buildPoints = (getter, minV, maxV) => {
-      const pts = [];
-      const offset = maxPts - metricsHistory.length;
-      for (let i = 0; i < metricsHistory.length; i++) {
-        const x = (offset + i) * stepX + shiftX;
-        const norm = Math.max(0, Math.min(1, (getter(metricsHistory[i]) - minV) / (maxV - minV)));
-        pts.push({ x, y: padY + plotH * (1 - norm) });
-      }
-      return pts;
-    };
-
-    const strokeSmooth = (pts, strokeColor, fillAlpha, lineWidth) => {
-      if (pts.length < 2) return;
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      for (let i = 1; i < pts.length; i++) {
-        const prev = pts[i - 1];
-        const cur = pts[i];
-        ctx.quadraticCurveTo(prev.x, prev.y, (prev.x + cur.x) / 2, (prev.y + cur.y) / 2);
-      }
-      const last = pts[pts.length - 1];
-      ctx.lineTo(last.x, last.y);
-      ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = lineWidth;
-      ctx.lineJoin = "round";
-      ctx.lineCap = "round";
-      ctx.stroke();
-
-      if (fillAlpha > 0) {
-        ctx.lineTo(last.x, ch);
-        ctx.lineTo(pts[0].x, ch);
-        ctx.closePath();
-        const grad = ctx.createLinearGradient(0, padY, 0, ch);
-        grad.addColorStop(0, strokeColor);
-        grad.addColorStop(1, "transparent");
-        ctx.save();
-        ctx.globalAlpha = fillAlpha;
-        ctx.fillStyle = grad;
-        ctx.fill();
-        ctx.restore();
-      }
-    };
-
-    strokeSmooth(buildPoints((p) => p.ram_mb || 0, ramMin, ramMax), secInk, 0.08, 1.35);
-    strokeSmooth(buildPoints((p) => p.cpu_pct || 0, 0, cpuCeiling), accent, 0.16, 1.85);
-    ctx.restore();
-    return rawProgress < 1;
+  function drawResourceGraph(_nowTs) {
+    return false;
   }
 
   function scheduleGraphFrame() {

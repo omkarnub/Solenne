@@ -302,14 +302,14 @@ class SettingsStore(private val context: Context) {
             animatedArtEnabled = p[Keys.ANIMATED_ART] ?: true,
             highResArtEnabled = p[Keys.HIGH_RES_ART] ?: true,
             artCornerDp = (p[Keys.ART_CORNER] ?: 22).coerceIn(0, 36),
-            useBlurredBg = true,
+            useBlurredBg = p[Keys.BLUR_BG] ?: true,
             bgStyle = "mesh",
             bgDimAlpha = (p[Keys.BG_DIM] ?: 0.72f).coerceIn(0.35f, 0.92f),
             dynamicAccentEnabled = p[Keys.DYNAMIC_ACCENT] ?: true,
             showSourceLabel = p[Keys.SHOW_SOURCE_LABEL] ?: true,
             audioVisualizerEnabled = p[Keys.AUDIO_VISUALIZER] ?: true,
             liteVisualsEnabled = p[Keys.LITE_VISUALS] ?: false,
-            lyricsCanvasBgEnabled = normalizedCover == "canvas",
+            lyricsCanvasBgEnabled = p[Keys.LYRICS_CANVAS_BG] ?: (normalizedCover == "canvas"),
             standardLyricsFont = normalizedStdFont,
             standardLyricsCustomFontName = p[Keys.STD_LYRICS_CUSTOM_FONT_NAME] ?: "",
             standardLyricsWeight = ((p[Keys.STD_LYRICS_WEIGHT] ?: 700).coerceIn(500, 900) / 100) * 100,
@@ -423,14 +423,14 @@ class SettingsStore(private val context: Context) {
             p[Keys.ANIMATED_ART] = s.animatedArtEnabled
             p[Keys.HIGH_RES_ART] = s.highResArtEnabled
             p[Keys.ART_CORNER] = s.artCornerDp
-            p[Keys.BLUR_BG] = true
+            p[Keys.BLUR_BG] = s.useBlurredBg
             p[Keys.BG_STYLE] = "mesh"
             p[Keys.BG_DIM] = s.bgDimAlpha
             p[Keys.DYNAMIC_ACCENT] = s.dynamicAccentEnabled
             p[Keys.SHOW_SOURCE_LABEL] = s.showSourceLabel
             p[Keys.AUDIO_VISUALIZER] = s.audioVisualizerEnabled
             p[Keys.LITE_VISUALS] = s.liteVisualsEnabled
-            p[Keys.LYRICS_CANVAS_BG] = s.coverStyle == "canvas"
+            p[Keys.LYRICS_CANVAS_BG] = s.lyricsCanvasBgEnabled
             p[Keys.STD_LYRICS_FONT] = when (s.standardLyricsFont) {
                 "inter", "sf_pro" -> "inter"
                 "outfit", "google_sans" -> "outfit"

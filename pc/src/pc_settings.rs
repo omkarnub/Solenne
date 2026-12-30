@@ -747,23 +747,53 @@ pub fn resolve_powershell_binary() -> PathBuf {
     resolve_system_binary(r"WindowsPowerShell\v1.0\powershell.exe")
 }
 
-/// Registers or removes Solenne from HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
+/// Registers or removes Solenne Windows startup.
+/// - Non-MSIX installs use `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+/// - MSIX installs skip versioned `WindowsApps\...\solenne-pc.exe` registry paths and
+///   toggle the manifest-declared `SolenneDeckStartup` StartupTask instead.
 pub fn set_windows_autostart(enabled: bool) {
     let reg_bin = resolve_system_binary("reg.exe");
     let reg_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    if enabled {
-        if let Ok(exe) = std::env::current_exe() {
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_str = exe.to_string_lossy();
+        let is_msix = exe_str.to_ascii_lowercase().contains(r"\windowsapps\");
+        if is_msix {
+            // Remove any stale legacy HKCU\Run entry pointing into WindowsApps.
+            let _ = Command::new(&reg_bin)
+                .args(["delete", reg_key, "/v", "Solenne", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            let ps_bin = resolve_powershell_binary();
+            let action = if enabled {
+                "$null = $t.RequestEnableAsync().GetAwaiter().GetResult()"
+            } else {
+                "$t.Disable()"
+            };
+            let script = format!(
+                "try {{ \
+                    [void][Windows.ApplicationModel.StartupTask, Windows.ApplicationModel, ContentType=WindowsRuntime]; \
+                    $t = [Windows.ApplicationModel.StartupTask]::GetAsync('SolenneDeckStartup').GetAwaiter().GetResult(); \
+                    if ($t) {{ {action} }} \
+                }} catch {{}}"
+            );
+            let _ = Command::new(ps_bin)
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            return;
+        }
+        if enabled {
             let val = format!("\"{}\" --minimized", exe.display());
             let _ = Command::new(reg_bin)
                 .args(["add", reg_key, "/v", "Solenne", "/t", "REG_SZ", "/d", &val, "/f"])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
+        } else {
+            let _ = Command::new(reg_bin)
+                .args(["delete", reg_key, "/v", "Solenne", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
         }
-    } else {
-        let _ = Command::new(reg_bin)
-            .args(["delete", reg_key, "/v", "Solenne", "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
     }
 }
 

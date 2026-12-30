@@ -79,6 +79,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -201,14 +203,19 @@ class MainActivity : ComponentActivity() {
                         if (storedSettings != null) {
                             var liveSettings by remember { mutableStateOf(storedSettings.copy(lyricsOffsetMs = 0)) }
                             var startupOffsetResetDone by remember { mutableStateOf(false) }
+                            val settingsWriteMutex = remember { Mutex() }
+                            var settingsWriteSeq by remember { mutableLongStateOf(0L) }
+                            var settingsPersistedSeq by remember { mutableLongStateOf(0L) }
                             LaunchedEffect(Unit) {
                                 if (storedSettings.lyricsOffsetMs != 0) {
-                                    settingsStore.update { it.copy(lyricsOffsetMs = 0) }
+                                    settingsWriteMutex.withLock {
+                                        settingsStore.update { it.copy(lyricsOffsetMs = 0) }
+                                    }
                                 }
                                 startupOffsetResetDone = true
                             }
                             LaunchedEffect(storedSettings, startupOffsetResetDone) {
-                                if (startupOffsetResetDone) {
+                                if (startupOffsetResetDone && settingsPersistedSeq >= settingsWriteSeq) {
                                     liveSettings = storedSettings
                                 }
                             }
@@ -286,9 +293,13 @@ class MainActivity : ComponentActivity() {
 
                             LaunchedEffect(ui.remotePhoneSettings?.nonce) {
                                 val r = ui.remotePhoneSettings ?: return@LaunchedEffect
+                                val seq = ++settingsWriteSeq
                                 val updated = applyRemoteTo(liveSettings, r)
                                 liveSettings = updated
-                                settingsStore.update { cur -> applyRemoteTo(cur, r) }
+                                settingsWriteMutex.withLock {
+                                    settingsStore.update { cur -> applyRemoteTo(cur, r) }
+                                    if (seq > settingsPersistedSeq) settingsPersistedSeq = seq
+                                }
                             }
 
                             // When PC connects without prior PC-pushed settings, mirror Phone's current settings to PC
@@ -353,8 +364,14 @@ class MainActivity : ComponentActivity() {
                                     onSetIdleDimmed = { dimmed -> setScreenDimmed(dimmed) },
                                     onPreviewSettings = { next -> liveSettings = next },
                                     onCommitSettings = { next ->
+                                        val seq = ++settingsWriteSeq
                                         liveSettings = next
-                                        scope.launch { settingsStore.update { next } }
+                                        scope.launch {
+                                            settingsWriteMutex.withLock {
+                                                settingsStore.update { next }
+                                                if (seq > settingsPersistedSeq) settingsPersistedSeq = seq
+                                            }
+                                        }
                                         client.sendPhoneSettings(next)
                                     },
                                 )

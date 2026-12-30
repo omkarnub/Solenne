@@ -5239,9 +5239,9 @@ private fun LookAndLayoutsTab(
         SettingsSliderItem(
             label = "Art Size",
             valueLabel = "${(settings.artSizeScale * 100).toInt()}%",
-            fraction = ((settings.artSizeScale - 0.72f) / (1.28f - 0.72f)).coerceIn(0f, 1f),
+            fraction = ((settings.artSizeScale - 0.75f) / (1.45f - 0.75f)).coerceIn(0f, 1f),
             info = "Scales the album cover larger or smaller relative to the player screen.",
-            onChange = { f -> onPreview(settings.copy(artSizeScale = (0.72f + f * (1.28f - 0.72f)).coerceIn(0.72f, 1.28f))) },
+            onChange = { f -> onPreview(settings.copy(artSizeScale = (0.75f + f * (1.45f - 0.75f)).coerceIn(0.75f, 1.45f))) },
             onFinish = { onCommit(settings) },
         )
         SettingsHairline()
