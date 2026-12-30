@@ -481,8 +481,15 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onStart() {
+        super.onStart()
+        client.setAppInForeground(true)
+    }
+
     override fun onStop() {
         super.onStop()
+        // Stops LAN scan, mDNS and the multicast lock while hidden.
+        client.setAppInForeground(false)
         if (dismissedToSleep && !isFinishing) {
             // Finish dismissed activity so the next lock-screen Auto-Start creates a fresh Activity with showWhenLocked=true
             finish()

@@ -712,7 +712,7 @@ class SolenneClient(
     }
 
     fun setAppInForeground(inForeground: Boolean) {
-        if (stopped) return
+        if (stopped || appInForeground == inForeground) return
         appInForeground = inForeground
         if (!inForeground) {
             synchronized(connLock) { lanScanJob?.cancel() }
@@ -1642,7 +1642,9 @@ class SolenneClient(
                 }
                 attempt.onAuthResult?.complete(false)
                 if (stopped) return
-                val isCertMismatch = !isPairing && isCertMismatchThrowable(t)
+                // LAN-scan probes (onAuthResult != null) may hit any device with port 9443 open;
+                // a different certificate there does not mean the paired PC changed identity.
+                val isCertMismatch = !isPairing && attempt.onAuthResult == null && isCertMismatchThrowable(t)
                 if (isCertMismatch) {
                     _state.update {
                         it.copy(
