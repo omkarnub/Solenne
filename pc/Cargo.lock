@@ -3700,7 +3700,7 @@ dependencies = [
 
 [[package]]
 name = "solenne-pc"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",

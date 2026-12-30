@@ -20,6 +20,8 @@ import android.os.Build
 import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
+@Immutable
 data class TrackInfo(
     val id: String = "",
     val title: String = "",
@@ -56,6 +59,7 @@ data class TrackInfo(
     val source: String = "",
 )
 
+@Immutable
 data class PlaybackInfo(
     val state: String = "stopped",
     val positionMs: Long = 0L,
@@ -66,6 +70,7 @@ data class PlaybackInfo(
     val receivedAtElapsedMs: Long = SystemClock.elapsedRealtime(),
 )
 
+@Immutable
 data class DeckButtonInfo(
     val id: String,
     val name: String,
@@ -81,18 +86,21 @@ data class DeckButtonInfo(
     val holdToConfirm: Boolean = false,
 )
 
+@Immutable
 data class DeckPageInfo(
     val id: String,
     val name: String,
     val buttons: List<DeckButtonInfo> = emptyList(),
 )
 
+@Immutable
 data class DeckProfileInfo(
     val id: String,
     val name: String,
     val pages: List<DeckPageInfo> = emptyList(),
 )
 
+@Immutable
 data class AppAudioSessionInfo(
     val id: String,
     val name: String,
@@ -101,6 +109,7 @@ data class AppAudioSessionInfo(
     val muted: Boolean = false,
 )
 
+@Immutable
 data class HourlyForecastInfo(
     val hour: Int,
     val tempC: Double,
@@ -109,6 +118,7 @@ data class HourlyForecastInfo(
     val isDay: Boolean,
 )
 
+@Immutable
 data class SyncedWeatherInfo(
     val clock24h: Boolean = false,
     val clockShowSeconds: Boolean = false,
@@ -153,6 +163,7 @@ data class SyncedWeatherInfo(
     val fromCache: Boolean = false,
 )
 
+@Immutable
 data class DriveInfoItem(
     val letter: String,
     val label: String,
@@ -160,6 +171,7 @@ data class DriveInfoItem(
     val totalGb: Float,
 )
 
+@Immutable
 data class MonitorInfoItem(
     val name: String,
     val width: Int,
@@ -170,12 +182,14 @@ data class MonitorInfoItem(
     val isInternal: Boolean = false,
 )
 
+@Immutable
 data class TopProcessInfo(
     val name: String,
     val value: Float,
     val display: String,
 )
 
+@Immutable
 data class SystemStatsInfo(
     val cpuPct: Float = 0f,
     val ramUsedGb: Float = 0f,
@@ -210,6 +224,7 @@ data class SystemStatsInfo(
     val topRamDisplay: String = "",
 )
 
+@Immutable
 data class WindowItemInfo(
     val hwnd: Long,
     val title: String,
@@ -217,11 +232,13 @@ data class WindowItemInfo(
     val icon: String = "",
 )
 
+@Immutable
 data class ClipboardEntryInfo(
     val text: String,
     val tsMs: Long,
 )
 
+@Immutable
 data class NotificationItemInfo(
     val title: String,
     val body: String,
@@ -229,6 +246,7 @@ data class NotificationItemInfo(
     val level: String,
 )
 
+@Immutable
 data class FaceDeckItem(
     val id: String,
     val name: String,
@@ -382,6 +400,7 @@ data class RemotePhoneSettings(
     val hwVolumeKeysEnabled: Boolean = true,
 )
 
+@Stable
 data class SolenneUiState(
     val isPaired: Boolean = false,
     val isConnected: Boolean = false,

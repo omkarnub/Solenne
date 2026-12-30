@@ -1311,7 +1311,7 @@ fun SolennePagedWorkspace(
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = !isFacesEditing && pendingFadeTarget == null,
-            beyondViewportPageCount = 0,
+            beyondViewportPageCount = 1,
             flingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
                 snapPositionalThreshold = 0.24f,
